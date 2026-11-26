@@ -680,6 +680,7 @@
 }
 .modal-icon { font-size:1.5rem; }
 .modal-body { font-size:0.95rem; line-height:1.7; margin-bottom:20px; }
+#modalMessage { white-space:pre-line; } /* يحفظ أسطر معاينة تسوية الـ78 دون دمجها في سطر واحد */
 .modal-body input {
     width:100%; padding:10px 14px; margin-top:10px;
     border:2px solid var(--border-strong); border-radius:10px;
@@ -2370,6 +2371,27 @@ body.employee-mode #undoBtn { display: none !important; }
                 <div id="capitalStatus" style="font-size:0.85rem; color:var(--text-muted); margin-top:8px;"></div>
             </div>
 
+            <h2>📐 تسوية العقود بقاعدة الـ78</h2>
+            <div class="card">
+                <div class="flex-between" style="gap:10px;">
+                    <div>
+                        <div style="font-size:0.9rem;">تفعيل زر «تسوية 78» في تفاصيل العقود</div>
+                        <div style="font-size:0.72rem;color:var(--text-muted);">عند الإيقاف لا تظهر الميزة ولا يمكن تنفيذها.</div>
+                    </div>
+                    <label style="position:relative; display:inline-block; width:48px; height:26px; flex-shrink:0;">
+                        <input type="checkbox" id="rule78Toggle" style="opacity:0; width:0; height:0;">
+                        <span style="position:absolute; cursor:pointer; inset:0; background:#cbd5e1; border-radius:26px; transition:0.3s;" id="rule78Slider"></span>
+                    </label>
+                </div>
+                <p style="color:var(--danger); font-size:0.78rem; line-height:1.7; margin-top:12px;">
+                    ⚠️ تنبيه قانوني: قاعدة الـ78 تميل للبائع، وقد تخالف المادتين 30 و31 من قانون حماية المستهلك 181 لسنة 2018.
+                    الاستخدام مسؤولية المحل، ويجب مراجعة المستشار القانوني قبل تفعيلها أو توقيع أي تسوية.
+                </p>
+                <p style="color:var(--text-muted); font-size:0.75rem; margin-top:6px;">
+                    القاعدة المعلنة: المتأخر يُدفع كاملًا بلا خصم، والخصم للأقساط المستقبلية فقط؛ ومع الأقساط غير المتساوية أو الرسوم الإضافية يُطلب إدخال يدوي.
+                </p>
+            </div>
+
             <details class="card">
                 <summary style="font-weight:700;cursor:pointer;font-size:1rem;">⚙️ التصنيفات والمصروفات المتكررة</summary>
                 <div style="margin-top:6px;">
@@ -3621,8 +3643,50 @@ body.employee-mode #undoBtn { display: none !important; }
             const v = slot && slot.amountDue != null ? slot.amountDue : (inst && inst.monthlyAmount);
             return round2(v);
         }
+
+        // ─── قاعدة الـ78 لحساب خصم التسوية المبكرة ───
+        // قاعدة معلنة: الأقساط التي استُهلكت (ومنها المتأخر أو الجزئي) تُحسب ضمن
+        // الأقساط المدفوعة بلا خصم، والخصم يكون للأقساط المستقبلية فقط. إذا كانت
+        // الأقساط غير متساوية أو وُجدت رسوم إضافية، تُظهر الواجهة تحذيرًا وتطلب
+        // إدخال المبلغ يدويًا قبل التنفيذ.
+        // الحساب كله بالقروش كأعداد صحيحة، والتقريب مرّة واحدة على الخصم النهائي
+        // بنظام ROUND_HALF_UP؛ لا يتأثر المبلغ المتبقي بأي تقريب وسيط.
+        function toPiastres(value) {
+            const n = Number(value) || 0;
+            return Math.round((n + (n >= 0 ? 1e-9 : -1e-9)) * 100);
+        }
+        function ruleOf78Settlement(totalInterest, n, paidCount, remainingBalance) {
+            const count = Math.floor(Number(n) || 0);
+            if (!(count > 0)) return { ok: false, reason: 'invalid_term' };
+            const paid = Math.max(0, Math.min(count, Math.floor(Number(paidCount) || 0)));
+            const interestP = toPiastres(totalInterest);
+            const balanceP = toPiastres(remainingBalance);
+            const totalWeight = count * (count + 1) / 2;
+            const remainingInstallments = count - paid;
+            const remainingWeight = remainingInstallments * (remainingInstallments + 1) / 2;
+            const formula = remainingWeight + '/' + totalWeight + ' × ' +
+                (interestP / 100).toLocaleString('ar-EG-u-nu-latn', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+            if (!(interestP > 0) || !(balanceP > 0)) {
+                return {
+                    ok: true, totalInterest: interestP / 100, numInstallments: count, paidCount: paid,
+                    remainingBalance: balanceP / 100, totalWeight, remainingWeight,
+                    discount: 0, amountDue: balanceP / 100, formula
+                };
+            }
+            const numerator = remainingWeight * interestP;
+            const whole = Math.floor(numerator / totalWeight);
+            const remainder = numerator - whole * totalWeight;
+            const discountP = Math.min(balanceP, whole + (2 * remainder >= totalWeight ? 1 : 0));
+            return {
+                ok: true, totalInterest: interestP / 100, numInstallments: count, paidCount: paid,
+                remainingBalance: balanceP / 100, totalWeight, remainingWeight,
+                discount: discountP / 100, amountDue: (balanceP - discountP) / 100, formula
+            };
+        }
+        window.calculateRuleOf78Settlement = ruleOf78Settlement;
+
         // ─── توليد معرّف فريد ───
-        return { round2: round2, dateKey: dateKey, slotAmount: slotAmount };
+        return { round2: round2, dateKey: dateKey, slotAmount: slotAmount, calculateRuleOf78Settlement: ruleOf78Settlement };
     })();
 
     // BusinessLogic — طبقة المنطق التجاري المركزية
@@ -5207,6 +5271,200 @@ body.employee-mode #undoBtn { display: none !important; }
                 'إجمالي بعد الفائدة: ' + totalFinanced + ' ج على ' + numInstallments + ' شهر');
             saveData();
             return { success: true, installmentId: instId, transactionId: upfrontTxn?.id, stockMovementId: mv?.id, sourceId };
+        },
+
+        // ─── معاينة تسوية العقد بقاعدة الـ78 (بلا أي حفظ) ───
+        // القاعدة المعلنة: الأقساط المستهلكة (ومنها المتأخر/الجزئي) بلا خصم،
+        // والخصم للأقساط المستقبلية فقط. أي اختلاف في الأقساط أو رسوم إضافية
+        // يُنتج تحذيرًا ويجعل إدخال المبلغ يدويًا إلزاميًا قبل التنفيذ.
+        quoteRule78Settlement(installmentId) {
+            const inst = installments.find(i => i.id == installmentId);
+            if (!inst) return { ok: false, reason: 'installment_not_found' };
+            if (inst.isPaid || inst.rule78Settlement || inst.contractStatus === 'CLOSED_EARLY'
+                || Number(inst.remainingBalance) <= 0) {
+                return { ok: false, reason: 'contract_closed', message: 'العقد مسدد بالكامل' };
+            }
+            if (localStorage.getItem('rule78Enabled') === '0') return { ok: false, reason: 'disabled' };
+
+            const schedule = getInstSchedule(inst);
+            const paidCount = schedule.filter(s => s && (s.isPaid || s.settled || s.cancelled || this.toNum(s.paidAmount) > 0)).length;
+            const remainingFromSchedule = InstFinance.round2(schedule.reduce((sum, sl) => {
+                if (!sl || sl.isPaid || sl.settled || sl.cancelled) return sum;
+                return sum + Math.max(0, InstFinance.round2(InstFinance.slotAmount(inst, sl) - this.toNum(sl.paidAmount)));
+            }, 0));
+            const remainingBalance = Math.max(0, this.toNum(inst.remainingBalance));
+            const totalInterest = Math.max(0, InstFinance.round2(
+                this.toNum(inst.totalAfterInterest) - (this.toNum(inst.purchasePrice) - this.toNum(inst.paidUpfront))));
+            const calc = window.calculateRuleOf78Settlement(
+                totalInterest, Number(inst.numInstallments) || schedule.length, paidCount, remainingBalance);
+            if (!calc.ok) return calc;
+
+            const monthly = this.toNum(inst.monthlyAmount);
+            const warnings = [];
+            if (schedule.some(s => s && !s.settled && !s.cancelled && Math.abs(InstFinance.slotAmount(inst, s) - monthly) > 0.01)) {
+                warnings.push('الأقساط غير متساوية');
+            }
+            if (this.toNum(inst.extraFees) > 0 || this.toNum(inst.settlementFees) > 0) {
+                warnings.push('توجد رسوم إضافية');
+            }
+            if (Math.abs(remainingFromSchedule - remainingBalance) > 0.01) {
+                warnings.push('المتبقي في جدول الأقساط مختلف عن رصيد العقد');
+            }
+            return Object.assign({}, calc, {
+                ok: true, contractId: inst.id, contractNo: inst.contractNo,
+                paidAmount: Math.max(0, InstFinance.round2(this.toNum(inst.totalAfterInterest) - remainingBalance)),
+                remainingFromSchedule, totalInterest,
+                irregular: warnings.length > 0,
+                warning: warnings.length ? warnings.join(' — ') + '؛ يجب إدخال المبلغ يدويًا.' : ''
+            });
+        },
+
+        // ─── تنفيذ تسوية قاعدة الـ78 ذريًا وبتأكيد صريح ───
+        applyRule78Settlement(installmentId, opts) {
+            if (!opts || opts.approval !== true) return { success: false, reason: 'approval_required' };
+            if (localStorage.getItem('rule78Enabled') === '0') return { success: false, reason: 'disabled' };
+            const inst = installments.find(i => i.id == installmentId);
+            if (!inst) return { success: false, reason: 'installment_not_found' };
+            const dateKey = String(opts.date || new Date().toISOString()).slice(0, 10);
+            const lockChk = this.assertOperationUnlocked([{ date: dateKey }]);
+            if (!lockChk.success) return this._periodLockedResult(lockChk);
+
+            // التكرار يُفحص قبل المعاينة حتى تبقى رسالة المنع واضحة بعد إغلاق العقد
+            if (inst.rule78Settlement || transactions.some(t =>
+                t && t.sourceType === 'rule78_settlement' && String(t.instId) === String(inst.id) && !t.reversalOf)) {
+                return { success: false, reason: 'duplicate_settlement' };
+            }
+            const quote = opts.quote || this.quoteRule78Settlement(installmentId);
+            if (!quote || !quote.ok) return { success: false, reason: quote ? quote.reason : 'invalid_quote', quote };
+
+            let amount = InstFinance.round2(quote.amountDue);
+            let discount = InstFinance.round2(quote.discount);
+            const remaining = InstFinance.round2(quote.remainingBalance);
+            if (quote.irregular) {
+                if (!(opts.manualAmount > 0)) return { success: false, reason: 'manual_amount_required', quote };
+                amount = InstFinance.round2(opts.manualAmount);
+                if (amount > remaining + 0.01 || amount < remaining - quote.totalInterest - 0.01) {
+                    return { success: false, reason: 'manual_amount_out_of_range', quote };
+                }
+                discount = InstFinance.round2(Math.max(0, Math.min(quote.totalInterest, remaining - amount)));
+                amount = InstFinance.round2(remaining - discount);
+            }
+            if (!(amount > 0)) return { success: false, reason: 'invalid_amount', quote };
+
+            const cash = this.toNum(opts.cashAmount);
+            const bank = this.toNum(opts.bankAmount);
+            const split = cash > 0 || bank > 0;
+            if (split && Math.abs((cash + bank) - amount) > 0.01) {
+                return { success: false, reason: 'split_mismatch', expected: amount };
+            }
+            if (split && typeof this.splitLegAccountsValid === 'function'
+                && !this.splitLegAccountsValid(opts.cashAccountId, opts.bankAccountId, cash, bank)) {
+                return { success: false, reason: 'split_account_mismatch' };
+            }
+
+            const actor = typeof this._currentUserName === 'function' ? this._currentUserName() : 'المدير';
+            const at = new Date().toISOString();
+            const opId = 'R78-' + String(inst.contractNo || inst.id) + '-001';
+            if (transactions.some(t => t.sourceType === 'rule78_settlement' && String(t.sourceId || '').indexOf(opId) === 0)) {
+                return { success: false, reason: 'duplicate_settlement' };
+            }
+            const snap = this._snapshotState();
+            try {
+                const receiptNo = this.nextReceiptNo();
+                const txnDate = new Date(dateKey + 'T' + new Date().toTimeString().slice(0, 8)).toISOString();
+                const customer = merchants.find(m => m.id == inst.merchantId)?.name || 'عميل';
+                const common = {
+                    type: 'payment_in', amount, merchantId: inst.merchantId, productId: inst.productId,
+                    instId: inst.id, notes: 'تسوية بقاعدة الـ78 | عقد ' + (inst.contractNo || inst.id) +
+                        ' | خصم فوائد ' + discount.toFixed(2) + ' ج | إيصال ' + opId,
+                    category: 'تحصيل', employeeId: inst.employeeId || null,
+                    sourceType: 'rule78_settlement', sourceId: opId, operationType: 'settlement',
+                    receiptNo, date: txnDate
+                };
+                const accountLabel = (id) => {
+                    const a = accounts.find(x => String(x.id) === String(id));
+                    if (!a) return '💵 الخزينة';
+                    return (a.type === 'bank' ? '🏦 ' : a.type === 'vodafone' ? '📱 ' : '💵 ') + (a.name || ('#' + a.id));
+                };
+                const made = [];
+                const add = (amt, accId, suffix) => {
+                    if (!(amt > 0)) return;
+                    const t = this.postTransaction(Object.assign({}, common, {
+                        amount: amt, accountId: accId ? parseInt(accId, 10) : undefined, sourceId: opId + suffix
+                    }));
+                    if (t) made.push(t);
+                };
+                if (split) {
+                    add(cash, opts.cashAccountId, '_c');
+                    add(bank, opts.bankAccountId, '_b');
+                } else {
+                    add(amount, opts.accountId || this.defaultAccountId(), '');
+                }
+                const created = InstFinance.round2(made.reduce((s, t) => s + this.toNum(t.amount), 0));
+                if (!made.length || Math.abs(created - amount) > 0.01) throw new Error('transaction_failed');
+
+                // قيد محاسبي ذري: مدين النقدية بالمطلوب + مدين خصم الفوائد بالخصم،
+                // دائن ذمم التقسيط بالمتبقي (214 عائد غير مكتسب في شجرة الحسابات).
+                const journal = [];
+                if (split) {
+                    if (cash > 0) journal.push({ account: accountLabel(opts.cashAccountId), debit: cash, credit: 0 });
+                    if (bank > 0) journal.push({ account: accountLabel(opts.bankAccountId), debit: bank, credit: 0 });
+                } else {
+                    journal.push({ account: accountLabel(opts.accountId || this.defaultAccountId()), debit: amount, credit: 0 });
+                }
+                // الخصم يُقيد مدينًا في «عائد تقسيط غير مكتسب» (214) لأنه إلغاء جزء من
+                // الفائدة المؤجلة التي كان العقد قد أثبتها، ولا يمسّ أصل القسط.
+                if (discount > 0) journal.push({ account: '214-UR عائد تقسيط غير مكتسب — خصم تسوية الفوائد', debit: discount, credit: 0 });
+                journal.push({ account: '115-AR ذمم العملاء (أقساط/عربون) — ' + customer, debit: 0, credit: remaining });
+                const debitSum = InstFinance.round2(journal.reduce((s, l) => s + this.toNum(l.debit), 0));
+                const creditSum = InstFinance.round2(journal.reduce((s, l) => s + this.toNum(l.credit), 0));
+                if (Math.abs(debitSum - creditSum) > 0.01) throw new Error('unbalanced_journal');
+
+                (inst.schedule || []).forEach(sl => {
+                    if (!sl || sl.isPaid || sl.settled || sl.cancelled) return;
+                    sl.settled = true;
+                    sl.settlementOpId = opId;
+                    sl.settledAt = at;
+                    sl.settledBy = actor;
+                    // علامة توافق مع شاشة تعرض الأقساط النشطة في الحزمة المولّدة
+                    sl.cancelled = true;
+                    sl.cancelledAt = at;
+                    sl.cancelledBy = actor;
+                    sl.cancelledByOp = opId;
+                });
+                const before = {
+                    remainingBalance: this.toNum(inst.remainingBalance), isPaid: !!inst.isPaid,
+                    contractStatus: inst.contractStatus || 'ACTIVE', schedule: JSON.parse(JSON.stringify(inst.schedule || []))
+                };
+                inst.remainingBalance = 0;
+                inst.isPaid = true;
+                inst.contractStatus = 'CLOSED_EARLY';
+                inst.closedAt = at;
+                inst.closedBy = actor;
+                inst.rule78Settlement = {
+                    opId, receiptNo, date: txnDate, actor, approvedBy: actor, approvedAt: at,
+                    method: 'RULE_78', approval: true,
+                    paidBefore: quote.paidAmount, remainingBefore: remaining, totalInterest: quote.totalInterest,
+                    discount, amount, formula: quote.formula, warning: quote.warning || '',
+                    journal, txnIds: made.map(t => t.id), before, createdAt: at
+                };
+
+                const linkedArabon = arabonSales.find(a => a && a.instId == inst.id);
+                if (linkedArabon) {
+                    linkedArabon.isPaid = true;
+                    linkedArabon.remainingAmount = 0;
+                    linkedArabon.remainingBalance = 0;
+                    if (typeof syncArabonArchive === 'function') syncArabonArchive(linkedArabon);
+                }
+                logAudit('settlement_rule78', 'تسوية بقاعدة الـ78', inst.id,
+                    'إيصال ' + opId + ' — مطلوب ' + amount.toFixed(2) + ' ج — خصم ' + discount.toFixed(2) + ' ج — ' + quote.formula + ' — بواسطة ' + actor);
+                saveData();
+                try { renderInstallments(); renderTransactions(); renderDashboard(); renderAccounts(); } catch (e) { /* تجاهل */ }
+                return { success: true, opId, receiptNo, discount, amount, event: inst.rule78Settlement };
+            } catch (e) {
+                this._restoreState(snap);
+                return { success: false, reason: e && e.message ? e.message : 'settlement_failed' };
+            }
         },
 
         // ─── تسلسل سندات القبض ───
@@ -8917,6 +9175,21 @@ body.employee-mode #undoBtn { display: none !important; }
         startAutoBackup();
     });
 
+    // تفعيل/إيقاف تسوية قاعدة الـ78 (مفعّلة افتراضيًا حتى يُوقفها المستخدم صراحة)
+    const rule78ToggleEl = document.getElementById('rule78Toggle');
+    if (rule78ToggleEl) {
+        rule78ToggleEl.checked = localStorage.getItem('rule78Enabled') !== '0';
+        const rule78Slider = document.getElementById('rule78Slider');
+        if (rule78Slider) rule78Slider.style.background = rule78ToggleEl.checked ? 'var(--success)' : '#cbd5e1';
+        rule78ToggleEl.addEventListener('change', function() {
+            localStorage.setItem('rule78Enabled', this.checked ? '1' : '0');
+            const slider = document.getElementById('rule78Slider');
+            if (slider) slider.style.background = this.checked ? 'var(--success)' : '#cbd5e1';
+            try { renderInstallments(); } catch (e) { /* تجاهل */ }
+            showToast(this.checked ? '✅ تم تفعيل تسوية قاعدة الـ78' : '⏸ تم إيقاف تسوية قاعدة الـ78');
+        });
+    }
+
     function updateAutoBackupInfo() {
         const el = document.getElementById('autoBackupLastInfo');
         if (!el) return;
@@ -9414,6 +9687,7 @@ body.employee-mode #undoBtn { display: none !important; }
         let interestProfit = 0;
         let totalDiscounts = 0;
         let stocktakeNet = 0; // صافي تسويات الجرد: موجب = عجز (مصروف)، سالب = زيادة (إيراد آخر)
+        let rule78Discount = 0; // خصم تسوية قاعدة 78 يُقلّل الفائدة المكتسبة في تاريخ التسوية
 
         // الإيرادات والمصروفات تحسب ضمن النطاق التاريخي فقط
         const filteredTrans = transactions.filter(t => inRange(t.date, range));
@@ -9498,6 +9772,13 @@ body.employee-mode #undoBtn { display: none !important; }
             cogs += BusinessLogic.recordUnitCost(inst);
             interestProfit += interestFor(inst);
         });
+        // تسوية قاعدة 78 تشطب جزءًا من الفائدة التي كان العقد قد أثبتها عند إنشائه.
+        // بدون هذا الخصم يبقى إيراد الفائدة مبالغًا فيه ويظهر فرق في ميزان المراجعة.
+        installments.forEach(inst => {
+            const r = inst && inst.rule78Settlement;
+            if (r && inRange(r.date || r.createdAt, range)) rule78Discount += BusinessLogic.toNum(r.discount);
+        });
+        interestProfit = Math.round((interestProfit - rule78Discount + Number.EPSILON) * 100) / 100;
 
         const totalCommissions = getTotalCommissions(range);
         const grossProfit = revenue - cogs;
@@ -15882,6 +16163,7 @@ body.employee-mode #undoBtn { display: none !important; }
                     '<button class="btn-sm btn-outline" onclick="showCustomerInstallmentStatement(' + inst.merchantId + ')">📊 كشف</button>' +
                     (!isClosed ? '<button class="btn-sm btn-outline" onclick="toggleInstEdit(' + inst.id + ')">✏️ تعديل</button>' : '') +
                     (!isClosed ? '<button class="btn-sm btn-outline" onclick="rescheduleInstallment(' + inst.id + ')">🔄 إعادة جدولة</button>' : '') +
+                    (!isClosed && !inst.rule78Settlement && localStorage.getItem('rule78Enabled') !== '0' ? '<button class="btn-sm btn-outline" onclick="rule78SettleContract(' + inst.id + ')">📐 تسوية 78</button>' : '') +
                     '<button class="btn-sm" style="background:var(--danger-light);color:var(--danger);border:1px solid var(--border);" onclick="deleteInstallment(' + inst.id + ')">🗑️ حذف</button>' +
                 '</div>' +
                 /* لوحة التفاصيل الداخلية */
@@ -16203,6 +16485,67 @@ body.employee-mode #undoBtn { display: none !important; }
             showToast('✅ تم تسوية عقد رقم ' + (inst.contractNo || id) + ' بالكامل (' + val.toFixed(2) + ' ج)');
         } catch (err) {
             showError('حدث خطأ أثناء تسوية العقد', err.message);
+        }
+    };
+
+    // تسوية مبكرة بقاعدة الـ78: معاينة بلا حفظ ثم تأكيد صريح ثم تنفيذ ذري.
+    let rule78Busy = false;
+    window.rule78SettleContract = async (id) => {
+        if (rule78Busy) { showToast('تسوية جارية بالفعل، انتظر حتى تنتهي', 'error'); return; }
+        rule78Busy = true;
+        try {
+            const q = BusinessLogic.quoteRule78Settlement(id);
+            if (!q.ok) {
+                showToast(q.message || (q.reason === 'disabled'
+                    ? 'قاعدة الـ78 معطّلة من الإعدادات' : 'تعذر حساب التسوية: ' + q.reason), 'error');
+                return;
+            }
+            const money = v => Number(v || 0).toLocaleString('ar-EG-u-nu-latn', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ج';
+            const legal = '⚠️ تنبيه قانوني: قاعدة الـ78 تميل للبائع، وقد تخالف المادتين 30 و31 من قانون حماية المستهلك 181 لسنة 2018. راجع المستشار القانوني قبل الاعتماد.';
+            const lines = [
+                '📐 معاينة تسوية بقاعدة الـ78 — لا يتم حفظ أي شيء الآن',
+                '💰 المدفوع فعليًا: ' + money(q.paidAmount),
+                '🧾 المتبقي على العقد: ' + money(q.remainingBalance),
+                '📅 المتبقي من الأقساط: ' + money(q.remainingFromSchedule),
+                '📊 إجمالي الفائدة: ' + money(q.totalInterest),
+                '🎯 خصم التسوية (من الفائدة فقط): ' + money(q.discount),
+                '✅ المطلوب بعد الخصم: ' + money(q.amountDue),
+                '🧮 سطر الحساب: ' + q.formula
+            ];
+            if (q.warning) lines.push('⚠️ ' + q.warning);
+            lines.push(legal);
+            const result = await showPaymentModal(lines.join('\n'), q.amountDue.toFixed(2), '📐 متابعة التسوية', {
+                showDate: true, defaultDate: todayLocalKey()
+            });
+            if (!result || !(result.amount > 0)) return;
+            if (!q.irregular && Math.abs(result.amount - q.amountDue) > 0.01) {
+                showToast('المبلغ محسوب بقاعدة الـ78 ولا يمكن تغييره؛ ألغِ واستخدم تحصيلًا عاديًا.', 'error');
+                return;
+            }
+            const ok = await showConfirmModal(
+                'تأكيد صريح بتنفيذ تسوية العقد #' + (q.contractNo || id) + '\n' +
+                'المطلوب: ' + money(q.irregular ? q.remainingBalance - q.discount : q.amountDue) + '\n' +
+                'الخصم من الفائدة فقط: ' + money(q.discount) + '\n' +
+                'ستُغلق الأقساط المتبقية كـ«مسوّاة» لا «مدفوعة».\n\n' + legal,
+                '⚠️ تأكيد تسوية قاعدة الـ78');
+            if (!ok) return;
+            const res = BusinessLogic.applyRule78Settlement(id, {
+                approval: true, quote: q, date: result.date || todayLocalKey(),
+                accountId: result.accountId || null,
+                cashAmount: result.cashAmount || 0, bankAmount: result.bankAmount || 0,
+                cashAccountId: result.cashAccountId || null, bankAccountId: result.bankAccountId || null,
+                manualAmount: q.irregular ? result.amount : null
+            });
+            if (!res.success) {
+                if (showPeriodLockIfAny(res)) return;
+                showToast('فشل التسوية: ' + res.reason, 'error');
+                return;
+            }
+            showToast('✅ تمت التسوية بقاعدة الـ78 — المطلوب ' + money(res.amount) + ' — الخصم ' + money(res.discount));
+        } catch (err) {
+            showError('حدث خطأ أثناء تسوية قاعدة الـ78', err.message);
+        } finally {
+            rule78Busy = false;
         }
     };
 
