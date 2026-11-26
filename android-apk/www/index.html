@@ -3556,40 +3556,6 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         return changed;
     }
 
-    function syncArabonArchive(a) {
-        if (!a) return false;
-        if (a.isPaid && !a.archived) {
-            a.archived = true;
-            a.archivedAt = new Date().toISOString();
-            return true;
-        }
-        if (!a.isPaid && a.archived) {
-            a.archived = false;
-            a.archivedAt = null;
-            return true;
-        }
-        return false;
-    }
-    function repairArabonArchives() {
-        var KEY = '__arabon_archive_v1__';
-        try { if (localStorage.getItem(KEY)) return 0; } catch (e) { }
-        var changed = 0;
-        try {
-            arabonSales.forEach(function (a) { if (syncArabonArchive(a)) changed += 1; });
-            if (changed) saveData();
-        } catch (e) { console.warn('arabon archive repair failed', e); }
-        try { localStorage.setItem(KEY, '1'); } catch (e) { }
-        window.__arabonArchiveRepairCount = changed;
-        return changed;
-    }
-
-    function repairAccountOpeningBalances() {
-        var KEY = '__account_opening_balance_v1__';
-        try { if (localStorage.getItem(KEY)) return 0; } catch (e) { }
-        try { localStorage.setItem(KEY, '1'); } catch (e) { }
-        return 0;
-    }
-
     function getNextContractNo() {
         return installments.reduce((m, i) => Math.max(m, i.contractNo || 0), 0) + 1;
     }
@@ -8163,12 +8129,60 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         if (changed) saveData();
     }
 
+    function syncArabonArchive(a) {
+        if (!a) return false;
+        if (a.isPaid && !a.archived) {
+            a.archived = true;
+            a.archivedAt = new Date().toISOString();
+            return true;
+        }
+        if (!a.isPaid && a.archived) {
+            a.archived = false;
+            a.archivedAt = null;
+            return true;
+        }
+        return false;
+    }
+    function repairArabonArchives() {
+        var KEY = '__arabon_archive_v1__';
+        try { if (localStorage.getItem(KEY)) return 0; } catch (e) { }
+        var changed = 0;
+        try {
+            arabonSales.forEach(function (a) { if (syncArabonArchive(a)) changed += 1; });
+            if (changed) saveData();
+        } catch (e) { console.warn('arabon archive repair failed', e); }
+        try { localStorage.setItem(KEY, '1'); } catch (e) { }
+        window.__arabonArchiveRepairCount = changed;
+        return changed;
+    }
+
+    function repairAccountOpeningBalances() {
+        var KEY = '__account_opening_balance_v1__';
+        try { if (localStorage.getItem(KEY)) return 0; } catch (e) { }
+        var changed = 0;
+        try {
+            var post = BusinessLogic.postTransaction.bind(BusinessLogic);
+            accounts.forEach(function (a) {
+                if (!a || !(Number(a.balance) > 0)) return;
+                var exists = transactions.some(function (t) { return t && t.sourceType === 'account_opening' && String(t.sourceId) === String(a.id); });
+                if (exists) return;
+                var t = post({ type: 'opening_balance', amount: Number(a.balance), accountId: a.id, notes: 'رصيد افتتاحي — ' + (a.name || ''), sourceType: 'account_opening', sourceId: String(a.id), operationType: 'create', date: a.createdAt || new Date().toISOString() });
+                if (t) changed += 1;
+            });
+            if (changed) saveData();
+        } catch (e) { console.warn('account opening backfill failed', e); }
+        try { localStorage.setItem(KEY, '1'); } catch (e) { }
+        window.__accountOpeningRepairCount = changed;
+        return changed;
+    }
+
     initializeData().then(() => {
+        try { purgeExpiredRecycleBin(); } catch (e) { /* تجاهل */ }
+        try { renderRecycleBinCount(); } catch (e) { /* تجاهل */ }
+        try { if (typeof repairSplitLegAccounts === 'function') repairSplitLegAccounts(); } catch (e) { console.warn('split leg repair failed', e); }
         try { repairAccountOpeningBalances(); } catch (e) { console.warn('account opening repair failed', e); }
         try { repairArabonArchives(); } catch (e) { console.warn('arabon archive repair failed', e); }
         try { var __ap = document.querySelector('.page.active-page'); if (__ap && typeof renderPageById === 'function') renderPageById(__ap.id); } catch (e) { console.warn('initial render failed', e); }
-        try { purgeExpiredRecycleBin(); } catch (e) { /* تجاهل */ }
-        try { renderRecycleBinCount(); } catch (e) { /* تجاهل */ }
     });
     setTimeout(() => { checkRecurringExpenses(); }, 800);
 
