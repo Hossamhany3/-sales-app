@@ -1,0 +1,82 @@
+// فحص جهازي بعد التثبيت: الإصدار، حفظ البيانات، توازن الميزان، وبطاقات التسوية.
+// الاستخدام: node tools/device-smoke.js [versionName]
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const root = path.resolve(__dirname, '..');
+const pkg = 'com.salesapp.manager';
+const buildJs = fs.readFileSync(path.join(root, 'android-apk', 'tools', 'build.js'), 'utf8');
+const expectedVersion = process.argv[2] || (buildJs.match(/const version = '([^']+)'/) || [])[1];
+const localAdb = path.join(root, 'tools', 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
+const adb = fs.existsSync(localAdb) ? localAdb : 'adb';
+
+function run(cmd, args, opts) {
+  return spawnSync(cmd, args, Object.assign({ encoding: 'utf8', cwd: root, windowsHide: true }, opts || {}));
+}
+const results = [];
+function check(name, ok, detail) {
+  results.push({ name, ok: !!ok, detail: detail == null ? '' : String(detail) });
+}
+
+const devices = run(adb, ['devices']);
+const deviceLine = (devices.stdout || '').split(/\r?\n/).find(l => /\tdevice\s*$/.test(l));
+check('device connected', !!deviceLine, (devices.stderr || '').trim());
+if (!deviceLine) return finish();
+
+const dump = run(adb, ['shell', 'dumpsys', 'package', pkg]);
+const version = ((dump.stdout || '').match(/versionName=([^\s]+)/) || [])[1];
+check('installed version', !!expectedVersion && version === expectedVersion, version + ' (expected ' + expectedVersion + ')');
+
+function sleep(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+function currentPid() {
+  const out = run(adb, ['shell', 'pidof', pkg]);
+  return (out.stdout || '').trim().split(/\s+/)[0];
+}
+let pid = currentPid();
+if (!pid) {
+  run(adb, ['shell', 'monkey', '-p', pkg, '-c', 'android.intent.category.LAUNCHER', '1']);
+  for (let i = 0; i < 20 && !pid; i++) { sleep(500); pid = currentPid(); }
+}
+check('app running', !!pid, pid);
+if (pid) {
+  sleep(1200);
+  run(adb, ['forward', '--remove-all']);
+  run(adb, ['forward', 'tcp:9222', 'localabstract:webview_devtools_remote_' + pid]);
+  const probe = run(process.execPath, [path.join(__dirname, 'cdp-eval.js'), path.join(__dirname, 'device-state-probe.js')], { timeout: 180000 });
+  let state = null;
+  try {
+    state = JSON.parse((probe.stdout || '').trim());
+    if (typeof state === 'string') state = JSON.parse(state);
+  } catch (e) {
+    check('CDP probe parsed', false, (probe.stderr || probe.stdout || '').trim().slice(0, 240));
+  }
+  if (state) {
+    const tb = state.tb || {};
+    check('contracts preserved', Number(state.count) > 0, state.count);
+    check('trial balance balanced', tb.balanced === true && Math.abs(Number(tb.difference)) < 0.005,
+      tb.debit + '/' + tb.credit + ' diff=' + tb.difference + ' unexplained=' + tb.unexplained);
+    check('no unexplained difference', Number(tb.unexplained) === 0, tb.unexplained);
+    check('settlement cards css', state.cardCss === true, state.cardCss);
+    check('discount admin-only in bundle', state.discountAdminOnly === true, state.discountAdminOnly);
+    check('adjustment reason enforced', state.reasonRequired === true, state.reasonRequired);
+    check('safe adjustment cap enforced', state.safeCap === true, state.safeCap);
+    check('three roles available', state.roles === true, state.roles);
+    check('audit filters available', state.auditFilters === true, state.auditFilters);
+    check('bank reconciliation available', state.bankReconciliation === true, state.bankReconciliation);
+    check('trial balance report available', state.trialBalanceReport === true, state.trialBalanceReport);
+    check('backup/restore available', state.backups === true, state.backups);
+    const vp = state.viewport || {};
+    check('no horizontal overflow', Number(vp.scrollWidth) <= Number(vp.clientWidth) + 2,
+      vp.scrollWidth + '/' + vp.clientWidth);
+  }
+}
+
+finish();
+
+function finish() {
+  results.forEach(r => console.log((r.ok ? 'PASS  ' : 'FAIL  ') + r.name + (r.detail ? '  [' + r.detail + ']' : '')));
+  const bad = results.filter(r => !r.ok).length;
+  console.log('\n' + (results.length - bad) + '/' + results.length + ' device checks passed');
+  process.exitCode = bad ? 1 : 0;
+}

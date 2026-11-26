@@ -1,0 +1,10 @@
+name = "sales-manager-sync"
+main = "worker.js"
+compatibility_date = "2026-11-19"
+
+# Cloudflare D1 binding expected by worker.js (env.DB)
+[[d1_databases]]
+binding = "DB"
+database_name = "sales-manager-sync"
+# Replace with your real D1 database id after: wrangler d1 create sales-manager-sync
+database_id = "1abc3ae6-ba31-4efc-aa42-73101f377b84"

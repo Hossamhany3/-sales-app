@@ -1,0 +1,1 @@
+(function(){try{return {len: (typeof recycleBin!=="undefined"? recycleBin.length : -1), bk: (typeof backups!=="undefined"? backups.length : -1)};}catch(e){return {err:String(e&&e.message||e)}}})()

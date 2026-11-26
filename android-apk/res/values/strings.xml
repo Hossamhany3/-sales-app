@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">إدارة المشروع</string>
+    <string name="shortcut_expense">مصروف جديد</string>
+    <string name="shortcut_expense_long">فتح الخزينة لتسجيل مصروف</string>
+    <string name="shortcut_collect">تحصيل قسط</string>
+    <string name="shortcut_collect_long">فتح عقود التقسيط للتحصيل</string>
+    <string name="shortcut_summary">الملخص اليومي</string>
+    <string name="shortcut_summary_long">فتح إعدادات الملخص اليومي</string>
+    <string name="widget_label">إدارة المشروع — الملخص اليومي</string>
+    <string name="widget_title">📊 إدارة المشروع</string>
+    <string name="widget_hint">اضغط لفتح التطبيق</string>
+    <string name="widget_desc">ملخص السيولة والمتأخرين — اضغط لفتح التطبيق</string>
+</resources>

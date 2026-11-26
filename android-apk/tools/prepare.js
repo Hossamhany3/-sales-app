@@ -2642,8 +2642,8 @@ function retiredPatchReducingInstallments(input) {
     '            if (!inst || !rrIsReducing(inst)) return;',
     '            bar.setAttribute("data-rr", "1");',
     '            bar.insertAdjacentHTML("afterbegin",',
-    '                (rrIsClosed(inst) ? "" : "<button class=\\"btn-sm btn-success\\" onclick=\\"__openAcceleratedPayment(" + inst.id + ")\\">⚡ سداد معجل</button>") +',
-    '                (rrIsClosed(inst) ? "" : "<button class=\\"btn-sm btn-outline\\" onclick=\\"__openEarlySettlement(" + inst.id + ")\\">🏁 تسوية مبكرة</button>"));',
+    '                (rrIsClosed(inst) ? "" : "<button class=\\"es-mini-card primary\\" onclick=\\"__openAcceleratedPayment(" + inst.id + ")\\">⚡ سداد معجل</button>") +',
+    '                (rrIsClosed(inst) ? "" : "<button class=\\"es-mini-card ghost\\" onclick=\\"__openEarlySettlement(" + inst.id + ")\\">🏁 تسوية مبكرة</button>"));',
     '            var badge = card.querySelector(".badge");',
     '            if (badge) badge.outerHTML = "<span class=\\"badge badge-" + (rrIsClosed(inst) ? "success" : (rrStatus(inst) === "OVERDUE" ? "danger" : "success")) + "\\">" + (STATUS_LABEL[rrStatus(inst)] || rrStatus(inst)) + "</span>";',
     '            Array.prototype.forEach.call(bar.querySelectorAll("button"), function (b) {',
@@ -2858,10 +2858,29 @@ function patchInstallmentEarlySettlement(input) {
   s = repOnce(s,
     '                    (!isClosed ? \'<button class="btn-sm btn-outline" onclick="toggleInstEdit(\' + inst.id + \')">✏️ تعديل</button>\' : \'\') +',
     [
-      '                    (!isClosed ? \'<button class="btn-sm btn-success" onclick="settleInstallmentFull(\' + inst.id + \')">🏁 تسوية العقد</button>\' : \'\') +',
-      '                    (!isClosed ? \'<button class="btn-sm btn-outline" onclick="toggleInstEdit(\' + inst.id + \')">✏️ تعديل</button>\' : \'\') +'
+      '                    (!isClosed ? \'<button class="es-settle-card" onclick="settleInstallmentFull(\' + inst.id + \')">🏁 تسوية العقد<small>عرض المطلوب وتعديله</small></button>\' : \'\') +',
+      '                    (!isClosed ? \'<button class="es-mini-card ghost" onclick="toggleInstEdit(\' + inst.id + \')">✏️ تعديل</button>\' : \'\') +'
     ].join('\n'),
     'es action button');
+
+  // ميزان المراجعة: إغلاق العقد مبكرًا يُشطب الفائدة المستبعدة، وتعديل المبلغ
+  // يُسجَّل خصمًا أو زيادة عائد — يُعدَّل إيراد الفائدة حتى يبقى الميزان متوازنًا.
+  s = repOnce(s, '        const totalCommissions = getTotalCommissions(range);',
+    [
+      '        // تسوية العقد المبكرة: شطب الفائدة المستبعدة وأثر تعديل المبلغ من إيراد الفائدة',
+      '        if (typeof settlementEvents !== \'undefined\' && Array.isArray(settlementEvents)) {',
+      '            settlementEvents.forEach(ev => {',
+      '                if (!ev || ev.kind !== \'settlement\' || ev.reversalOf || ev.reversed) return;',
+      '                if (!inRange(ev.date, range)) return;',
+      '                const q = ev.quote || {};',
+      '                const writeoff = BusinessLogic.toNum(q.futureExcluded);',
+      '                const adjustment = BusinessLogic.toNum(ev.amount) - BusinessLogic.toNum(q.final);',
+      '                interestProfit -= writeoff - adjustment;',
+      '            });',
+      '        }',
+      '        const totalCommissions = getTotalCommissions(range);'
+    ].join('\n'),
+    'es income statement settlement adjustment');
 
   const bodyIdx = s.lastIndexOf('</body>');
   if (bodyIdx < 0) throw new Error('early settlement: body end not found');
@@ -2877,6 +2896,28 @@ function patchInstallmentEarlySettlement(input) {
   function esToday() { try { return todayLocalKey(); } catch (e) { return new Date().toISOString().slice(0, 10); } }
   function esUid(p) { return p + '-' + Date.now() + '-' + Math.floor(Math.random() * 100000); }
   function esActor() { try { return (currentSession && (currentSession.name || currentSession.employeeName)) || 'المدير'; } catch (e) { return 'المدير'; } }
+  // أدوار ثلاثية: مدير / محصّل / مشاهد. الجلسة الفارغة-manager كما كانت.
+  function esRole() {
+    try {
+      if (typeof isAdminSession === 'function' && isAdminSession()) return 'admin';
+      var r = (typeof currentSession !== 'undefined' && currentSession && currentSession.role) || '';
+      if (r === 'collector' || r === 'viewer') return r;
+      if (r === 'employee') return 'collector';
+      return 'viewer';
+    } catch (e) { return 'viewer'; }
+  }
+  function esCan(perm) {
+    var r = esRole();
+    if (r === 'admin') return true;
+    if (r === 'viewer') return perm === 'view';
+    return ['view', 'collect_payment', 'installment_create', 'sell', 'arabon_create'].indexOf(perm) !== -1;
+  }
+  function esCompany() {
+    try { return localStorage.getItem('esCompanyName') || 'إدارة المشروع'; } catch (e) { return 'إدارة المشروع'; }
+  }
+  window.esCompany = esCompany;
+  window.esRole = esRole;
+  window.esCan = esCan;
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>\"]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' })[c]; }); }
   function money(v) { return es2(v).toLocaleString('ar-EG-u-nu-latn', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function esClosed(inst) { return !!inst && (!!inst.isPaid || inst.contractStatus === 'CLOSED_EARLY' || inst.contractStatus === 'PAID_OFF'); }
@@ -3055,14 +3096,106 @@ function patchInstallmentEarlySettlement(input) {
     return { debit: d, credit: c };
   }
 
+  // نسخة احتياطية محلية تلقائية قبل كل عملية خطرة (آخر 5 نسخ).
+  var ES_BACKUP_PREFIX = 'esBackup:';
+  function esTakeBackup(label) {
+    var key = esUid('bak');
+    var data = {
+      key: key, label: label || '', savedAt: new Date().toISOString(),
+      installments: esClone(installments), transactions: esClone(transactions),
+      accounts: esClone(accounts), merchants: esClone(merchants),
+      arabonSales: esClone(arabonSales),
+      settlementEvents: esClone(settlementEvents), settlementLedger: esClone(settlementLedger),
+      receiptSeq: receiptSeq
+    };
+    localStorage.setItem(ES_BACKUP_PREFIX + key, JSON.stringify(data));
+    var keys = [];
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && k.indexOf(ES_BACKUP_PREFIX) === 0) keys.push(k);
+    }
+    keys.sort(function (a, b) {
+      try { return String(JSON.parse(localStorage.getItem(b)).savedAt).localeCompare(JSON.parse(localStorage.getItem(a)).savedAt); }
+      catch (e) { return 0; }
+    });
+    keys.slice(5).forEach(function (k) { localStorage.removeItem(k); });
+    return key;
+  }
+  window.esTakeBackup = function (label) { return esTakeBackup(label || 'manual'); };
+  window.esListBackups = function () {
+    var out = [];
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (!k || k.indexOf(ES_BACKUP_PREFIX) !== 0) continue;
+      try {
+        var d = JSON.parse(localStorage.getItem(k));
+        out.push({ key: d.key, savedAt: d.savedAt, label: d.label || '' });
+      } catch (e) {}
+    }
+    return out.sort(function (a, b) { return String(b.savedAt).localeCompare(String(a.savedAt)); });
+  };
+  window.esRestoreBackup = function (key) {
+    try { if (!isAdminSession()) return { success: false, reason: 'not_admin' }; } catch (e) { return { success: false, reason: 'not_admin' }; }
+    var raw = localStorage.getItem(ES_BACKUP_PREFIX + key);
+    if (!raw) return { success: false, reason: 'backup_not_found' };
+    var d;
+    try { d = JSON.parse(raw); } catch (e) { return { success: false, reason: 'backup_corrupt' }; }
+    installments = esClone(d.installments) || [];
+    transactions = esClone(d.transactions) || [];
+    accounts = esClone(d.accounts) || [];
+    merchants = esClone(d.merchants) || [];
+    arabonSales = esClone(d.arabonSales) || [];
+    settlementEvents = esClone(d.settlementEvents) || [];
+    settlementLedger = esClone(d.settlementLedger) || [];
+    receiptSeq = Number(d.receiptSeq) || 0;
+    saveData();
+    try { renderInstallments(); renderTransactions(); renderDashboard(); renderAccounts(); } catch (e) {}
+    return { success: true, savedAt: d.savedAt };
+  };
+  window.esRestoreLatestBackup = function () {
+    var list = window.esListBackups();
+    return list.length ? window.esRestoreBackup(list[0].key) : { success: false, reason: 'no_backup' };
+  };
+  // نسخ احتياطي تلقائي قبل الحذف/التعديل في الواجهة الأساسية.
+  ['deleteInstallment', 'editInstallment', 'deleteTransaction'].forEach(function (name) {
+    try {
+      var old = BusinessLogic[name];
+      if (typeof old !== 'function') return;
+      BusinessLogic[name] = function () {
+        try { esTakeBackup('before_' + name); } catch (e) {}
+        return old.apply(this, arguments);
+      };
+    } catch (e) {}
+  });
+
   function esSettle(inst, opts) {
+    if (!esCan('collect_payment')) return { success: false, reason: 'permission_denied' };
     if (!inst || esClosed(inst)) return { success: false, reason: 'contract_closed' };
     var date = esKey(opts.date) || esToday();
     try { if (BusinessLogic.isDateLocked(date)) return { success: false, reason: 'period_locked' }; } catch (e) {}
     var quote = opts.quote || esQuote(inst, date);
     if (!quote || !quote.ok) return { success: false, reason: quote ? quote.reason : 'invalid_quote' };
+    // المبلغ المطلوب قابل للتعديل: الفرق يُسجَّل ضبطًا محاسبيًا كاملًا.
     var amount = es2(opts.amount);
-    if (Math.abs(amount - quote.final) > 0.01) return { success: false, reason: 'amount_mismatch', expected: quote.final };
+    if (!(amount > 0)) return { success: false, reason: 'invalid_amount' };
+    var adjustment = es2(amount - quote.final);
+    var discount = adjustment < 0 ? -adjustment : 0;
+    var extraInterest = adjustment > 0 ? adjustment : 0;
+    var reasonText = opts.reason == null ? '' : String(opts.reason).trim();
+
+    // الخصم صلاحية مدير فقط، وأي تعديل يحتاج سببًا مسجلًا.
+    if (discount > 0.005) {
+      var mayDiscount = false;
+      try { mayDiscount = !!isAdminSession(); } catch (e) { mayDiscount = false; }
+      if (!mayDiscount) return { success: false, reason: 'discount_admin_only' };
+    }
+    if (Math.abs(adjustment) >= 0.005 && !reasonText) {
+      return { success: false, reason: 'adjustment_reason_required' };
+    }
+    var safeCap = Math.max(500, es2(quote.final * 0.2));
+    if (Math.abs(adjustment) > safeCap && opts.confirmLarge !== true) {
+      return { success: false, reason: 'large_adjustment_confirm_required', cap: safeCap };
+    }
 
     var cash = esNum(opts.cashAmount), bank = esNum(opts.bankAmount);
     var split = cash > 0 || bank > 0;
@@ -3081,6 +3214,7 @@ function patchInstallmentEarlySettlement(input) {
       return { success: false, reason: 'duplicate_collection' };
     }
 
+    try { esTakeBackup('before_settlement_' + opId); } catch (e) {}
     var snap = BusinessLogic._snapshotState();
     var oldEvents = esClone(settlementEvents);
     var oldLedger = esClone(settlementLedger);
@@ -3126,7 +3260,8 @@ function patchInstallmentEarlySettlement(input) {
       lines.push({ account: '2100 عائد تقسيط مؤجل', debit: quote.deferred, credit: 0 });
       lines.push({ account: receivable, debit: 0, credit: quote.remainingInstallments });
       if (quote.accrued > 0) lines.push({ account: '4000 إيراد عائد التقسيط', debit: 0, credit: quote.accrued });
-      if (quote.fees > 0) lines.push({ account: '4100 إيراد رسوم التسوية', debit: 0, credit: quote.fees });
+      if (discount > 0) lines.push({ account: '5200 خصم تسوية تجاري', debit: discount, credit: 0 });
+      if (extraInterest > 0) lines.push({ account: '4000 إيراد عائد التقسيط — زيادة تسوية', debit: 0, credit: extraInterest });
       esPostLedger({ opId: opId, receiptNo: opId, contractId: inst.id, date: txnDate }, lines);
 
       var before = {
@@ -3154,10 +3289,11 @@ function patchInstallmentEarlySettlement(input) {
       inst.contractStatus = 'CLOSED_EARLY';
       inst.closedAt = new Date().toISOString();
       inst.closedBy = esActor();
-      inst.interestCollected = es2(esNum(inst.interestCollected) + quote.accrued);
+      inst.interestCollected = es2(esNum(inst.interestCollected) + quote.accrued + extraInterest);
       inst.settlement = {
         opId: opId, receiptNo: opId, cashReceiptNo: rSeqNo, date: txnDate,
-        actor: esActor(), final: quote.final, quote: quote
+        actor: esActor(), final: quote.final, amount: amount, adjustment: adjustment,
+        discount: discount, extraInterest: extraInterest, reason: reasonText, quote: quote
       };
 
       var linked = (arabonSales || []).find(function (a) { return a && a.instId == inst.id; });
@@ -3170,14 +3306,15 @@ function patchInstallmentEarlySettlement(input) {
         id: esUid('ese'), opId: opId, kind: 'settlement',
         contractId: inst.id, contractNo: inst.contractNo,
         customer: esCustomer(inst), device: inst.deviceName || '',
-        amount: quote.final, quote: quote, date: txnDate,
+        amount: amount, quotedAmount: quote.final, adjustment: adjustment,
+        discount: discount, extraInterest: extraInterest, reason: reasonText, quote: quote, date: txnDate,
         actor: esActor(), createdAt: new Date().toISOString(),
         txnIds: made.map(function (t) { return t.id; }),
         cashReceiptNo: rSeqNo, receiptNo: opId, before: before
       }, opts.approval ? { approval: opts.approval } : {});
       settlementEvents.push(ev);
 
-      try { logAudit('settlement', 'تسوية العقد', inst.id, 'إيصال ' + opId + ' — ' + money(quote.final) + ' ج'); } catch (e) {}
+      try { logAudit('settlement', 'تسوية العقد', inst.id, 'إيصال ' + opId + ' — ' + money(amount) + ' ج' + (adjustment ? ' (تعديل ' + money(adjustment) + ' ج — ' + reasonText + ')' : '')); } catch (e) {}
       saveData();
       try { renderInstallments(); renderTransactions(); renderDashboard(); renderAccounts(); } catch (e) {}
       return { success: true, opId: opId, receiptNo: opId, cashReceiptNo: rSeqNo, event: ev };
@@ -3195,6 +3332,7 @@ function patchInstallmentEarlySettlement(input) {
     var inst = installments.find(function (i) { return i.id == ev.contractId; });
     if (!inst) return { success: false, reason: 'contract_not_found' };
 
+    try { esTakeBackup('before_reversal_' + opId); } catch (e) {}
     var snap = BusinessLogic._snapshotState();
     var oldEvents = esClone(settlementEvents);
     var oldLedger = esClone(settlementLedger);
@@ -3286,7 +3424,68 @@ function patchInstallmentEarlySettlement(input) {
     document.addEventListener('click', blocker, true);
     document.body.appendChild(div);
   }
-  window.esCloseOverlay = function () { esDetachOverlay(document.getElementById('esOverlay')); };
+  window.esCloseOverlay = function () {
+    esDetachOverlay(document.getElementById('esOverlay'));
+    window.__esSettleCtx = null;
+  };
+
+  // المبلغ المطلوب قابل للتعديل، والفرق يظهر فورًا ويُسجَّل ضبطًا محاسبيًا.
+  function esCurrentAmount() {
+    var el = document.getElementById('esAmount');
+    return el ? es2(el.value) : 0;
+  }
+  window.esSyncAmount = function () {
+    window.__esLargeConfirmed = false;
+    var amount = esCurrentAmount();
+    var base = esNum(window.__esBaseAmount);
+    var diff = es2(amount - base);
+    var el = document.getElementById('esAmount');
+    var forcedBase = false;
+    if (diff < -0.005 && window.__esMayDiscount !== true) {
+      amount = base;
+      diff = 0;
+      forcedBase = true;
+      if (el) el.value = base.toFixed(2);
+    }
+    var note = document.getElementById('esAdjustText');
+    if (note) {
+      note.textContent = forcedBase
+        ? 'الخصم متاح للمدير فقط — أُعيد المبلغ إلى المحسوب'
+        : (Math.abs(diff) < 0.005
+          ? 'لا يوجد تعديل — المبلغ كما حُسب'
+          : (diff < 0
+            ? 'خصم إضافي ' + money(-diff) + ' ج — يُسجَّل خصم تسوية (مدير فقط)'
+            : 'زيادة ' + money(diff) + ' ج — تُسجَّل عائد تقسيط'));
+    }
+    var cash = document.getElementById('esCash');
+    if (cash && Math.abs(esNum(cash.value) - esNum(window.__esLastAmount)) < 0.01) cash.value = amount.toFixed(2);
+    window.__esLastAmount = amount;
+  };
+  window.esSyncSplit = function (which) {
+    var total = esCurrentAmount();
+    var cash = document.getElementById('esCash');
+    var bank = document.getElementById('esBank');
+    if (!cash || !bank) return;
+    if (which === 'cash') bank.value = Math.max(0, es2(total - esNum(cash.value))).toFixed(2);
+    else cash.value = Math.max(0, es2(total - esNum(bank.value))).toFixed(2);
+  };
+  window.esRefreshQuote = function () {
+    var ctx = window.__esSettleCtx;
+    var dateEl = document.getElementById('esDate');
+    if (!ctx || !dateEl) return;
+    var inst = installments.find(function (i) { return i.id == ctx.id; });
+    if (!inst) return;
+    var q = esQuote(inst, dateEl.value);
+    if (!q || !q.ok) { showToast('تعذر حساب التسوية للتاريخ المختار: ' + (q ? q.reason : 'unknown'), 'error'); return; }
+    ctx.quote = q;
+    window.__esBaseAmount = q.final;
+    window.__esLastAmount = q.final;
+    var amountEl = document.getElementById('esAmount');
+    if (amountEl) amountEl.value = q.final.toFixed(2);
+    var quoted = document.getElementById('esQuotedVal');
+    if (quoted) quoted.textContent = money(q.final) + ' ج';
+    esSyncAmount();
+  };
 
   window.settleInstallmentFull = async function (id) {
     try {
@@ -3303,40 +3502,58 @@ function patchInstallmentEarlySettlement(input) {
         showToast(msg, 'error');
         return;
       }
+      var mayDiscount = false;
+      try { mayDiscount = !!isAdminSession(); } catch (e) { mayDiscount = false; }
+      var safeCap = Math.max(500, es2(quote.final * 0.2));
       var accountsHtml = (accounts || []).filter(function (a) { return a && !a.archived; }).map(function (a) {
         return '<option value="' + a.id + '">' + esc((a.type === 'bank' ? '🏦 ' : a.type === 'vodafone' ? '📱 ' : '💵 ') + a.name) + '</option>';
       }).join('');
-      var row = function (label, value, strong) {
-        return '<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--border,#ddd);font-size:.88rem;' + (strong ? 'font-weight:800;' : '') + '"><span>' + label + '</span><span>' + value + ' ج</span></div>';
+      var card = function (label, value, cls, unit) {
+        return '<div class="es-card ' + (cls || '') + '"><div class="lbl">' + label + '</div><div class="val">' + value + (unit === false ? '' : ' ج') + '</div></div>';
+      };
+      var inputCard = function (label, inner) {
+        return '<label class="es-input-card"><span>' + label + '</span>' + inner + '</label>';
       };
       var html =
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">' +
           '<h3 style="margin:0;font-size:1.05rem;">تسوية العقد</h3>' +
-          '<button class="btn-sm btn-outline" onclick="esCloseOverlay()">إغلاق</button>' +
+          '<button class="es-close-card" onclick="esCloseOverlay()">إغلاق</button>' +
         '</div>' +
-        '<div style="font-size:.85rem;color:var(--text-muted,#888);margin-bottom:8px;">عقد رقم ' + esc(inst.contractNo || inst.id) + ' — ' + esc(esCustomer(inst)) + '</div>' +
-        row('تاريخ إنشاء العقد', esc(esKey(inst.date) || '—')) +
-        row('تاريخ التسوية', '<input type="date" id="esDate" value="' + quote.date + '" style="background:transparent;color:inherit;border:1px solid var(--border,#ddd);border-radius:6px;padding:3px;">') +
-        row('المتبقي قبل التسوية', money(quote.remainingInstallments)) +
-        row('عدد الأقساط', String(inst.numInstallments || (inst.schedule || []).length), false).replace(' ج</span>', '</span>') +
-        row('عدد الأقساط المتبقية', String(quote.remainingCount), false).replace(' ج</span>', '</span>') +
-        row('الأصل المتبقي', money(quote.principal)) +
-        row('الفوائد المستحقة', money(quote.accrued)) +
-        row('الفوائد المشطوبة', money(quote.futureExcluded)) +
-        row('رسوم أخرى', money(quote.fees)) +
-        row('المبلغ المطلوب', money(quote.final), true) +
-        '<div class="form-group" style="margin-top:10px;"><label>🏦 الحساب</label><select id="esAccount"><option value="">💵 الخزينة الافتراضية</option>' + accountsHtml + '</select></div>' +
-        '<label style="display:flex;gap:8px;align-items:center;font-size:.85rem;margin-top:6px;"><input type="checkbox" id="esSplit" onchange="document.getElementById(\\'esSplitFields\\').style.display=this.checked?\\'block\\':\\'none\\'"> تقسيم كاش + بنك</label>' +
-        '<div id="esSplitFields" style="display:none;margin-top:8px;">' +
-          '<div class="form-group"><label>💵 كاش</label><input type="number" step="any" id="esCash" value="' + quote.final.toFixed(2) + '"></div>' +
-          '<div class="form-group"><label>🏦 بنك</label><input type="number" step="any" id="esBank" value="0"></div>' +
-          '<div class="form-group"><label>حساب كاش</label><select id="esCashAccount">' + accountsHtml + '</select></div>' +
-          '<div class="form-group"><label>حساب بنك</label><select id="esBankAccount">' + accountsHtml + '</select></div>' +
+        '<div style="font-size:.85rem;color:var(--text-muted,#888);margin-bottom:10px;">عقد رقم ' + esc(inst.contractNo || inst.id) + ' — ' + esc(esCustomer(inst)) + '</div>' +
+        '<div class="es-card-grid">' +
+          card('📅 تاريخ إنشاء العقد', esc(esKey(inst.date) || '—'), '', false) +
+          card('📆 تاريخ التسوية', '<input type="date" id="esDate" value="' + quote.date + '" onchange="esRefreshQuote()">', '', false) +
+          card('🧾 المتبقي قبل التسوية', money(quote.remainingInstallments)) +
+          card('🔢 الأقساط المتبقية', String(quote.remainingCount), '', false) +
+          card('💵 الأصل المتبقي', money(quote.principal)) +
+          card('📈 الفوائد المستحقة', money(quote.accrued)) +
+          card('🚫 الفوائد المشطوبة', money(quote.futureExcluded)) +
+          '<div class="es-card"><div class="lbl">🧮 المبلغ المحسوب</div><div class="val" id="esQuotedVal">' + money(quote.final) + ' ج</div></div>' +
         '</div>' +
-        '<div style="display:flex;gap:8px;margin-top:14px;">' +
-          '<button class="btn-sm btn-success" style="flex:1;" onclick="esConfirmSettlement(' + inst.id + ')">✅ تحصيل وإغلاق العقد</button>' +
-          '<button class="btn-sm btn-outline" onclick="esCloseOverlay()">إلغاء</button>' +
+        '<div class="es-card main"><div class="lbl">✅ المبلغ المطلوب — ' + (mayDiscount ? 'قابل للتعديل' : 'تعديل الزيادة فقط') + '</div>' +
+          '<input type="number" step="0.01" min="' + (mayDiscount ? '0.01' : quote.final.toFixed(2)) + '" id="esAmount" value="' + quote.final.toFixed(2) + '" oninput="esSyncAmount()">' +
+          '<div class="lbl" id="esAdjustText" style="margin-top:6px;">لا يوجد تعديل</div>' +
+          '<div class="lbl" style="margin-top:4px;font-size:.75rem;">الحد الآمن للتعديل: ' + money(safeCap) + ' ج — ما زاد يحتاج تأكيدًا</div>' +
+        '</div>' +
+        inputCard('📝 سبب التعديل (إلزامي عند تغيير المبلغ)', '<input type="text" id="esReason" maxlength="120" placeholder="مثال: خصم تفاوضي موافق عليه">') +
+        inputCard('🏦 الحساب', '<select id="esAccount"><option value="">💵 الخزينة الافتراضية</option>' + accountsHtml + '</select>') +
+        '<details class="es-input-card"><summary>💰💵 تقسيم كاش + بنك (اختياري)</summary>' +
+          '<div class="es-card-grid" style="margin-top:8px;">' +
+            inputCard('💵 كاش', '<input type="number" step="0.01" id="esCash" value="' + quote.final.toFixed(2) + '" oninput="esSyncSplit(\\'cash\\')">') +
+            inputCard('🏦 بنك', '<input type="number" step="0.01" id="esBank" value="0" oninput="esSyncSplit(\\'bank\\')">') +
+            inputCard('حساب كاش', '<select id="esCashAccount">' + accountsHtml + '</select>') +
+            inputCard('حساب بنك', '<select id="esBankAccount">' + accountsHtml + '</select>') +
+          '</div>' +
+        '</details>' +
+        '<div class="es-action-cards">' +
+          '<button class="primary" onclick="esConfirmSettlement(' + inst.id + ')">✅ تحصيل وإغلاق العقد</button>' +
+          '<button class="ghost" onclick="esCloseOverlay()">إلغاء</button>' +
         '</div>';
+      window.__esSettleCtx = { id: inst.id, quote: quote };
+      window.__esBaseAmount = quote.final;
+      window.__esLastAmount = quote.final;
+      window.__esMayDiscount = mayDiscount;
+      window.__esLargeConfirmed = false;
       esOverlay(html);
     } catch (e) {
       showError('حدث خطأ أثناء فتح التسوية', e.message || String(e));
@@ -3349,12 +3566,26 @@ function patchInstallmentEarlySettlement(input) {
       var date = document.getElementById('esDate') ? document.getElementById('esDate').value : esToday();
       var quote = esQuote(inst, date);
       if (!quote || !quote.ok) { showToast('تعذر إعادة حساب التسوية: ' + (quote ? quote.reason : 'unknown'), 'error'); return; }
-      var split = document.getElementById('esSplit') && document.getElementById('esSplit').checked;
+      var amount = esCurrentAmount();
+      if (!(amount > 0)) { showToast('المبلغ المطلوب يجب أن يكون أكبر من صفر', 'error'); return; }
+      var diffCheck = es2(amount - quote.final);
+      if (diffCheck < -0.005 && window.__esMayDiscount !== true) { showToast('الخصم متاح للمدير فقط', 'error'); return; }
+      var reason = document.getElementById('esReason') ? String(document.getElementById('esReason').value || '').trim() : '';
+      if (Math.abs(diffCheck) >= 0.005 && !reason) { showToast('سبب التعديل إلزامي عند تغيير المبلغ', 'error'); return; }
+      var safeCap = Math.max(500, es2(quote.final * 0.2));
+      if (Math.abs(diffCheck) > safeCap && window.__esLargeConfirmed !== true) {
+        if (!confirm('التعديل أكبر من الحد الآمن (' + money(safeCap) + ' ج). هل تريد المتابعة؟')) return;
+        window.__esLargeConfirmed = true;
+      }
+      var cash = document.getElementById('esCash') ? esNum(document.getElementById('esCash').value) : 0;
+      var bank = document.getElementById('esBank') ? esNum(document.getElementById('esBank').value) : 0;
+      var split = cash > 0 || bank > 0;
       var res = esSettle(inst, {
-        date: date, amount: quote.final, quote: quote,
+        date: date, amount: amount, quote: quote, reason: reason,
+        confirmLarge: window.__esLargeConfirmed === true,
         accountId: document.getElementById('esAccount') ? document.getElementById('esAccount').value : null,
-        cashAmount: split ? esNum(document.getElementById('esCash').value) : 0,
-        bankAmount: split ? esNum(document.getElementById('esBank').value) : 0,
+        cashAmount: split ? cash : 0,
+        bankAmount: split ? bank : 0,
         cashAccountId: split ? document.getElementById('esCashAccount').value : null,
         bankAccountId: split ? document.getElementById('esBankAccount').value : null
       });
@@ -3374,7 +3605,7 @@ function patchInstallmentEarlySettlement(input) {
     var html =
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">' +
         '<h3 style="margin:0;font-size:1.05rem;">🧾 إيصال تسوية العقد</h3>' +
-        '<button class="btn-sm btn-outline" onclick="esCloseOverlay()">إغلاق</button>' +
+        '<button class="es-close-card" onclick="esCloseOverlay()">إغلاق</button>' +
       '</div>' +
       row('رقم الإيصال', esc(ev.receiptNo || ev.opId)) +
       row('رقم العقد', esc(ev.contractNo || ev.contractId)) +
@@ -3384,12 +3615,16 @@ function patchInstallmentEarlySettlement(input) {
       row('أصل المديونية', money(q.principal) + ' ج') +
       row('العائد المستحق', money(q.accrued) + ' ج') +
       row('العائد المستبعد', money(q.futureExcluded) + ' ج') +
-      row('المبلغ المحصل', money(q.final) + ' ج', true) +
+      (Math.abs(esNum(ev.adjustment)) >= 0.005
+        ? row('تعديل المبلغ', (esNum(ev.adjustment) < 0 ? 'خصم ' : 'زيادة ') + money(Math.abs(esNum(ev.adjustment))) + ' ج')
+        : '') +
+      (ev.reason ? row('سبب التعديل', esc(ev.reason)) : '') +
+      row('المبلغ المحصل', money(esNum(ev.amount) || q.final) + ' ج', true) +
       row('حالة العقد', '🏁 CLOSED_EARLY') +
       row('المستخدم', esc(ev.actor || 'المدير')) +
-      '<div style="display:flex;gap:8px;margin-top:14px;">' +
-        '<button class="btn-sm btn-outline" style="flex:1;" data-op="' + ev.opId + '" onclick="esPrintReceipt(this.dataset.op)">🖨️ طباعة</button>' +
-        '<button class="btn-sm btn-outline" style="flex:1;" data-op="' + ev.opId + '" onclick="esAskReverse(this.dataset.op)">↩️ عكس تسوية العقد</button>' +
+      '<div class="es-action-cards">' +
+        '<button class="primary" data-op="' + ev.opId + '" onclick="esPrintReceipt(this.dataset.op)">🖨️ طباعة</button>' +
+        '<button class="ghost" data-op="' + ev.opId + '" onclick="esAskReverse(this.dataset.op)">↩️ عكس تسوية العقد</button>' +
       '</div>';
     esOverlay(html);
   };
@@ -3409,7 +3644,9 @@ function patchInstallmentEarlySettlement(input) {
       '<div class="r"><span>الأصل</span><span>' + money(q.principal) + ' ج</span></div>' +
       '<div class="r"><span>العائد المستحق</span><span>' + money(q.accrued) + ' ج</span></div>' +
       '<div class="r"><span>العائد المستبعد</span><span>' + money(q.futureExcluded) + ' ج</span></div>' +
-      '<div class="r t"><span>المحصل</span><span>' + money(q.final) + ' ج</span></div>' +
+      (Math.abs(esNum(ev.adjustment)) >= 0.005 ? '<div class="r"><span>تعديل المبلغ</span><span>' + money(esNum(ev.adjustment)) + ' ج</span></div>' : '') +
+      (ev.reason ? '<div class="r"><span>سبب التعديل</span><span>' + esc(ev.reason) + '</span></div>' : '') +
+      '<div class="r t"><span>المحصل</span><span>' + money(esNum(ev.amount) || q.final) + ' ج</span></div>' +
       '<p style="text-align:center;margin-top:20px;color:#666;">مخالصة نهائية — لا أقساط متبقية على العقد</p>' +
       '<script>window.onafterprint=function(){window.close();};<' + '/script></body></html>');
     w.document.close();
@@ -3429,11 +3666,22 @@ function patchInstallmentEarlySettlement(input) {
   window.showSettlementReport = function (kind) {
     var rows = [], headers = [];
     var evs = settlementEvents || [];
-    if (kind === 'settlements') {
-      headers = ['الإيصال', 'العقد', 'العميل', 'التاريخ', 'الأصل', 'العائد', 'المستبعد', 'النهائي', 'الحالة'];
+    if (kind === 'trialbalance') {
+      headers = ['الكود', 'الحساب', 'مدين', 'دائن'];
+      var tb;
+      try { tb = BusinessLogic.buildTrialBalance(); } catch (e) { tb = null; }
+      (tb && tb.leaves ? tb.leaves : []).forEach(function (l) {
+        if (!l) return;
+        rows.push([l.code || '', l.name || '', money(l.debit || 0), money(l.credit || 0)]);
+      });
+      var tt = (tb && tb.totals) || {};
+      rows.push(['الإجمالي', '', money(tt.debit || 0), money(tt.credit || 0)]);
+      rows.push(['الفرق', tt.balanced ? 'متوازن' : 'غير متوازن', money(tt.difference || 0), '—']);
+    } else if (kind === 'settlements') {
+      headers = ['الإيصال', 'العقد', 'العميل', 'التاريخ', 'الأصل', 'العائد', 'المستبعد', 'المحصل', 'التعديل', 'السبب', 'الحالة'];
       evs.filter(function (e) { return e && e.kind === 'settlement' && !e.reversalOf; }).forEach(function (e) {
         var q = e.quote || {};
-        rows.push([e.receiptNo || e.opId, e.contractNo || e.contractId, e.customer || '—', String(e.date || '').slice(0, 10), money(q.principal), money(q.accrued), money(q.futureExcluded), money(q.final), e.reversed ? 'معكوسة' : 'نشطة']);
+        rows.push([e.receiptNo || e.opId, e.contractNo || e.contractId, e.customer || '—', String(e.date || '').slice(0, 10), money(q.principal), money(q.accrued), money(q.futureExcluded), money(esNum(e.amount) || q.final), Math.abs(esNum(e.adjustment)) >= 0.005 ? money(esNum(e.adjustment)) : '—', e.reason || '—', e.reversed ? 'معكوسة' : 'نشطة']);
       });
     } else if (kind === 'excluded') {
       headers = ['الإيصال', 'العقد', 'العائد المستبعد'];
@@ -3454,12 +3702,187 @@ function patchInstallmentEarlySettlement(input) {
       rows.push(['مجموعات غير متوازنة', String(bad), '0', String(bad), bad === 0 ? 'سليم' : 'يحتاج مراجعة']);
       var openClosed = installments.filter(function (i) { return i && i.contractStatus === 'CLOSED_EARLY' && esNum(i.remainingBalance) > 0.01; }).length;
       rows.push(['عقود مغلقة برصيد متبقٍ', String(openClosed), '0', String(openClosed), openClosed === 0 ? 'سليم' : 'يحتاج مراجعة']);
+      var disc = 0, extra = 0;
+      (settlementLedger || []).forEach(function (l) {
+        if (!l || l.reversalOf) return;
+        if (String(l.account).indexOf('5200') !== -1) disc = es2(disc + esNum(l.debit));
+        if (String(l.account).indexOf('زيادة تسوية') !== -1) extra = es2(extra + esNum(l.credit));
+      });
+      rows.push(['خصم تسوية مُقيَّد', money(disc), '—', '—', 'ظاهر في الإيراد']);
+      rows.push(['زيادة عائد تسوية مُقيَّدة', '—', money(extra), '—', 'ظاهرة في الإيراد']);
     }
-    var title = kind === 'settlements' ? 'تقرير تسوية العقود' : kind === 'excluded' ? 'تقرير الفوائد المشطوبة' : 'مطابقة التسويات';
-    esOverlay('<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:10px;"><h3 style="margin:0;font-size:1.05rem;">' + title + '</h3><button class="btn-sm btn-outline" onclick="esCloseOverlay()">إغلاق</button></div>' +
+    var title = kind === 'trialbalance' ? 'ميزان المراجعة' : kind === 'settlements' ? 'تقرير تسوية العقود' : kind === 'excluded' ? 'تقرير الفوائد المشطوبة' : 'مطابقة التسويات';
+    window.__esLastReport = { title: title, headers: headers, rows: rows, kind: kind };
+    esOverlay('<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:10px;"><h3 style="margin:0;font-size:1.05rem;">' + title + '</h3><button class="es-close-card" onclick="esCloseOverlay()">إغلاق</button></div>' +
       '<div style="overflow:auto;"><table style="width:100%;border-collapse:collapse;font-size:.82rem;"><thead><tr>' + headers.map(function (h) { return '<th style="text-align:right;padding:6px;border-bottom:1px solid var(--border,#ddd);">' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
       (rows.length ? rows.map(function (r) { return '<tr>' + r.map(function (x) { return '<td style="padding:6px;border-bottom:1px solid var(--border,#ddd);">' + esc(x) + '</td>'; }).join('') + '</tr>'; }).join('') : '<tr><td colspan="' + headers.length + '" style="padding:14px;text-align:center;">لا توجد بيانات</td></tr>') +
-      '</tbody></table></div>');
+      '</tbody></table></div>' +
+      '<div class="es-action-cards">' +
+        '<button class="primary" onclick="esPrintReport()">🖨️ طباعة</button>' +
+        '<button class="ghost" onclick="esExportReportCsv()">📊 Excel CSV</button>' +
+        '<button class="ghost" onclick="esCreateBackupNow()">💾 نسخة احتياطية</button>' +
+        '<button class="ghost" onclick="esRestoreLatestBackupUI()">♻️ استعادة آخر نسخة</button>' +
+        '<button class="ghost" onclick="esSetCompanyName()">🏢 ترويسة الشركة</button>' +
+      '</div>');
+  };
+
+  window.esSetCompanyName = function () {
+    var v = prompt('اسم الشركة الذي يظهر في ترويسة التقارير', esCompany());
+    if (v == null) return;
+    v = String(v).trim() || 'إدارة المشروع';
+    try { localStorage.setItem('esCompanyName', v); } catch (e) {}
+    showToast('✅ تم حفظ ترويسة الشركة');
+    return v;
+  };
+  window.esPrintReport = function () {
+    var rep = window.__esLastReport;
+    if (!rep) return;
+    if (!esCan('export')) { showToast('التصدير والطباعة غير مسموحين لهذا المستخدم', 'error'); return; }
+    var w = window.open('', '', 'width=900,height=650');
+    if (!w) { showToast('السماح بالنوافذ المنبثقة للطباعة', 'error'); return; }
+    var table = '<table dir="rtl" style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr>' +
+      rep.headers.map(function (h) { return '<th style="border:1px solid #999;padding:6px;background:#eee;">' + esc(h) + '</th>'; }).join('') +
+      '</tr></thead><tbody>' + rep.rows.map(function (r) {
+        return '<tr>' + r.map(function (x) { return '<td style="border:1px solid #999;padding:6px;">' + esc(x) + '</td>'; }).join('') + '</tr>';
+      }).join('') + '</tbody></table>';
+    w.document.write('<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8"><title>' + esc(rep.title) + '</title><style>body{font-family:sans-serif;padding:18px;}.head{text-align:center;border-bottom:2px solid #222;padding-bottom:8px;margin-bottom:12px;}h2{margin:4px 0;font-size:18px;}.meta{font-size:11px;color:#555;}</style></head><body>' +
+      '<div class="head"><h2>' + esc(esCompany()) + '</h2><h3>' + esc(rep.title) + '</h3><div class="meta">' + esc(new Date().toLocaleString('ar-EG-u-nu-latn')) + '</div></div>' + table +
+      '<' + 'script>window.onafterprint=function(){window.close();};<' + '/script></body></html>');
+    w.document.close();
+    setTimeout(function () { w.print(); }, 300);
+  };
+  window.esExportReportCsv = function () {
+    var rep = window.__esLastReport;
+    if (!rep) return;
+    if (!esCan('export')) { showToast('التصدير والطباعة غير مسموحين لهذا المستخدم', 'error'); return; }
+    var cell = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
+    var lines = [rep.headers.map(cell).join(',')].concat(rep.rows.map(function (r) { return r.map(cell).join(','); }));
+    var blob = new Blob(['\\uFEFF' + lines.join('\\r\\n')], { type: 'text/csv;charset=utf-8' });
+    if (!window.URL || !window.URL.createObjectURL) { showToast('متصفح غير يدعم تنزيل CSV', 'error'); return; }
+    var a = document.createElement('a');
+    a.href = window.URL.createObjectURL(blob);
+    a.download = 'es-report-' + String(rep.kind || 'report') + '.csv';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    showToast('✅ تم تنزيل التقرير بصيغة Excel CSV');
+  };
+  window.esCreateBackupNow = function () {
+    var key = esTakeBackup('manual');
+    showToast('💾 تم إنشاء نسخة احتياطية');
+    return key;
+  };
+  window.esRestoreLatestBackupUI = function () {
+    if (!confirm('استعادة آخر نسخة احتياطية؟ سيتم استبدال البيانات الحالية.')) return;
+    var r = esRestoreLatestBackup();
+    if (!r.success) { showToast('فشل الاستعادة: ' + r.reason, 'error'); return; }
+    esCloseOverlay();
+    showToast('♻️ تمت الاستعادة');
+  };
+  window.esShowTrialBalanceReport = function () {
+    if (!esCan('view')) { showToast('العرض غير مسموح لهذا المستخدم', 'error'); return; }
+    window.showSettlementReport('trialbalance');
+  };
+
+  // مطابقة بنكية محلية: لصق CSV (التاريخ، الوصف، المبلغ) ومقارنته بحركات الحساب.
+  function esParseCsvLine(line) {
+    var out = [], cur = '', quoted = false;
+    for (var i = 0; i < line.length; i++) {
+      var ch = line.charAt(i);
+      if (ch === '"') {
+        if (quoted && line.charAt(i + 1) === '"') { cur += '"'; i++; }
+        else quoted = !quoted;
+      } else if ((ch === ',' || ch === ';') && !quoted) { out.push(cur.trim()); cur = ''; }
+      else cur += ch;
+    }
+    out.push(cur.trim());
+    return out;
+  }
+  function esCsvNum(v) {
+    var s = String(v == null ? '' : v).replace(/[٠-٩]/g, function (d) { return String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)); })
+      .replace(/[٫,]/g, '').replace(/[^\\d.\\-]/g, '');
+    return esNum(s);
+  }
+  window.__esBankRows = [];
+  window.esReadBankFile = function () {
+    var f = document.getElementById('esBankFile');
+    if (!f || !f.files || !f.files[0]) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var ta = document.getElementById('esBankCsv');
+      if (ta) ta.value = String(reader.result || '');
+      try { window.__esBankRun(); } catch (e) {}
+    };
+    reader.readAsText(f.files[0], 'UTF-8');
+  };
+  window.__esBankRun = function () {
+    var ta = document.getElementById('esBankCsv');
+    var sel = document.getElementById('esBankAccountPick');
+    if (!ta || !sel) return;
+    var accId = parseInt(sel.value, 10);
+    var lines = String(ta.value || '').split(/\\r?\\n/).filter(function (l) { return l.trim(); });
+    var start = 0;
+    if (lines.length && /date|تاريخ|amount|مبلغ|desc|وصف/i.test(lines[0])) start = 1;
+    var parsed = [];
+    lines.slice(start).forEach(function (line) {
+      var c = esParseCsvLine(line);
+      if (c.length < 2) return;
+      var amountIndex = c.length >= 3 ? 2 : 1;
+      var descIndex = c.length >= 3 ? 1 : 0;
+      var date = esKey(c[0]) || String(c[0] || '').slice(0, 10);
+      parsed.push({ date: date, desc: String(c[descIndex] || ''), amount: esCsvNum(c[amountIndex]) });
+    });
+    var txns = (transactions || []).filter(function (t) { return t && parseInt(t.accountId, 10) === accId; });
+    var used = {};
+    var rows = parsed.map(function (p) {
+      var best = null;
+      txns.forEach(function (t) {
+        if (used[t.id]) return;
+        if (Math.abs(Math.abs(esNum(t.amount)) - Math.abs(p.amount)) > 0.01) return;
+        var td = esKey(t.date);
+        var gap = Math.abs(new Date(td).getTime() - new Date(p.date).getTime()) / 86400000;
+        if (!isFinite(gap) || gap > 5) return;
+        if (!best || gap < best.gap) best = { t: t, gap: gap };
+      });
+      if (best) used[best.t.id] = true;
+      return [p.date, p.desc, money(p.amount), best ? 'مطابق ✓' : 'غير مطابق', best ? String(best.t.receiptNo || best.t.id) : '—'];
+    });
+    window.__esBankRows = rows;
+    var matched = rows.filter(function (r) { return r[3] === 'مطابق ✓'; }).length;
+    var out = document.getElementById('esBankResult');
+    if (out) {
+      out.innerHTML = '<div class="lbl" style="margin:8px 0;">المطابق ' + matched + ' من ' + rows.length + '</div>' +
+        '<div style="overflow:auto;"><table style="width:100%;border-collapse:collapse;font-size:.8rem;"><thead><tr>' +
+        ['التاريخ', 'الوصف', 'المبلغ', 'الحالة', 'المرجع'].map(function (h) { return '<th style="text-align:right;padding:5px;border-bottom:1px solid var(--border,#ddd);">' + h + '</th>'; }).join('') +
+        '</tr></thead><tbody>' + (rows.length ? rows.map(function (r) {
+          return '<tr>' + r.map(function (x) { return '<td style="padding:5px;border-bottom:1px solid var(--border,#ddd);">' + esc(x) + '</td>'; }).join('') + '</tr>';
+        }).join('') : '<tr><td colspan="5" style="padding:10px;text-align:center;">لا توجد صفوف</td></tr>') + '</tbody></table></div>' +
+        '<div class="es-action-cards"><button class="ghost" onclick="esExportBankCsv()">📊 تصدير غير المطابق</button></div>';
+    }
+  };
+  window.esExportBankCsv = function () {
+    if (!esCan('export')) { showToast('التصدير غير مسموح لهذا المستخدم', 'error'); return; }
+    var rows = (window.__esBankRows || []).filter(function (r) { return r[3] !== 'مطابق ✓'; });
+    var cell = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
+    var lines = [['التاريخ', 'الوصف', 'المبلغ', 'الحالة', 'المرجع'].map(cell).join(',')]
+      .concat(rows.map(function (r) { return r.map(cell).join(','); }));
+    var blob = new Blob(['\\uFEFF' + lines.join('\\r\\n')], { type: 'text/csv;charset=utf-8' });
+    if (!window.URL || !window.URL.createObjectURL) { showToast('متصفح غير يدعم تنزيل CSV', 'error'); return; }
+    var a = document.createElement('a');
+    a.href = window.URL.createObjectURL(blob);
+    a.download = 'bank-unmatched.csv';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  };
+  window.__openBankReconciliation = function () {
+    if (!esCan('view')) { showToast('العرض غير مسموح لهذا المستخدم', 'error'); return; }
+    var opts = (accounts || []).filter(function (a) { return a && !a.archived; }).map(function (a) {
+      return '<option value="' + a.id + '">' + esc(a.name) + '</option>';
+    }).join('');
+    esOverlay('<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:10px;"><h3 style="margin:0;font-size:1.05rem;">🏦 مطابقة بنكية</h3><button class="es-close-card" onclick="esCloseOverlay()">إغلاق</button></div>' +
+      '<div style="font-size:.8rem;color:var(--text-muted,#888);margin-bottom:8px;">الصق صفوف CSV بالترتيب: التاريخ، الوصف، المبلغ. تتم المطابقة بالمبلغ والتاريخ (±5 أيام) دون تعديل أي بيانات.</div>' +
+      '<label class="es-input-card"><span>الحساب</span><select id="esBankAccountPick">' + opts + '</select></label>' +
+      '<label class="es-input-card"><span>ملف الكشف (اختياري)</span><input type="file" id="esBankFile" accept=".csv,text/csv" onchange="esReadBankFile()" style="font-size:.8rem;"></label>' +
+      '<label class="es-input-card"><span>بيانات الكشف</span><textarea id="esBankCsv" rows="5" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:.8rem;" placeholder="2026-06-15,تحويل عميل,1200.00"></textarea></label>' +
+      '<div class="es-action-cards"><button class="primary" onclick="__esBankRun()">🔍 تحليل</button><button class="ghost" onclick="window.showSettlementReport(\\'trialbalance\\')">📒 ميزان المراجعة</button></div>' +
+      '<div id="esBankResult"></div>');
   };
 
   // Preserve settlement basis for newly created contracts without changing their calculation.
@@ -3579,6 +4002,42 @@ function patchInstallmentEarlySettlement(input) {
 </script>`;
 
   s = s.slice(0, bodyIdx) + module + '\n' + s.slice(bodyIdx);
+
+  // واجهة تسوية العقد: بطاقات كبيرة بدل الأزرار الصغيرة والمفاتيح
+  s = repOnce(s, '</head>',
+    [
+      '<style id="esCardsCss">',
+      '.es-settle-card{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;box-sizing:border-box;min-height:42px;margin:4px 0;padding:7px 10px;border:none;border-radius:11px;font-size:.92rem;font-weight:800;color:#fff;background:linear-gradient(135deg,#16a34a,#0ea5e9);box-shadow:0 3px 10px rgba(0,0,0,.14);}',
+      '.es-settle-card small{display:block;font-size:.68rem;font-weight:500;line-height:1.2;opacity:.85;}',
+      '.es-mini-card{display:inline-flex;align-items:center;justify-content:center;gap:5px;box-sizing:border-box;min-height:32px;padding:5px 8px;border:1px solid var(--border,#334155);border-radius:9px;background:rgba(14,165,233,.14);color:var(--text-main,#f8fafc);font-size:.78rem;font-weight:700;white-space:nowrap;}',
+      '.es-mini-card.primary{border-color:transparent;color:#fff;background:linear-gradient(135deg,#16a34a,#0ea5e9);}',
+      '.es-mini-card.ghost{background:rgba(127,127,127,.1);}',
+      '.btn-sm{box-sizing:border-box;min-height:32px;padding:5px 9px;border-radius:9px;font-size:.78rem;font-weight:700;}',
+      '.btn-collect{box-sizing:border-box;min-height:34px;padding:6px 10px;border-radius:10px;font-size:.8rem;font-weight:800;}',
+      '.es-card-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}',
+      '.es-card{border:1px solid var(--border,#334155);border-radius:11px;padding:8px 9px;background:rgba(127,127,127,.08);min-width:0;box-sizing:border-box;}',
+      '.es-card .lbl{font-size:.72rem;color:var(--text-muted,#94a3b8);margin-bottom:4px;}',
+      '.es-card .val{font-size:clamp(1.05rem,4.4vw,1.25rem);font-weight:800;direction:ltr;text-align:right;line-height:1.2;}',
+      '.es-card.main{grid-column:1/-1;background:linear-gradient(135deg,#0ea5e9,#2563eb);color:#fff;border-color:transparent;}',
+      '.es-card.main .lbl{color:rgba(255,255,255,.9);}',
+      '.es-card.main .val{font-size:clamp(1.35rem,6vw,1.6rem);}',
+      '.es-card.discount{border-color:#f59e0b;}',
+      '.es-card.discount .val{color:#f59e0b;}',
+      '.es-input-card{display:flex;flex-direction:column;gap:4px;padding:8px 10px;margin-top:8px;border:1px solid var(--border,#334155);border-radius:11px;background:rgba(127,127,127,.08);box-sizing:border-box;}',
+      '.es-input-card>span,.es-input-card>summary{font-size:.75rem;color:var(--text-muted,#94a3b8);cursor:pointer;}',
+      '.es-input-card input,.es-input-card select{width:100%;box-sizing:border-box;padding:8px;border-radius:9px;border:1px solid var(--border-strong,#64748b);background:var(--card-bg,#111827);color:var(--text-main,#f8fafc);font-size:1rem;}',
+      '.es-card.main input{font-size:clamp(1.3rem,6vw,1.6rem);font-weight:800;text-align:center;}',
+      '.es-action-cards{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;}',
+      '.es-action-cards button{box-sizing:border-box;min-height:38px;padding:6px 8px;border:none;border-radius:12px;font-size:.85rem;font-weight:800;}',
+      '.es-action-cards .primary{color:#fff;background:linear-gradient(135deg,#16a34a,#0ea5e9);}',
+      '.es-action-cards .ghost{color:var(--text-main,#f8fafc);border:1px solid var(--border,#334155);background:rgba(127,127,127,.12);}',
+      '.es-close-card{box-sizing:border-box;min-height:32px;padding:5px 10px;border:1px solid var(--border,#334155);border-radius:9px;background:rgba(127,127,127,.12);color:var(--text-main,#f8fafc);font-size:.85rem;font-weight:700;}',
+      '@media(max-width:420px){.es-card-grid,.es-action-cards{grid-template-columns:1fr;}.es-card,.es-input-card{padding:7px 8px;}}',
+      '@media(max-width:340px){.es-action-cards{grid-template-columns:1fr;}.es-settle-card{font-size:.85rem;}}',
+      '</style>',
+      '</head>'
+    ].join('\n'),
+    'es cards css');
   return s;
 }
 
@@ -3713,8 +4172,8 @@ function patchArabonArchive(input) {
   s = repOnce(s,
     '                    \'<button class="btn-sm flex-1" style="background:#ede9fe;color:#4f46e5;border:1px solid var(--border);" onclick="showArabonStatement(\' + a.id + \')">📋 كشف حساب</button>\' +',
     [
-      '                    \'<button class="btn-sm flex-1" style="background:#ede9fe;color:#4f46e5;border:1px solid var(--border);" onclick="showArabonStatement(\' + a.id + \')">📋 كشف حساب</button>\' +',
-      "                    (a.archived ? '<button class=\"btn-sm flex-1\" style=\"background:#64748b;color:#fff;\" onclick=\"unarchiveArabonSale(' + a.id + ')\">📂 إظهار</button>' : '') +"
+      '                    \'<button class="es-mini-card ghost" onclick="showArabonStatement(\' + a.id + \')">📋 كشف حساب</button>\' +',
+      "                    (a.archived ? '<button class=\"es-mini-card primary\" onclick=\"unarchiveArabonSale(' + a.id + ')\">📂 إظهار</button>' : '') +"
     ].join('\n'),
     'arabon restore button');
 
@@ -3736,6 +4195,174 @@ function patchArabonArchive(input) {
     'arabon unarchive control');
 
   return s;
+}
+
+// سجل تدقيق أغنى: المستخدم + تاريخ/بحث + تصدير للأحداث المفلترة.
+function patchAuditExtras(input) {
+  let s = input;
+  s = repOnce(s, [
+    '                id: Date.now() + Math.floor(Math.random() * 1000),',
+    '                ts: new Date().toISOString(),',
+    "                action: action || '',"
+  ].join('\n'), [
+    '                id: Date.now() + Math.floor(Math.random() * 1000),',
+    '                ts: new Date().toISOString(),',
+    "                actor: ((typeof currentSession !== 'undefined' && currentSession && (currentSession.name || currentSession.employeeName)) || 'المدير'),",
+    "                action: action || '',"
+  ].join('\n'), 'audit actor field');
+
+  s = repOnce(s, [
+    '                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">',
+    '                        <input type="text" id="auditLogSearch" placeholder="🔍 بحث..." style="flex:1;min-width:140px;padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;" oninput="renderAuditLog()">',
+    '                        <select id="auditLogFilter" style="padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;" onchange="renderAuditLog()">',
+    '                            <option value="all">الكل</option>',
+    '                            <option value="create">إضافة</option>',
+    '                            <option value="update">تعديل</option>',
+    '                            <option value="delete">حذف</option>',
+    '                            <option value="payment">سداد/تحصيل</option>',
+    '                            <option value="login">دخول/خروج</option>',
+    '                            <option value="security">أمان</option>',
+    '                            <option value="backup">نسخ/استرجاع</option>',
+    '                        </select>',
+    '                        <button class="btn-sm btn-outline" style="width:auto;" onclick="exportAuditLogCSV()">📎 CSV</button>',
+    '                    </div>'
+  ].join('\n'), [
+    '                    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">',
+    '                        <input type="text" id="auditLogSearch" placeholder="🔍 بحث..." style="flex:1;min-width:140px;padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;box-sizing:border-box;" oninput="renderAuditLog()">',
+    '                        <input type="text" id="auditLogUser" placeholder="👤 المستخدم..." style="flex:1;min-width:130px;padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;box-sizing:border-box;" oninput="renderAuditLog()">',
+    '                        <input type="date" id="auditLogFrom" style="padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;box-sizing:border-box;" onchange="renderAuditLog()">',
+    '                        <input type="date" id="auditLogTo" style="padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;box-sizing:border-box;" onchange="renderAuditLog()">',
+    '                        <select id="auditLogFilter" style="padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;box-sizing:border-box;" onchange="renderAuditLog()">',
+    '                            <option value="all">الكل</option>',
+    '                            <option value="create">إضافة</option>',
+    '                            <option value="update">تعديل</option>',
+    '                            <option value="delete">حذف</option>',
+    '                            <option value="payment">سداد/تحصيل</option>',
+    '                            <option value="settlement">تسوية</option>',
+    '                            <option value="login">دخول/خروج</option>',
+    '                            <option value="security">أمان</option>',
+    '                            <option value="backup">نسخ/استرجاع</option>',
+    '                        </select>',
+    '                        <button class="es-mini-card primary" style="width:auto;" onclick="exportAuditLogCSV()">📎 CSV</button>',
+    '                    </div>'
+  ].join('\n'), 'audit filter toolbar');
+
+  s = repOnce(s, [
+    "        if (filter !== 'all') items = items.filter(x => (x.action || '').startsWith(filter));",
+    '        if (term) {',
+    "            items = items.filter(x => ((x.entity || '') + ' ' + (x.ref || '') + ' ' + (x.detail || '')).toLowerCase().includes(term));",
+    '        }'
+  ].join('\n'), [
+    "        const fromDate = document.getElementById('auditLogFrom')?.value || '';",
+    "        const toDate = document.getElementById('auditLogTo')?.value || '';",
+    "        const userTerm = (document.getElementById('auditLogUser')?.value || '').trim().toLowerCase();",
+    "        if (filter !== 'all') items = items.filter(x => (x.action || '').startsWith(filter));",
+    "        if (fromDate) items = items.filter(x => String(x.ts || '').slice(0, 10) >= fromDate);",
+    "        if (toDate) items = items.filter(x => String(x.ts || '').slice(0, 10) <= toDate);",
+    "        if (userTerm) items = items.filter(x => ((x.actor || '') + ' ' + (x.user || '')).toLowerCase().includes(userTerm));",
+    "        if (term) items = items.filter(x => ((x.entity || '') + ' ' + (x.ref || '') + ' ' + (x.detail || '') + ' ' + (x.actor || '')).toLowerCase().includes(term));",
+    '        window.__auditFiltered = items;'
+  ].join('\n'), 'audit filter logic');
+
+  s = repOnce(s,
+    "            '<span style=\"color:var(--text-muted);font-size:0.75rem;\">' + formatAuditTime(x.ts) + '</span>' +",
+    "            '<span style=\"color:var(--text-muted);font-size:0.75rem;\">' + formatAuditTime(x.ts) + ' • 👤 ' + esc(x.actor || '—') + '</span>' +",
+    'audit actor display');
+
+  s = repOnce(s, [
+    '    window.exportAuditLogCSV = function() {',
+    "        if (!auditLog.length) { showToast('لا توجد أحداث', 'error'); return; }",
+    "        const BOM = '\\uFEFF';",
+    "        const esc = v => '\"' + String(v == null ? '' : v).replace(/\"/g, '\"\"') + '\"';",
+    "        const rows = [['التاريخ', 'الإجراء', 'الكيان', 'المرجع', 'التفاصيل']];",
+    "        auditLog.slice().filter(x => x && typeof x === 'object').sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || ''))).forEach(x => {",
+    '            rows.push([formatAuditTime(x.ts), auditActionLabel(x.action), x.entity, x.ref, x.detail]);',
+    '        });',
+    "        const blob = new Blob([BOM + rows.map(r => r.map(esc).join(',')).join('\\r\\n')], { type: 'text/csv;charset=utf-8' });",
+    '        const url = URL.createObjectURL(blob);',
+    "        const a = document.createElement('a');",
+    '        a.href = url;',
+    "        a.download = 'سجل_التدقيق_' + new Date().toISOString().split('T')[0] + '.csv';",
+    '        a.click();',
+    '        URL.revokeObjectURL(url);',
+    "        showToast('✅ تم تصدير سجل التدقيق');",
+    '    };'
+  ].join('\n'), [
+    '    window.exportAuditLogCSV = function() {',
+    "        const all = (Array.isArray(auditLog) ? auditLog : []).filter(x => x && typeof x === 'object');",
+    "        if (!all.length) { showToast('لا توجد أحداث', 'error'); return; }",
+    "        const BOM = '\\uFEFF';",
+    "        const esc = v => '\"' + String(v == null ? '' : v).replace(/\"/g, '\"\"') + '\"';",
+    "        const rows = [['التاريخ', 'المستخدم', 'الإجراء', 'الكيان', 'المرجع', 'التفاصيل']];",
+    '        const items = (window.__auditFiltered && window.__auditFiltered.length) ? window.__auditFiltered : all;',
+    "        items.slice().sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || ''))).forEach(x => {",
+    '            rows.push([formatAuditTime(x.ts), x.actor || \'—\', auditActionLabel(x.action), x.entity, x.ref, x.detail]);',
+    '        });',
+    "        const blob = new Blob([BOM + rows.map(r => r.map(esc).join(',')).join('\\r\\n')], { type: 'text/csv;charset=utf-8' });",
+    '        const url = URL.createObjectURL(blob);',
+    "        const a = document.createElement('a');",
+    '        a.href = url;',
+    "        a.download = 'سجل_التدقيق_' + new Date().toISOString().split('T')[0] + '.csv';",
+    '        a.click();',
+    '        URL.revokeObjectURL(url);',
+    "        showToast('✅ تم تصدير سجل التدقيق المفلتر');",
+    '    };'
+  ].join('\n'), 'audit export filtered');
+  return s;
+}
+
+// أدوار ثلاثية في واجهة الموظفين: مدير / محصّل / مشاهد.
+function patchRoles(input) {
+  let s = input;
+  s = repOnce(s, [
+    '                            <option value="employee">🧑‍💼 موظف عادي</option>',
+    '                            <option value="admin">👑 مدير (صلاحيات كاملة)</option>'
+  ].join('\n'), [
+    '                            <option value="collector">💰 محصّل (تحصيل وعقود)</option>',
+    '                            <option value="viewer">👁️ مشاهد (قراءة فقط)</option>',
+    '                            <option value="employee">🧑‍💼 موظف قديم (كالمحصّل)</option>',
+    '                            <option value="admin">👑 مدير (صلاحيات كاملة)</option>'
+  ].join('\n'), 'role options');
+
+  s = repOnce(s,
+    "if (!['admin','employee'].includes(e.role)) this.addIssue('employees','low','Employee '+e.name+' has invalid role','Role: '+e.role, String(e.id),'role','admin|employee',e.role,'EMP_INVALID_ROLE');",
+    "if (!['admin','employee','collector','viewer'].includes(e.role)) this.addIssue('employees','low','Employee '+e.name+' has invalid role','Role: '+e.role, String(e.id),'role','admin|employee|collector|viewer',e.role,'EMP_INVALID_ROLE');",
+    'role integrity values');
+
+  s = repOnce(s,
+    "            const roleLabel = (emp.role === 'admin') ? '<span class=\"badge\" style=\"background:var(--accent);color:#fff;font-size:0.68rem;\">👑 مدير</span>' : '<span class=\"badge\" style=\"background:var(--primary-light);color:var(--primary);font-size:0.68rem;\">🧑‍💼 موظف</span>';",
+    "            const roleText = emp.role === 'admin' ? '👑 مدير' : emp.role === 'viewer' ? '👁️ مشاهد' : emp.role === 'collector' ? '💰 محصّل' : '🧑‍💼 موظف قديم';",
+    'role label text');
+  s = repOnce(s,
+    "                    '<div><strong>' + esc(emp.name) + '</strong> ' + roleLabel + ' ' + pinBadge + '</div>' +",
+    "                    '<div><strong>' + esc(emp.name) + '</strong> ' + roleText + ' ' + pinBadge + '</div>' +",
+    'role label display');
+
+  s = repOnce(s, [
+    '            statusEl.innerHTML = isAdminSession()',
+    "                ? '👑 الوضع الحالي: <strong>مدير كامل</strong> — كل الصلاحيات متاحة.'",
+    "                : '🧑‍💼 الوضع الحالي: <strong>' + esc(currentSession.name) + '</strong> (موظف) — بيانات الحذف والنسخ والإعدادات الحساسة مخفية.';"
+  ].join('\n'), [
+    "            const roleNow = (typeof window.esRole === 'function') ? window.esRole() : (isAdminSession() ? 'admin' : 'collector');",
+    "            const roleName = roleNow === 'admin' ? 'مدير كامل' : roleNow === 'viewer' ? 'مشاهد (قراءة فقط)' : 'محصّل';",
+    '            statusEl.innerHTML = isAdminSession()',
+    "                ? '👑 الوضع الحالي: <strong>مدير كامل</strong> — كل الصلاحيات متاحة.'",
+    "                : '🧑‍💼 الوضع الحالي: <strong>' + esc(currentSession.name) + '</strong> (' + roleName + ') — الصلاحيات محددة حسب الدور.';"
+  ].join('\n'), 'session role status');
+  return s;
+}
+
+// أزرار المطابقة البنكية وميزان المراجعة داخل صفحة الحسابات.
+function patchAccountsToolbar(input) {
+  return repOnce(input,
+    '        let totalHtml = \'<div class="flex gap-2 mb-4 flex-wrap">\' +',
+    [
+      '        let totalHtml = \'<div class="flex gap-2 mb-4 flex-wrap">\' +',
+      '            \'<button class="es-mini-card primary" onclick="__openBankReconciliation()">🏦 مطابقة بنكية CSV</button>\' +',
+      '            \'<button class="es-mini-card" onclick="esShowTrialBalanceReport()">📒 ميزان المراجعة</button>\' +',
+      '            \'<button class="es-mini-card ghost" onclick="showSettlementReport(\\\'reconciliation\\\')">🔎 مطابقة التسويات</button>\' +'
+    ].join('\n'),
+    'accounts toolbar buttons');
 }
 
 let html = fs.readFileSync(source, 'utf8');
@@ -3814,6 +4441,9 @@ if (html.indexOf('function repairAccountOpeningBalances() {') === -1) {
 }
 
 html = patchArabonArchive(html);
+html = patchAuditExtras(html);
+html = patchRoles(html);
+html = patchAccountsToolbar(html);
 
 // Harden renderProducts against malformed records
 function replaceAnyEol(str, from, to) {

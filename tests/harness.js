@@ -8,7 +8,7 @@ const path = require('path');
 const vm = require('vm');
 
 const APP_PATH = path.join(__dirname, '..', 'app_fixed.html');
-const SOURCE = fs.readFileSync(APP_PATH, 'utf8');
+let SOURCE = fs.readFileSync(APP_PATH, 'utf8');
 
 /* ---------- استخراج كتلة بالتوازن بين الأقواس (يتجاهل النصوص والتعليقات) ---------- */
 function matchBrace(s, openIdx) {
@@ -219,4 +219,8 @@ function createHarness() {
   };
 }
 
-module.exports = { createHarness, extractFrom, SOURCE };
+module.exports = {
+  createHarness, extractFrom,
+  get SOURCE() { return SOURCE; },
+  setSource(html) { SOURCE = html; }
+};

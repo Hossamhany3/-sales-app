@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_expense"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat_sales"
+        android:shortcutShortLabel="@string/shortcut_expense"
+        android:shortcutLongLabel="@string/shortcut_expense_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.salesapp.manager"
+            android:targetClass="com.salesapp.manager.MainActivity">
+            <extra android:name="shortcut_action" android:value="transactions" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="collect_installment"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat_sales"
+        android:shortcutShortLabel="@string/shortcut_collect"
+        android:shortcutLongLabel="@string/shortcut_collect_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.salesapp.manager"
+            android:targetClass="com.salesapp.manager.MainActivity">
+            <extra android:name="shortcut_action" android:value="installments" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="daily_summary"
+        android:enabled="true"
+        android:icon="@drawable/ic_stat_sales"
+        android:shortcutShortLabel="@string/shortcut_summary"
+        android:shortcutLongLabel="@string/shortcut_summary_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.salesapp.manager"
+            android:targetClass="com.salesapp.manager.MainActivity">
+            <extra android:name="shortcut_action" android:value="settings" />
+        </intent>
+    </shortcut>
+</shortcuts>

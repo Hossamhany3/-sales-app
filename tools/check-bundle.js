@@ -1,0 +1,42 @@
+const fs = require('fs');
+const { spawnSync } = require('child_process');
+const html = fs.readFileSync('android-apk/www/index.html', 'utf8');
+const re = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+let m, i = 0, bad = 0;
+while ((m = re.exec(html))) {
+  i++;
+  const f = `C:/Users/TECH FAZ/AppData/Local/Temp/opencode/es-bundle-${i}.js`;
+  fs.writeFileSync(f, m[1], 'utf8');
+  const r = spawnSync('node', ['--check', f], { encoding: 'utf8' });
+  if (r.status !== 0) {
+    bad++;
+    console.log(`SCRIPT ${i} FAILED`);
+    console.log((r.stderr || '').split('\n').slice(0, 12).join('\n'));
+  }
+}
+console.log(`checked ${i} scripts, failed ${bad}`);
+console.log('esReady', html.includes('window.__esReady = true'));
+console.log('settleFn', html.includes('window.settleInstallmentFull = async function'));
+console.log('closedStatus', html.includes("inst.contractStatus = 'CLOSED_EARLY'"));
+console.log('retiredModule', html.includes('__reducingReady'));
+console.log('editableAmount', html.includes('id="esAmount"'));
+console.log('noFeesRow', !html.includes("row('رسوم أخرى'"));
+console.log('cardButtons', html.includes('es-settle-card') && html.includes('es-action-cards'));
+const markers = {
+  auditActor: html.includes("actor: ((typeof currentSession"),
+  auditFilters: html.includes('id="auditLogUser"') && html.includes('id="auditLogFrom"') && html.includes('id="auditLogTo"'),
+  auditFilteredExport: html.includes('window.__auditFiltered = items') && html.includes('window.__auditFiltered.length'),
+  roles: html.includes('value="collector"') && html.includes('value="viewer"') && html.includes('window.esRole = esRole'),
+  bankReconciliation: html.includes('window.__openBankReconciliation') && html.includes('window.__esBankRun') && html.includes('window.esReadBankFile'),
+  trialBalanceReport: html.includes("kind === 'trialbalance'") && html.includes('window.esShowTrialBalanceReport'),
+  reportPrintExport: html.includes('window.esPrintReport') && html.includes('window.esExportReportCsv')
+    && html.includes('window.esSetCompanyName') && html.includes('esc(esCompany())'),
+  autoBackups: html.includes('ES_BACKUP_PREFIX') && html.includes("before_settlement_") && html.includes("before_reversal_"),
+  safeCap: html.includes('large_adjustment_confirm_required') && html.includes('الحد الآمن للتعديل'),
+  compactCardsCss: html.includes('.es-mini-card{') && html.includes('min-height:32px')
+};
+Object.keys(markers).forEach(k => {
+  console.log(k, markers[k]);
+  if (!markers[k]) bad++;
+});
+process.exit(bad ? 1 : 0);

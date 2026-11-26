@@ -1,0 +1,13 @@
+const fs = require('fs');
+const s = fs.readFileSync('app_fixed.html', 'utf8');
+const from = '                        \'<button class="btn-collect" \' + (slot.isPaid ? \'disabled\' : \'\') + \' onclick="openSlotPay(\' + inst.id + \', \' + idx + \')\'>\' +';
+const line = s.split(/\r?\n/)[14720];
+console.log('from', JSON.stringify(from));
+console.log('line', JSON.stringify(line));
+console.log('eq', line === from, 'lens', line.length, from.length);
+console.log('firstdiff', Array.from({length: Math.max(line.length, from.length)}).findIndex((_, i) => line[i] !== from[i]));
+console.log('tail line', JSON.stringify(line.slice(135)), 'from', JSON.stringify(from.slice(135)));
+console.log('codes', [...line.slice(138, 148)].map(c => c.charCodeAt(0)), [...from.slice(138, 148)].map(c => c.charCodeAt(0)));
+console.log('index', s.indexOf(from));
+const i = s.indexOf('btn-collect', s.indexOf('function renderInstallments'));
+console.log(JSON.stringify(s.slice(i - 80, i + 180)));
