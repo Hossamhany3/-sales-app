@@ -1,0 +1,4020 @@
+/*
+ * Builds the web bundle (www/index.html) from app_fixed.html without touching the original file.
+ * Changes:
+ *   1) Cairo font served locally instead of Google Fonts
+ *   2) html5-qrcode served locally instead of unpkg
+ *   3) bridge.js injected before </head> (Android compatibility layer)
+ */
+const fs = require('fs');
+const path = require('path');
+
+const apkDir = path.resolve(__dirname, '..');
+const rootDir = path.resolve(apkDir, '..');
+const source = path.join(rootDir, 'app_fixed.html');
+const target = path.join(apkDir, 'www', 'index.html');
+
+/* ------------------------------------------------------------------ */
+/* Commission rates are versioned by date: a changed rate must apply   */
+/* only to sales made after the change. Closed payout orders keep the  */
+/* rate that was in force when they were paid.                         */
+/* app_fixed.html is never edited — only the generated bundle is.      */
+/* ------------------------------------------------------------------ */
+function repOnce(str, from, to, label) {
+  if (str.indexOf(from) !== -1) return str.replace(from, to);
+  const crlfFrom = from.replace(/\n/g, '\r\n');
+  const crlfTo = to.replace(/\n/g, '\r\n');
+  if (str.indexOf(crlfFrom) !== -1) return str.replace(crlfFrom, crlfTo);
+  throw new Error('Commission patch anchor missing: ' + label);
+}
+function repCount(str, from, to, expected, label) {
+  const n = str.split(from).length - 1;
+  if (n === expected) return str.split(from).join(to);
+  const crlfFrom = from.replace(/\n/g, '\r\n');
+  const crlfTo = to.replace(/\n/g, '\r\n');
+  const n2 = str.split(crlfFrom).length - 1;
+  if (n2 === expected) return str.split(crlfFrom).join(crlfTo);
+  throw new Error('Commission patch anchor count ' + n + '/' + n2 + ' != ' + expected + ': ' + label);
+}
+function patchCommissionHistory(input) {
+  let s = input;
+
+  const calcOld = `    function calcCommission(emp, profit) {
+        if (!emp || emp.commissionType === 'none' || !profit) return 0;
+        if (emp.commissionType === 'percent') return profit * ((emp.commissionValue || 0) / 100);
+        if (emp.commissionType === 'fixed') return emp.commissionValue || 0;
+        return 0;
+    }`;
+  const calcNew = `    // ===== إصلاح العمولة: النسبة الجديدة تُطبَّق من تاريخ تغييرها فقط =====
+    function commissionRateAt(emp, when) {
+        try {
+            var hist = emp && Array.isArray(emp.commissionHistory) ? emp.commissionHistory : null;
+            if (!hist || !hist.length) return emp;
+            hist = hist.slice().sort(function (a, b) { return new Date(a.from || 0) - new Date(b.from || 0); });
+            var t = new Date(when || Date.now()).getTime();
+            var chosen = null;
+            for (var i = 0; i < hist.length; i++) {
+                var f = new Date(hist[i].from || 0).getTime();
+                if (!isNaN(f) && f <= t) chosen = hist[i];
+            }
+            if (!chosen) chosen = hist[0];
+            return { commissionType: chosen.commissionType, commissionValue: chosen.commissionValue };
+        } catch (e) { return emp; }
+    }
+    function calcCommission(emp, profit, when) {
+        if (!emp || !profit) return 0;
+        var rate = commissionRateAt(emp, when);
+        if (!rate || rate.commissionType === 'none') return 0;
+        if (rate.commissionType === 'percent') return profit * ((rate.commissionValue || 0) / 100);
+        if (rate.commissionType === 'fixed') return rate.commissionValue || 0;
+        return 0;
+    }`;
+  s = repOnce(s, calcOld, calcNew, 'calcCommission');
+
+  s = repCount(s,
+    'events.push({ empId: t.employeeId, profit: calcTransactionProfit(t) });',
+    'events.push({ empId: t.employeeId, profit: calcTransactionProfit(t), date: t.date });',
+    2, 'events date (sales)');
+  s = repOnce(s, 'events.push({ empId, profit });', 'events.push({ empId, profit, date: s.date });', 'events date (merchant)');
+  s = repOnce(s,
+    'events.push({ empId: inst.employeeId, profit: profit });',
+    'events.push({ empId: inst.employeeId, profit: profit, date: inst.date });',
+    'events date (installment)');
+
+  s = repOnce(s,
+    'const due = empEvents.reduce((s, e) => s + calcCommission(emp, e.profit), 0);',
+    'const due = empEvents.reduce((s, e) => s + calcCommission(emp, e.profit, e.date), 0);', 'due');
+  s = repOnce(s,
+    'const cumulativeDue = cumEmpEvents.reduce((s, e) => s + calcCommission(emp, e.profit), 0);',
+    'const cumulativeDue = cumEmpEvents.reduce((s, e) => s + calcCommission(emp, e.profit, e.date), 0);', 'cumulativeDue');
+  s = repOnce(s, 'total += calcCommission(emp, e.profit);', 'total += calcCommission(emp, e.profit, e.date);', 'getTotalCommissions');
+  s = repOnce(s,
+    'const commission = empEvents.reduce((s, e) => s + calcCommission(emp, e.profit), 0);',
+    'const commission = empEvents.reduce((s, e) => s + calcCommission(emp, e.profit, e.date), 0);', 'voice report');
+
+  s = repOnce(s,
+`                const emp = employees.find(x => x.id == id);
+                if (emp) {
+                    Object.assign(emp, { name, phone, commissionType, commissionValue, role: role || emp.role || 'employee' });`,
+`                const emp = employees.find(x => x.id == id);
+                if (emp) {
+                    // تثبيت النسبة القديمة للعمليات التي سبقت التعديل
+                    try {
+                        const oldType = emp.commissionType || 'none';
+                        const oldValue = parseFloat(emp.commissionValue) || 0;
+                        if (oldType !== commissionType || oldValue !== commissionValue) {
+                            if (!Array.isArray(emp.commissionHistory) || !emp.commissionHistory.length) {
+                                emp.commissionHistory = [{ from: emp.createdAt || new Date(0).toISOString(), commissionType: oldType, commissionValue: oldValue }];
+                            }
+                            emp.commissionHistory.push({ from: new Date().toISOString(), commissionType: commissionType, commissionValue: commissionValue });
+                        }
+                    } catch (e) { }
+                    Object.assign(emp, { name, phone, commissionType, commissionValue, role: role || emp.role || 'employee' });`,
+    'employee edit history');
+
+  s = repOnce(s,
+    "                employees.push({ id: Date.now(), name, phone, commissionType, commissionValue, role: role || 'employee', pinHash: pinHash || '', createdAt: new Date().toISOString() });",
+    "                const createdAt = new Date().toISOString();\n                employees.push({ id: Date.now(), name, phone, commissionType, commissionValue, role: role || 'employee', pinHash: pinHash || '', createdAt: createdAt, commissionHistory: [{ from: createdAt, commissionType: commissionType, commissionValue: commissionValue }] });",
+    'employee create history');
+
+  const anchor = `        return events;
+    }
+
+    function renderCommissions() {`;
+  const block = `        return events;
+    }
+
+    // ====== ترحيل لمرة واحدة: لا يُعاد تسعير العمليات المغلقة ======
+    (function migrateCommissionRateHistory() {
+        try {
+            if (localStorage.getItem('commissionRateHistoryV1') === '1') return;
+            var changed = false;
+            (employees || []).forEach(function (emp) {
+                if (!emp || (Array.isArray(emp.commissionHistory) && emp.commissionHistory.length)) return;
+                var payouts = (transactions || []).filter(function (t) {
+                    return t && t.sourceType === 'commission_payout' && t.employeeId == emp.id;
+                });
+                if (!payouts.length) return;
+                payouts.sort(function (a, b) { return new Date(a.date) - new Date(b.date); });
+                var cutoff = new Date(payouts[payouts.length - 1].date).toISOString();
+                var paid = payouts.reduce(function (sum, t) { return sum + (parseFloat(t.amount) || 0); }, 0);
+                var prior = (getCommissionEvents({ from: null, to: new Date(cutoff) }) || []).filter(function (e) { return e.empId == emp.id; });
+                var profit = prior.reduce(function (sum, e) { return sum + e.profit; }, 0);
+                var oldType = emp.commissionType === 'fixed' ? 'fixed' : 'percent';
+                var oldValue = oldType === 'fixed'
+                    ? (prior.length ? paid / prior.length : (parseFloat(emp.commissionValue) || 0))
+                    : (profit > 0 ? (paid / profit) * 100 : (parseFloat(emp.commissionValue) || 0));
+                if (!(oldValue > 0) || oldValue > 1000) return;
+                emp.commissionHistory = [
+                    { from: new Date(0).toISOString(), commissionType: oldType, commissionValue: oldValue },
+                    { from: cutoff, commissionType: emp.commissionType || 'none', commissionValue: parseFloat(emp.commissionValue) || 0 }
+                ];
+                changed = true;
+            });
+            if (changed && typeof saveData === 'function') { try { saveData(); } catch (e) { } }
+            localStorage.setItem('commissionRateHistoryV1', '1');
+        } catch (e) { }
+    })();
+
+    function renderCommissions() {`;
+  s = repOnce(s, anchor, block, 'migration');
+
+  return s;
+}
+
+/* ------------------------------------------------------------------ */
+/* Remove the global Undo feature completely: header icon, Ctrl+Z,     */
+/* toast action links, undo stack/engine and every call site.          */
+/* Backup/repair snapshot helpers are kept — they are not Undo.        */
+/* ------------------------------------------------------------------ */
+function stripUndoFeature(input) {
+  let s = input;
+  const subCount = (str, re, to, expected, label) => {
+    const found = str.match(re) || [];
+    if (found.length !== expected) {
+      throw new Error('Undo patch count ' + found.length + ' != ' + expected + ': ' + label);
+    }
+    return str.replace(re, to);
+  };
+
+  s = repOnce(s,
+`/* التراجع متاح للمدير فقط */
+body.employee-mode #undoBtn { display: none !important; }
+`, '', 'undo css');
+
+  s = repOnce(s,
+`        <button class="menu-icon" id="undoBtn" title="تراجع عن آخر عملية" style="display:none;">↩️</button>
+`, '', 'undo button');
+
+  s = repOnce(s,
+`        // بداية سليمة لنقاط التراجع بعد تحميل البيانات
+        __undoLastSnap = snapshotAll();
+        __undoReady = true;
+        refreshUndoButton();
+`, '', 'undo init');
+
+  s = repOnce(s, 'function showToast(message, type, opts) {', 'function showToast(message, type) {', 'toast signature');
+  s = repOnce(s,
+`        // allow HTML-free icon; message is plain text (XSS-safe)
+        // زر إجراء اختياري داخل التوست (مثل «تراجع»)
+        let life = 3000;
+        if (opts && opts.actionLabel && typeof opts.onAction === 'function') {
+            const btn = document.createElement('button');
+            btn.textContent = opts.actionLabel;
+            btn.style.cssText = 'margin-right:10px;padding:4px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.35);background:rgba(255,255,255,0.12);color:inherit;font-size:0.8rem;font-family:inherit;cursor:pointer;white-space:nowrap;';
+            btn.onclick = (e) => {
+                e.stopPropagation();
+                try { opts.onAction(); } catch (err) { console.warn('toast action', err); }
+                toast.remove();
+            };
+            toast.appendChild(btn);
+            life = opts.duration || 8000;
+        }
+        container.appendChild(toast);
+        setTimeout(() => { toast.style.animation = 'fadeOut 0.3s forwards'; setTimeout(() => toast.remove(), 300); }, life);`,
+`        // allow HTML-free icon; message is plain text (XSS-safe)
+        container.appendChild(toast);
+        setTimeout(() => { toast.style.animation = 'fadeOut 0.3s forwards'; setTimeout(() => toast.remove(), 300); }, 3000);`,
+    'toast action block');
+
+  s = repOnce(s, "undo: '↩️ تراجع', ", '', 'audit undo label');
+  s = repOnce(s, 'بلا قيود وهمية، وبتراجع واحد.', 'بلا قيود وهمية.', 'repair intro text');
+  s = repOnce(s, ' ويمكن التراجع بضغطة واحدة.', '', 'repair all text');
+
+  s = repOnce(s,
+`    // ══════════════════════════════════════════════════════════════
+    // ♻️ التراجع العام (Undo) — لقطة قبل كل حفظ واسترجاع بضغطة واحدة
+    // ══════════════════════════════════════════════════════════════
+    let __undoStack = [];
+    let __undoSuppress = 0;
+    let __undoLastSnap = null;
+    let __undoPendingLabel = '';
+    let __undoReady = false;
+    const UNDO_MAX = 10;
+
+`, '', 'undo variables');
+
+  s = repOnce(s,
+`    // تسمية العملية التالية (اختياري) لتظهر في زر التراجع
+    window.setUndoLabel = function(label) { __undoPendingLabel = label || ''; };
+
+    function recordUndoPoint(label) {
+        if (__undoSuppress > 0 || !__undoReady) return;
+        try {
+            if (!__undoLastSnap) { __undoLastSnap = snapshotAll(); return; }
+            const now = Date.now();
+            __undoStack.push({
+                ts: now, label: label || 'تعديل', snap: __undoLastSnap,
+                auditLen: Array.isArray(auditLog) ? auditLog.length : 0
+            });
+            if (__undoStack.length > UNDO_MAX) __undoStack.shift();
+            __undoPendingLabel = '';
+        } catch (e) { console.warn('recordUndoPoint', e); }
+        refreshUndoButton();
+    }
+
+    function refreshUndoButton() {
+        try {
+            const btn = document.getElementById('undoBtn');
+            if (!btn) return;
+            const has = __undoStack.length > 0 && isAdminSession();
+            btn.style.display = has ? '' : 'none';
+            if (has) btn.title = '↩️ تراجع عن: ' + __undoStack[__undoStack.length - 1].label + ' (Ctrl+Z)';
+        } catch (e) { /* تجاهل */ }
+    }
+
+`, '', 'undo engine');
+
+  s = repOnce(s,
+`    window.undoLastAction = async function() {
+        if (!isAdminSession()) { showToast('التراجع متاح للمدير فقط', 'error'); return false; }
+        const step = __undoStack.pop();
+        if (!step) { showToast('لا يوجد ما يمكن التراجع عنه', 'warning'); return false; }
+        __undoSuppress++;
+        try {
+            if (!restoreAllSnap(step.snap)) throw new Error('snapshot_invalid');
+            if (Array.isArray(auditLog) && auditLog.length > step.auditLen) auditLog = auditLog.slice(0, step.auditLen);
+            logAudit('undo', 'تراجع', '', 'التراجع عن: ' + step.label);
+            await saveData();
+            refreshAllViews();
+            showToast('↩️ تم التراجع عن: ' + step.label);
+            return true;
+        } catch (e) {
+            showToast('تعذر التراجع: ' + (e.message || e), 'error');
+            return false;
+        } finally {
+            __undoSuppress--;
+            __undoLastSnap = snapshotAll();
+            refreshUndoButton();
+        }
+    };
+
+    // تراجع سريع بلوحة المفاتيح
+    document.addEventListener('keydown', (e) => {
+        if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+        if (String(e.key).toLowerCase() !== 'z') return;
+        const t = e.target;
+        if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+        if (!__undoStack.length) return;
+        e.preventDefault();
+        window.undoLastAction();
+    });
+
+`, '', 'undo action + shortcut');
+
+  s = repOnce(s,
+`        // نقطة تراجع قبل كل حفظ (للمدير)
+        recordUndoPoint(__undoPendingLabel);
+        __undoLastSnap = snapshotAll();
+`, '', 'saveData undo hook');
+
+  s = repOnce(s,
+`        // لا نريد أن يعيد زر التراجع البيانات المحذوفة
+        __undoStack = [];
+        __undoLastSnap = null;
+        __undoSuppress++;
+
+        // حفظ الحالة الفارغة في localStorage + IndexedDB (وإرسالها لمزامنة Drive إن كانت مفعّلة)
+        try { await saveData(); } finally { __undoSuppress--; }
+        __undoStack = [];`,
+`        // حفظ الحالة الفارغة في localStorage + IndexedDB (وإرسالها لمزامنة Drive إن كانت مفعّلة)
+        await saveData();`,
+    'clear-data undo reset');
+
+  s = subCount(s, /^[ \t]*setUndoLabel\([^\r\n]*\);?[ \t]*\r?\n/gm, '', 17, 'setUndoLabel calls');
+  s = subCount(s, /,\s*'success',\s*\{ actionLabel: '↩️ تراجع', onAction: \(\) => window\.undoLastAction\(\) \}\);/g, ", 'success');", 14, 'undo toast links');
+
+  return s;
+}
+
+/* ------------------------------------------------------------------ */
+/* Remove the global search button, its modal, search engine and Ctrl+K */
+/* shortcut. This is separate from the per-page filters.                */
+/* ------------------------------------------------------------------ */
+function stripGlobalSearch(input) {
+  let s = input;
+  s = repOnce(s,
+`        <button class="menu-icon" id="globalSearchBtn" title="بحث عام (Ctrl+K)" onclick="openGlobalSearch()">🔍</button>
+`, '', 'global search button');
+
+  s = repOnce(s,
+`    window.openGlobalSearch = function () {
+        try {
+            _modalResolve = function () {};
+            document.getElementById('modalIcon').textContent = '🔍';
+            document.getElementById('modalTitle').textContent = '🔍 بحث عام';
+            document.getElementById('modalMessage').innerHTML =
+                '<input type="text" id="gsInput" placeholder="ابحث عن منتج، تاجر، عميل، حركة، عقد…" style="width:100%;padding:10px;border-radius:10px;border:1px solid var(--border);font-size:0.95rem;" oninput="runGlobalSearch(this.value)">' +
+                '<div id="gsResults" style="margin-top:10px;max-height:60vh;overflow:auto;"></div>';
+            document.getElementById('modalInput').style.display = 'none';
+            document.getElementById('modalNumberInput').style.display = 'none';
+            document.getElementById('modalSelectInput').style.display = 'none';
+            document.getElementById('modalAccountRow').style.display = 'none';
+            document.getElementById('modalConfirmBtn').textContent = 'إغلاق';
+            document.getElementById('modalConfirmBtn').style.display = '';
+            document.getElementById('modalCancelBtn').style.display = 'none';
+            document.getElementById('modalOverlay').classList.add('show');
+            setTimeout(() => { const i = document.getElementById('gsInput'); if (i) i.focus(); }, 50);
+            runGlobalSearch('');
+        } catch (e) { showError('تعذر فتح البحث', e.message); }
+    };
+
+    window.runGlobalSearch = function (q) {
+        const box = document.getElementById('gsResults');
+        if (!box) return;
+        q = String(q || '').trim().toLowerCase();
+        const results = [];
+        const push = (type, icon, label, sub, action) => results.push({ type, icon, label, sub, action });
+
+        if (!q) {
+            box.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-muted);">اكتب للبحث في كل السجلات</div>';
+            return;
+        }
+
+        // منتجات
+        (products || []).forEach(p => {
+            const hay = ((p.name || '') + ' ' + (p.deviceName || '')).toLowerCase();
+            if (hay.includes(q)) push('product', '📦', p.name || ('صنف #' + p.id), 'مخزون: ' + (p.stock || 0) + ' | تكلفة: ' + (p.costPrice || 0), "switchPage('products')");
+        });
+        // تجار
+        (merchants || []).forEach(m => {
+            if (String(m.name || '').toLowerCase().includes(q) || String(m.phone || '').includes(q))
+                push('merchant', '🏪', m.name || ('تاجر #' + m.id), m.phone || '', "switchPage('merchantSales')");
+        });
+        // حركات
+        (transactions || []).forEach(t => {
+            const hay = ((t.notes || '') + ' ' + (t.type || '')).toLowerCase();
+            if (hay.includes(q)) push('transaction', '💰', (t.notes || t.type || 'حركة') + ' — ' + (t.amount || 0) + ' ج', t.date ? String(t.date).slice(0, 10) : '', "switchPage('transactions')");
+        });
+        // أقساط
+        (installments || []).forEach(i => {
+            const m = merchants.find(x => x.id == i.merchantId);
+            const hay = ((m ? m.name : '') + ' ' + (i.deviceName || '') + ' ' + (i.contractNo || '')).toLowerCase();
+            if (hay.includes(q)) push('installment', '📅', 'عقد #' + (i.contractNo || i.id) + ' — ' + (m ? m.name : ''), 'متبقي: ' + installmentRemaining(i).toFixed(2) + ' ج', "switchPage('installments')");
+        });
+        // عربون
+        (arabonSales || []).forEach(a => {
+            const m = merchants.find(x => x.id == a.merchantId);
+            const p = (products || []).find(x => x.id == a.productId);
+            const hay = ((m ? m.name : '') + ' ' + (p ? p.name : '') + ' ' + (a.id || '')).toLowerCase();
+            if (hay.includes(q)) push('arabon', '🤝', 'عربون #' + a.id + ' — ' + (m ? m.name : ''), 'متبقي: ' + (a.remainingAmount || 0).toFixed(2) + ' ج', "switchPage('arabonSales')");
+        });
+        // مبيعات/مشتريات تجار
+        (merchantSales || []).forEach(s => {
+            const hay = ((s.merchantName || '') + ' ' + (s.deviceName || '')).toLowerCase();
+            if (hay.includes(q)) push('merchantSale', '🏪', 'بيع تاجر: ' + (s.deviceName || '') + ' — ' + (s.merchantName || ''), (s.sellPrice || 0) + ' ج', "switchPage('merchantSales')");
+        });
+        (merchantPurchases || []).forEach(p => {
+            const hay = ((p.merchantName || '') + ' ' + (p.productName || '')).toLowerCase();
+            if (hay.includes(q)) push('merchantPurchase', '🛒', 'شراء من تاجر: ' + (p.productName || '') + ' — ' + (p.merchantName || ''), (p.costPrice || 0) + ' ج', "switchPage('merchantSales')");
+        });
+
+        if (!results.length) {
+            box.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-muted);">لا توجد نتائج لـ «' + esc(q) + '»</div>';
+            return;
+        }
+        const groups = {};
+        results.forEach(r => { (groups[r.type] = groups[r.type] || []).push(r); });
+        const typeLabel = { product: '📦 منتجات', merchant: '🏪 تجار', transaction: '💰 حركات', installment: '📅 أقساط', arabon: '🤝 عربون', merchantSale: '🏪 مبيعات تجار', merchantPurchase: '🛒 مشتريات تجار' };
+        let html = '<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:6px;">' + results.length + ' نتيجة</div>';
+        Object.keys(groups).forEach(k => {
+            html += '<div style="margin-bottom:8px;"><div style="font-weight:700;font-size:0.82rem;color:var(--primary);margin-bottom:4px;">' + (typeLabel[k] || k) + ' (' + groups[k].length + ')</div>';
+            groups[k].slice(0, 12).forEach(r => {
+                html += '<div onclick="' + r.action + '; window._closeModal(false);" style="padding:6px 8px;border-bottom:1px solid var(--border);cursor:pointer;border-radius:6px;" onmouseover="this.style.background=\\'var(--background)\\'" onmouseout="this.style.background=\\'\\'">' +
+                    '<div style="font-size:0.85rem;font-weight:600;">' + esc(r.label) + '</div>' +
+                    (r.sub ? '<div style="font-size:0.74rem;color:var(--text-muted);">' + esc(r.sub) + '</div>' : '') +
+                    '</div>';
+            });
+            if (groups[k].length > 12) html += '<div style="font-size:0.72rem;color:var(--text-muted);padding:4px 8px;">… و' + (groups[k].length - 12) + ' أخرى</div>';
+            html += '</div>';
+        });
+        box.innerHTML = html;
+    };
+
+    // اختصار Ctrl+K
+    document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'k') {
+            e.preventDefault();
+            openGlobalSearch();
+        }
+    });
+`, '', 'global search code');
+  return s;
+}
+
+/* ------------------------------------------------------------------ */
+/* Rename the app everywhere in the generated bundle to "إدارة المشروع". */
+/* ------------------------------------------------------------------ */
+function renameApp(input) {
+  let s = input;
+  s = repCount(s, 'نظام إدارة المبيعات والتقسيط', 'إدارة المشروع', 13, 'name: long footer');
+  s = repCount(s, 'نظام الإدارة المحاسبية للموبايلات', 'إدارة المشروع', 2, 'name: accounting');
+  s = repCount(s, 'نظام إدارة الموبايلات', 'إدارة المشروع', 2, 'name: mobile');
+  s = repCount(s, '<title>نظام إدارة المبيعات</title>', '<title>إدارة المشروع</title>', 1, 'name: title');
+  s = repCount(s, 'content="إدارة المبيعات"', 'content="إدارة المشروع"', 1, 'name: meta');
+  s = repCount(s, '<div class="app-title">الإدارة المحاسبية للموبايلات</div>', '<div class="app-title">إدارة المشروع</div>', 1, 'name: header');
+  s = repCount(s, 'نظام إدارة المبيعات', 'إدارة المشروع', 5, 'name: remaining');
+  return s;
+}
+
+/* ------------------------------------------------------------------ */
+/* Settings screen: add one collapse/expand button that hides all the   */
+/* sections to reduce clutter. Each <h2> section becomes its own toggle */
+/* too. App-hidden sections are left untouched. Bundle-only patch.      */
+/* ------------------------------------------------------------------ */
+function patchSettingsCollapse(input) {
+  if (input.indexOf('id="settingsCollapseBtn"') !== -1) return input;
+  const idx = input.lastIndexOf('</body>');
+  if (idx < 0) throw new Error('</body> not found for settings collapse patch');
+
+  const snippet = `
+    <!-- Collapsible settings sections — bundle-only patch -->
+    <script>
+    (function () {
+      function init() {
+        var page = document.getElementById('settings');
+        if (!page || page.__settingsCollapseReady) return;
+        page.__settingsCollapseReady = true;
+
+        // إظهار قسم التصنيفات المخفي مع زر عنوان يحمل الاسم والسهم.
+        var cat = page.querySelector('details');
+        if (cat && (cat.textContent || '').indexOf('التصنيفات والمصروفات المتكررة') !== -1) {
+          cat.open = true;
+          cat.style.display = '';
+          var catSummary = cat.querySelector('summary');
+          if (catSummary && !catSummary.querySelector('.settings-section-arrow')) {
+            var catArrow = document.createElement('span');
+            catArrow.className = 'settings-section-arrow';
+            catArrow.textContent = cat.open ? '▼' : '▶';
+            catSummary.insertBefore(catArrow, catSummary.firstChild);
+            cat.addEventListener('toggle', function () {
+              catArrow.textContent = cat.open ? '▼' : '▶';
+              if (typeof window.__refreshSettingsMaster === 'function') window.__refreshSettingsMaster();
+            });
+          }
+        }
+
+        var st = document.createElement('style');
+        st.textContent = [
+          '.settings-collapse-btn{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin:0 0 14px;padding:11px 14px;border-radius:10px;border:1px solid var(--border);background:var(--primary-light,rgba(79,70,229,.12));color:var(--primary);font-family:inherit;font-size:.92rem;font-weight:700;cursor:pointer;}',
+          '.settings-collapse-btn:active{opacity:.75;}',
+          '.settings-section-head{cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px;transition:opacity .15s;}',
+          '.settings-section-head:hover{opacity:.75;}',
+          '.settings-section-arrow{font-size:.7rem;color:var(--primary);display:inline-block;width:14px;text-align:center;flex-shrink:0;}',
+          '.settings-section-head.settings-collapsed{opacity:.7;}'
+        ].join('');
+        document.head.appendChild(st);
+
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'settingsCollapseBtn';
+        btn.className = 'settings-collapse-btn';
+        btn.setAttribute('aria-expanded', 'true');
+        btn.innerHTML = '<span id="settingsCollapseIcon">▼</span><span id="settingsCollapseLabel">طوي كل الأقسام</span>';
+        page.insertBefore(btn, page.firstChild);
+
+        var children = page.children;
+        var i, el, card;
+        var attached = [];
+
+        // Sections that have an <h2> header: the header itself becomes the toggle.
+        for (i = 0; i < children.length; i++) {
+          el = children[i];
+          if (!el || el.tagName !== 'H2' || el.style.display === 'none') continue;
+          card = el.nextElementSibling;
+          if (!card || !card.classList || !card.classList.contains('card') || card.style.display === 'none') continue;
+          el.__settingsSectionCard = card;
+          card.__settingsHasSectionHead = true;
+          attached.push(el);
+          el.classList.add('settings-section-head');
+          el.setAttribute('role', 'button');
+          el.setAttribute('tabindex', '0');
+          el.setAttribute('aria-expanded', 'true');
+          var arrow = document.createElement('span');
+          arrow.className = 'settings-section-arrow';
+          arrow.textContent = '▼';
+          el.insertBefore(arrow, el.firstChild);
+          (function (head) {
+            var fire = function (e) {
+              if (e) { e.preventDefault(); e.stopPropagation(); }
+              setSection(head, !head.classList.contains('settings-collapsed'));
+              refreshMaster();
+            };
+            head.addEventListener('click', fire);
+            head.addEventListener('keydown', function (e) {
+              if (e.key === 'Enter' || e.key === ' ') fire(e);
+            });
+          })(el);
+        }
+
+        // Remember which cards the app itself hides — never touch those.
+        for (i = 0; i < children.length; i++) {
+          el = children[i];
+          if (!el || !el.classList || !el.classList.contains('card')) continue;
+          if (el === btn || el.__settingsHasSectionHead) continue;
+          if (el.style.display === 'none') el.__settingsAppHidden = true;
+        }
+
+        function setSection(head, collapsed) {
+          if (head.classList.contains('settings-collapsed') === collapsed) return;
+          head.classList.toggle('settings-collapsed', collapsed);
+          if (head.__settingsSectionCard) head.__settingsSectionCard.style.display = collapsed ? 'none' : '';
+          var a = head.querySelector('.settings-section-arrow');
+          if (a) a.textContent = collapsed ? '▶' : '▼';
+          head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        }
+
+        function items() {
+          var out = [];
+          attached.forEach(function (h) {
+            out.push({
+              get: function () { return h.classList.contains('settings-collapsed'); },
+              set: function (v) { setSection(h, v); }
+            });
+          });
+          // Cards without an <h2> (including ones injected later) are
+          // discovered live so the master button covers all of them.
+          var cs = page.children;
+          for (var m = 0; m < cs.length; m++) {
+            (function (c) {
+              if (!c.classList || !c.classList.contains('card')) return;
+              if (c.__settingsHasSectionHead || c.__settingsAppHidden) return;
+              // بطاقة الملخص: يبقى عنوانها ظاهراً وقابلاً للضغط، ويُطوى جسمها فقط.
+              if (c.id === 'dailySummaryCard') {
+                var h = document.getElementById('dailySummaryHeader');
+                if (h) {
+                  out.push({
+                    get: function () { return h.getAttribute('aria-expanded') === 'false'; },
+                    set: function (v) {
+                      var body = document.getElementById('dailySummaryBody');
+                      var arrow = document.getElementById('dailySummaryArrow');
+                      if (body) body.style.display = v ? 'none' : '';
+                      h.classList.toggle('settings-collapsed', v);
+                      h.setAttribute('aria-expanded', v ? 'false' : 'true');
+                      if (arrow) arrow.textContent = v ? '▶' : '▼';
+                    }
+                  });
+                }
+                return;
+              }
+              // قسم التصنيفات: زر العنوان يفضل ظاهراً باسمه، ويُطوى محتواه فقط.
+              if (c.tagName === 'DETAILS' && c.querySelector('summary') && c.querySelector('.settings-section-arrow')) {
+                out.push({
+                  get: function () { return c.style.display === 'none' || !c.open; },
+                  set: function (v) {
+                    c.style.display = '';
+                    c.open = !v;
+                    var a = c.querySelector('.settings-section-arrow');
+                    if (a) a.textContent = v ? '▶' : '▼';
+                  }
+                });
+                return;
+              }
+              out.push({
+                get: function () { return c.style.display === 'none'; },
+                set: function (v) { c.style.display = v ? 'none' : ''; }
+              });
+            })(cs[m]);
+          }
+          return out;
+        }
+
+        function refreshMaster() {
+          var list = items();
+          var all = list.length > 0 && list.every(function (x) { return x.get(); });
+          var icon = document.getElementById('settingsCollapseIcon');
+          var label = document.getElementById('settingsCollapseLabel');
+          if (icon) icon.textContent = all ? '▶' : '▼';
+          if (label) label.textContent = all ? 'فتح كل الأقسام' : 'طوي كل الأقسام';
+          btn.setAttribute('aria-expanded', all ? 'false' : 'true');
+        }
+
+        btn.addEventListener('click', function (e) {
+          e.preventDefault();
+          var list = items();
+          var collapse = !(list.length > 0 && list.every(function (x) { return x.get(); }));
+          list.forEach(function (x) { x.set(collapse); });
+          refreshMaster();
+        });
+
+        // السماح لقسم الملخص بتحديث حالة الزر الرئيسي عند طيه/فتحه من عنوانه.
+        window.__refreshSettingsMaster = refreshMaster;
+      }
+
+      if (document.readyState === 'complete') setTimeout(init, 0);
+      else window.addEventListener('load', function () { setTimeout(init, 0); });
+    })();
+    </script>
+`;
+  return input.slice(0, idx) + snippet + input.slice(idx);
+}
+
+/* ------------------------------------------------------------------ */
+/* Remove the Voice Assistant completely: FAB, panel, command engine,  */
+/* speech recognition/synthesis bridges and all related UI strings.    */
+/* ------------------------------------------------------------------ */
+function stripVoiceAssistant(input) {
+  let s = input;
+  if (s.indexOf('id="voiceFab"') === -1) return s;
+
+  const start = s.indexOf('<style id="voiceStyles">');
+  if (start < 0) throw new Error('voice styles block not found');
+  const scriptEnd = s.indexOf('</script>', start);
+  if (scriptEnd < 0) throw new Error('voice script end not found');
+  // The settings-collapse script is injected after this block, so only
+  // remove through the voice script's closing tag — never up to </body>.
+  s = s.slice(0, start) + s.slice(scriptEnd + '</script>'.length);
+
+  if (/voiceFab|voicePanel|VoiceAssistant|__voiceResult|__voiceError|__voiceListening|__voicePartial|voiceAssistantMuted|SpeechRecognition|speechSynthesis|SpeechSynthesisUtterance|startVoiceInput|stopVoiceInput|stopSpeaking/.test(s)) {
+    throw new Error('voice assistant residue left in bundle');
+  }
+  return s;
+}
+
+/* ------------------------------------------------------------------ */
+/* Automatic daily summary: adds a settings card and a JS sync layer    */
+/* that computes today's summary with the app's own getDailySummaryData */
+/* and pushes the ready-made text + schedule into native storage.       */
+/* The native alarm posts the notification when the app is closed.      */
+/* app_fixed.html is never edited — patch lives only in the bundle.     */
+/* ------------------------------------------------------------------ */
+function patchDailySummary(input) {
+  if (input.indexOf("box.id = 'dailySummaryCard'") !== -1) return input;
+  const idx = input.lastIndexOf('</body>');
+  if (idx < 0) throw new Error('</body> not found for daily summary patch');
+
+  const snippet = `
+    <!-- Automatic daily summary — bundle-only patch -->
+    <script>
+    (function () {
+      var A = window.AndroidBridge || null;
+      var KEY_ENABLED = 'dailySummaryEnabled';
+      var KEY_HOUR = 'dailySummaryHour';
+      var KEY_RECIPIENT = 'dailySummaryRecipient';
+      var KEY_FROM = 'dailySummaryFrom';
+      var KEY_TO = 'dailySummaryTo';
+      var KEY_HIDE = 'hideAmountsInNotification';
+      var KEY_LOCK = 'autoLockMinutes';
+      var KEY_OBLIGATIONS = 'dailySummaryObligations';
+
+      function isoDate(d) {
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      }
+      function parseDate(s) {
+        var m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(s || '');
+        if (!m) return null;
+        var d = new Date(+m[1], +m[2] - 1, +m[3]);
+        return isNaN(d.getTime()) ? null : d;
+      }
+      function defaultFrom() {
+        var t = new Date();
+        return isoDate(new Date(t.getFullYear(), t.getMonth(), 1));
+      }
+      function defaultTo() { return isoDate(new Date()); }
+      function arabicDate(s) {
+        var d = parseDate(s);
+        return d ? d.toLocaleDateString('ar-EG-u-nu-latn', { day: 'numeric', month: 'long', year: 'numeric' }) : (s || '');
+      }
+
+      function cfg() {
+        var en = localStorage.getItem(KEY_ENABLED);
+        if (en === null) en = 'true';
+        var hr = parseInt(localStorage.getItem(KEY_HOUR) || '21', 10);
+        if (isNaN(hr) || hr < 0 || hr > 23) hr = 21;
+        var from = localStorage.getItem(KEY_FROM) || defaultFrom();
+        var to = localStorage.getItem(KEY_TO) || defaultTo();
+        if (!parseDate(from)) from = defaultFrom();
+        if (!parseDate(to)) to = defaultTo();
+        var lock = parseInt(localStorage.getItem(KEY_LOCK) || '0', 10);
+        if (isNaN(lock) || lock < 0) lock = 0;
+        return {
+          enabled: en === 'true', hour: hr, recipient: localStorage.getItem(KEY_RECIPIENT) || '',
+          from: from, to: to,
+          hideAmounts: localStorage.getItem(KEY_HIDE) === 'true',
+          autoLockMinutes: lock
+        };
+      }
+
+      function num(n) {
+        var v = Number(n) || 0;
+        return v.toLocaleString('ar-EG-u-nu-latn', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+          .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '');
+      }
+
+      function dayWord(n) {
+        return n === 1 ? 'يوم' : (n === 2 ? 'يومين' : 'أيام');
+      }
+
+      /* اتفاق على قسط أسبق يمتد ليشمل الأقساط التالية التي يحل موعدها قبل الموعد المتفق عليه */
+      function coveredByAgreement(inst, slot, todayKey) {
+        if (!inst || !inst.agreements || !slot || !slot.dueDate) return false;
+        var hit = false;
+        Object.keys(inst.agreements).forEach(function (k) {
+          var a = inst.agreements[k];
+          var from = parseInt(k, 10);
+          if (!a || !a.until || a.until < todayKey) return;
+          if (!isFinite(from) || slot.index < from) return;
+          if (slot.dueDate > a.until) return;
+          hit = true;
+        });
+        return hit;
+      }
+
+      /* نفس منطق تنبيهات الأقساط في التطبيق: متأخر (< 0 يوم) ومستحق خلال 3 أيام. */
+      function installmentAlerts() {
+        var late = [], soon = [];
+        try {
+          var today = new Date(); today.setHours(0, 0, 0, 0);
+          var todayKey = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
+          var list = (typeof installments !== 'undefined' && installments) ? installments : [];
+          var people = (typeof merchants !== 'undefined' && merchants) ? merchants : [];
+          list.forEach(function (inst) {
+            if (!inst || inst.isPaid || inst.contractStatus === 'CLOSED_EARLY') return;
+            var schedule = (typeof getInstSchedule === 'function')
+              ? getInstSchedule(inst) : (inst.schedule || []);
+            (schedule || []).forEach(function (slot) {
+              if (!slot || slot.isPaid || slot.cancelled) return;
+              var d = new Date(slot.dueDate);
+              if (isNaN(d.getTime())) return;
+              var diff = Math.ceil((d - today) / 86400000);
+              var ag = (inst.agreements && inst.agreements[String(slot.index)]) || null;
+              if (ag && ag.until) {
+                // اتفاق تأجيل سداد ساري: لا يُدرج تماماً في إشعار الملخص اليومي
+                // (لا يظهر على شاشة الإشعار) — يبقى في التنبيهات الداخلية للتطبيق.
+                if (ag.until >= todayKey) return;
+              }
+              // قسط داخل مدة اتفاق ساري على قسط أسبق: يُستبعد أيضاً
+              if (coveredByAgreement(inst, slot, todayKey)) return;
+              if (diff >= 4) return;
+              var m = people.filter(function (x) { return x && x.id == inst.merchantId; })[0];
+              // المبلغ المطلوب فعلياً هو باقي القسط، مش القسط الشهري كامل.
+              var monthly = Number(inst.monthlyAmount) || 0;
+              var paidSlot = Number(slot.paidAmount) || 0;
+              var item = {
+                name: (m && m.name) || inst.deviceName || 'عميل',
+                index: slot.index,
+                days: Math.abs(diff),
+                amount: Math.max(0, monthly - paidSlot)
+              };
+              if (diff < 0) late.push(item); else soon.push(item);
+            });
+          });
+          late.sort(function (a, b) { return b.days - a.days; });
+          soon.sort(function (a, b) { return a.days - b.days; });
+        } catch (e) { /* تجاهل — لا نمنع الملخص بسبب قسم الأقساط */ }
+        return { late: late, soon: soon };
+      }
+
+      /* التزامات/جمعيات شهرية مستقلة عن مصروفات recurringExpenses في التطبيق. */
+      function monthKey(d) {
+        var x = d || new Date();
+        return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0');
+      }
+
+      function daysInMonth(year, month0) {
+        return new Date(year, month0 + 1, 0).getDate();
+      }
+
+      function loadObligations() {
+        var arr = [];
+        try { arr = JSON.parse(localStorage.getItem(KEY_OBLIGATIONS) || '[]'); } catch (e) { arr = []; }
+        if (!Array.isArray(arr)) return [];
+        return arr.filter(function (o) {
+          return o && String(o.name || '').trim() && (Number(o.amount) || 0) > 0;
+        }).map(function (o, idx) {
+          var day = parseInt(o.day, 10);
+          if (isNaN(day) || day < 1) day = 1;
+          if (day > 31) day = 31;
+          return {
+            id: o.id || (Date.now() + idx),
+            name: String(o.name).trim(),
+            amount: Number(o.amount) || 0,
+            day: day,
+            paidMonth: String(o.paidMonth || '')
+          };
+        });
+      }
+
+      function saveObligations(list) {
+        localStorage.setItem(KEY_OBLIGATIONS, JSON.stringify(list || []));
+      }
+
+      function obligationAlerts() {
+        var due = [], late = [];
+        var today = new Date(); today.setHours(0, 0, 0, 0);
+        var mk = monthKey(today);
+        var maxDay = daysInMonth(today.getFullYear(), today.getMonth());
+        loadObligations().forEach(function (o) {
+          if (o.paidMonth === mk) return;
+          var day = Math.min(o.day, maxDay);
+          var dueDate = new Date(today.getFullYear(), today.getMonth(), day);
+          var diff = Math.round((dueDate - today) / 86400000);
+          var item = { name: o.name, amount: o.amount, day: day, days: Math.abs(diff), diff: diff };
+          if (diff < 0) late.push(item);
+          else if (diff <= 3) due.push(item);
+        });
+        late.sort(function (a, b) { return b.days - a.days; });
+        due.sort(function (a, b) { return a.diff - b.diff || a.name.localeCompare(b.name); });
+        return { late: late, due: due };
+      }
+
+      function obligationPhrase(x) {
+        if (x.diff < 0) {
+          if (x.days === 1) return 'متأخرة يوماً';
+          if (x.days === 2) return 'متأخرة يومين';
+          return 'متأخرة ' + x.days + ' ' + dayWord(x.days);
+        }
+        if (x.days === 0) return 'موعد الدفع اليوم';
+        if (x.days === 1) return 'موعد الدفع غداً';
+        if (x.days === 2) return 'موعد الدفع بعد يومين';
+        return 'موعد الدفع بعد ' + x.days + ' ' + dayWord(x.days);
+      }
+
+      function escHtml(s) {
+        var map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return map[c]; });
+      }
+
+      var lastStats = { ms: 0, chars: 0, at: '' };
+      window.__dailySummaryStats = function () { return lastStats; };
+
+      function buildPayload() {
+        var started = (typeof performance !== 'undefined' && performance.now)
+          ? performance.now() : Date.now();
+        try {
+          if (typeof getDailySummaryData !== 'function') return null;
+          var d = getDailySummaryData({ from: null, to: null });
+          if (!d) return null;
+          var c = cfg();
+          var fromD = parseDate(c.from), toD = parseDate(c.to);
+          if (toD) toD.setHours(23, 59, 59, 999);
+          var al = installmentAlerts();
+          var obl = obligationAlerts();
+          var fin = null;
+          try { fin = (typeof getFinancials === 'function') ? getFinancials() : null; } catch (e) { }
+
+          // المتبقي على عقود العربون من نفس محرّك التطبيق (وديعة + دفعات جزئية).
+          var arabonRemaining = 0;
+          try {
+            var ar = (typeof arabonSales !== 'undefined' && arabonSales) ? arabonSales
+              : ((typeof arabon !== 'undefined' && arabon) ? arabon : []);
+            ar.forEach(function (a) {
+              var t = (typeof BusinessLogic !== 'undefined' && BusinessLogic.getArabonTotals)
+                ? BusinessLogic.getArabonTotals(a) : null;
+              arabonRemaining += t ? (Number(t.remaining) || 0) : (Number(a.remainingAmount) || 0);
+            });
+          } catch (e) { }
+
+          var custDebt = 0;
+          try {
+            var ins = (typeof installments !== 'undefined' && installments) ? installments : [];
+            ins.forEach(function (i) {
+              custDebt += (typeof installmentRemaining === 'function')
+                ? (Number(installmentRemaining(i)) || 0) : 0;
+            });
+          } catch (e) { }
+
+          // صافي ذمة التجار: موجب = له، سالب = عليه.
+          var merchantNet = 0;
+          try {
+            var ms = (typeof merchants !== 'undefined' && merchants) ? merchants : [];
+            ms.forEach(function (m) {
+              merchantNet += (typeof BusinessLogic !== 'undefined' && BusinessLogic.merchantBalanceParts)
+                ? (Number(BusinessLogic.merchantBalanceParts(m.id).balance) || 0) : 0;
+            });
+          } catch (e) { }
+
+          // مصروفات الفترة: أربع فئات فقط بلا تكرار، والمجموع من كل التصنيفات.
+          var expenses = { solafiyat: 0, personal: 0, associations: 0, total: 0 };
+          try {
+            var txs = (typeof transactions !== 'undefined' && transactions) ? transactions : [];
+            txs.forEach(function (t) {
+              if (!t || t.type !== 'expense' || t.sourceType === 'commission_payout') return;
+              var td = new Date(t.date);
+              if (isNaN(td.getTime()) || (fromD && td < fromD) || (toD && td > toD)) return;
+              var cat = String(t.category || 'أخرى').trim() || 'أخرى';
+              var amt = Number(t.amount) || 0;
+              expenses.total += amt;
+              if (cat.indexOf('سلف') !== -1) expenses.solafiyat += amt;
+              else if (cat.indexOf('شخص') !== -1) expenses.personal += amt;
+              else if (cat.indexOf('جمع') !== -1 || cat.indexOf('التزام') !== -1) expenses.associations += amt;
+            });
+          } catch (e) { }
+
+          var num0 = function(n){ var v=Math.round(Number(n)||0); return v.toLocaleString('ar-EG-u-nu-latn',{maximumFractionDigits:0}).replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g,''); };
+          var sep = '------------------------------';
+          var row = function(label, value){
+            var l = '• ' + String(label);
+            var v = String(value);
+            var pad = 24 - l.length;
+            if (pad < 1) pad = 1;
+            out.push(l + ' '.repeat(pad) + '| ' + v);
+          };
+          var out = [];
+          out.push('📅 الملخص اليومي — إدارة المشروع');
+          out.push('📆 ' + (d.label || ''));
+          out.push(sep);
+          out.push('📈 الحركة اليومية');
+          row('مبيعات نقدية', num0(d.cashSales) + ' ج');
+          row('تحصيلات أقساط/عملاء', num0(d.collections) + ' ج');
+          row('التجار', num0(Math.abs(merchantNet)) + ' ج ' + (merchantNet >= 0 ? 'له' : 'عليه'));
+          out.push('💸 المصروفات');
+          row('سلفيات', num0(expenses.solafiyat) + ' ج');
+          row('شخصي', num0(expenses.personal) + ' ج');
+          row('جمعيات', num0(expenses.associations) + ' ج');
+          row('الإجمالي', num0(expenses.total) + ' ج');
+          out.push('🏦 الوضع المالي');
+          row('إجمالي السيولة', num0(d.cash) + ' ج');
+          row('الخزينة النقدية', num0(fin ? fin.cash : 0) + ' ج');
+          row('الحسابات البنكية', num0(fin ? fin.bank : 0) + ' ج');
+          row('محافظ الدفع', num0(fin ? fin.vodafone : 0) + ' ج');
+          row('رصيد المخزن', num0(fin ? fin.stockValue : 0) + ' ج');
+          out.push('📋 المديونيات');
+          row('أقساط العملاء', num0(custDebt) + ' ج');
+          row('عربون العملاء', num0(arabonRemaining) + ' ج');
+          row('التجار', num0(fin ? fin.merchantDebtTotal : 0) + ' ج');
+          out.push(sep);
+          out.push('');
+          out.push('🚨 العملاء المتأخرون (' + al.late.length + ')');
+          if (!al.late.length) out.push('• لا يوجد');
+          else al.late.slice(0, 8).forEach(function (x) {
+            out.push('• ' + x.name + ' — قسط ' + (x.index || '?') + '، تأخر ' + x.days + ' ' + dayWord(x.days));
+            out.push('  ' + num0(x.amount) + ' ج');
+          });
+          if (al.late.length > 8) out.push('• ...و' + (al.late.length - 8) + ' حالة أخرى');
+          out.push('');
+          out.push('⏰ عملاء مستحقون قريباً (' + al.soon.length + ')');
+          if (!al.soon.length) out.push('• لا يوجد');
+          else al.soon.slice(0, 8).forEach(function (x) {
+            out.push('• ' + x.name + ' — قسط ' + (x.index || '?') + '، ' +
+              (x.days === 0 ? 'يستحق اليوم' : (x.days === 1 ? 'يستحق غداً' : 'يستحق بعد ' + x.days + ' ' + dayWord(x.days))));
+            out.push('  ' + num0(x.amount) + ' ج');
+          });
+          if (al.soon.length > 8) out.push('• ...و' + (al.soon.length - 8) + ' حالة أخرى');
+          out.push('');
+          var obCount = obl.late.length + obl.due.length;
+          out.push('💳 التزامات وجمعيات مستحقة (' + obCount + ')');
+          if (!obCount) out.push('• لا يوجد');
+          else {
+            obl.late.slice(0, 8).forEach(function (x) {
+              out.push('• ' + x.name + ' — تأخر ' + x.days + ' ' + dayWord(x.days));
+              out.push('  ' + num0(x.amount) + ' ج');
+            });
+            if (obl.late.length > 8) out.push('• ...و' + (obl.late.length - 8) + ' التزام متأخر آخر');
+            obl.due.slice(0, 8).forEach(function (x) {
+              out.push('• ' + x.name + ' — ' +
+                (x.days === 0 ? 'يستحق اليوم' : (x.days === 1 ? 'يستحق غداً' : 'يستحق بعد ' + x.days + ' ' + dayWord(x.days))));
+              out.push('  ' + num0(x.amount) + ' ج');
+            });
+            if (obl.due.length > 8) out.push('• ...و' + (obl.due.length - 8) + ' التزام قريب آخر');
+          }
+          out.push('');
+          out.push('🕒 آخر تحديث: ' + new Date().toLocaleTimeString('ar-EG-u-nu-latn', { hour: '2-digit', minute: '2-digit' }));
+          out.push('الملخص الاجمالي من ' + arabicDate(c.from) + ' إلى ' + arabicDate(c.to));
+          var text = out.join(String.fromCharCode(10));
+          var ended = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+          lastStats = { ms: Math.round(ended - started), chars: text.length, at: new Date().toISOString() };
+          return {
+            text: text,
+            netFlow: Number(d.netFlow) || 0,
+            cash: Number(d.cash) || 0,
+            lateCount: al.late.length,
+            hideAmounts: !!(c && c.hideAmounts)
+          };
+        } catch (e) { return null; }
+      }
+
+      function buildText() {
+        var p = buildPayload();
+        return p ? p.text : '';
+      }
+
+      function sync() {
+        if (!A || !A.setDailySummary) return;
+        var p = buildPayload();
+        if (!p) return;
+        var c = cfg();
+        try {
+          A.setDailySummary(JSON.stringify({
+            enabled: c.enabled,
+            hour: c.hour,
+            recipient: c.recipient,
+            title: '📅 الملخص اليومي — إدارة المشروع',
+            text: p.text,
+            netFlow: p.netFlow,
+            cash: p.cash,
+            lateCount: p.lateCount,
+            hideAmounts: c.hideAmounts,
+            autoLockMinutes: c.autoLockMinutes
+          }));
+        } catch (e) { }
+      }
+      window.__syncDailySummary = sync;
+      window.__dailySummaryText = buildText;
+
+      window.__sendDailySummaryNow = function () {
+        sync();
+        try { if (A && A.sendDailySummaryNow) A.sendDailySummaryNow(); } catch (e) { }
+      };
+
+      /* الزر اليدوي: يفتح واتساب بالنص جاهزاً — بدون إشعار.
+         الإشعار يظل حكراً على المنبه المجدول في الساعة المحددة. */
+      window.__openWhatsAppNow = function () {
+        sync();
+        try { if (A && A.openWhatsAppNow) A.openWhatsAppNow(); } catch (e) { }
+      };
+
+      function status(msg, ok) {
+        var el = document.getElementById('dailySummaryStatus');
+        if (el) {
+          el.textContent = msg;
+          el.style.color = ok ? 'var(--success)' : 'var(--text-muted)';
+        }
+      }
+
+      function cardHtml() {
+        var opts = '';
+        for (var h = 0; h < 24; h++) {
+          opts += '<option value="' + h + '">' + (h < 10 ? '0' + h : h) + ':00</option>';
+        }
+        return '' +
+          '<h2 id="dailySummaryHeader" class="settings-section-head" role="button" tabindex="0" aria-expanded="true" style="margin-top:0;display:flex;align-items:center;gap:8px;cursor:pointer;">' +
+            '<span class="settings-section-arrow" id="dailySummaryArrow">▼</span> 📅 الملخص اليومي التلقائي' +
+          '</h2>' +
+          '<div id="dailySummaryBody">' +
+          '<p style="color:var(--text-muted);font-size:.82rem;line-height:1.8;margin:0 0 12px;">' +
+            'يُرسل ملخص مبيعات وتدفقات اليوم تلقائياً كإشعار على الجهاز كل يوم في الوقت المحدد — بدون أي تدخل منك. ' +
+            'ويشمل الملخص العملاء المتأخرين والمستحقين خلال 3 أيام والالتزامات الشهرية المستحقة.' +
+          '</p>' +
+          '<label style="display:flex;align-items:center;gap:9px;font-weight:700;font-size:.9rem;margin-bottom:12px;cursor:pointer;">' +
+            '<input type="checkbox" id="dailySummaryEnabled" style="width:18px;height:18px;accent-color:var(--primary);"> تفعيل الإرسال التلقائي' +
+          '</label>' +
+          '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">' +
+            '<label for="dailySummaryHour" style="font-size:.85rem;font-weight:700;">وقت الإرسال اليومي:</label>' +
+            '<select id="dailySummaryHour" style="background:rgba(255,255,255,.05);color:var(--text-main);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-family:inherit;">' + opts + '</select>' +
+          '</div>' +
+          '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">' +
+            '<label for="dailySummaryFrom" style="font-size:.85rem;font-weight:700;">من:</label>' +
+            '<input type="date" id="dailySummaryFrom" dir="ltr" style="background:rgba(255,255,255,.05);color:var(--text-main);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-family:inherit;">' +
+            '<label for="dailySummaryTo" style="font-size:.85rem;font-weight:700;">إلى:</label>' +
+            '<input type="date" id="dailySummaryTo" dir="ltr" style="background:rgba(255,255,255,.05);color:var(--text-main);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-family:inherit;">' +
+          '</div>' +
+          '<label style="display:flex;align-items:center;gap:9px;font-weight:700;font-size:.85rem;margin-bottom:12px;cursor:pointer;">' +
+            '<input type="checkbox" id="hideAmountsInNotification" style="width:17px;height:17px;accent-color:var(--primary);"> إخفاء المبالغ في الإشعار' +
+          '</label>' +
+          '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">' +
+            '<label for="autoLockMinutes" style="font-size:.85rem;font-weight:700;">قفل تلقائي بعد:</label>' +
+            '<select id="autoLockMinutes" style="background:rgba(255,255,255,.05);color:var(--text-main);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-family:inherit;">' +
+              '<option value="0">معطل</option><option value="1">دقيقة</option><option value="3">3 دقائق</option><option value="5">5 دقائق</option><option value="10">10 دقائق</option>' +
+            '</select>' +
+          '</div>' +
+          '<div style="border-top:1px solid var(--border);padding-top:12px;margin-bottom:12px;">' +
+            '<h3 style="font-size:.9rem;margin:0 0 9px;">💳 الالتزامات والجمعيات الشهرية</h3>' +
+            '<div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">' +
+              '<input id="obligationName" type="text" placeholder="الاسم" style="flex:2;min-width:110px;box-sizing:border-box;background:rgba(255,255,255,.05);color:var(--text-main);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-family:inherit;">' +
+              '<input id="obligationAmount" type="number" min="0" step="0.01" dir="ltr" placeholder="المبلغ" style="flex:1;min-width:90px;box-sizing:border-box;background:rgba(255,255,255,.05);color:var(--text-main);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-family:inherit;text-align:left;">' +
+              '<input id="obligationDay" type="number" min="1" max="31" dir="ltr" placeholder="يوم الدفع" style="flex:1;min-width:90px;box-sizing:border-box;background:rgba(255,255,255,.05);color:var(--text-main);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-family:inherit;text-align:left;">' +
+              '<button type="button" id="obligationAddBtn" style="background:var(--primary);color:#04141a;border:0;border-radius:8px;padding:8px 11px;font-family:inherit;font-weight:800;cursor:pointer;">➕ إضافة</button>' +
+            '</div>' +
+            '<div id="obligationList" style="display:flex;flex-direction:column;gap:6px;"></div>' +
+            '<div style="font-size:.72rem;color:var(--text-muted);margin-top:6px;">التنبيه يظهر قبل الموعد بـ 3 أيام أو بعد تأخر السداد، ويتوقف بعد تسجيل «سدّدت الشهر».</div>' +
+          '</div>' +
+          '<div style="margin-bottom:12px;">' +
+            '<label for="dailySummaryRecipient" style="display:block;font-size:.85rem;font-weight:700;margin-bottom:5px;">رقم واتساب للمستلم (اختياري):</label>' +
+            '<div style="display:flex;gap:7px;flex-wrap:wrap;">' +
+              '<input type="tel" id="dailySummaryRecipient" dir="ltr" placeholder="01xxxxxxxxx" style="flex:1;min-width:160px;box-sizing:border-box;background:rgba(255,255,255,.05);color:var(--text-main);border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-family:inherit;text-align:left;">' +
+              '<button type="button" id="dailySummaryPickBtn" title="اختيار الرقم من جهات الاتصال" style="background:var(--primary-light,rgba(79,70,229,.12));color:var(--primary);border:1px solid var(--border);border-radius:8px;padding:9px 10px;font-family:inherit;font-weight:700;cursor:pointer;">📇 اختيار رقم</button>' +
+              '<button type="button" id="dailySummaryClearBtn" title="مسح رقم المستلم" style="background:rgba(255,255,255,.05);color:var(--text-muted);border:1px solid var(--border);border-radius:8px;padding:9px 10px;font-family:inherit;font-weight:700;cursor:pointer;">🗑️ مسح</button>' +
+            '</div>' +
+            '<div style="font-size:.72rem;color:var(--text-muted);margin-top:4px;">زر «اختيار رقم» يفتح جهات الاتصال ويحفظ الرقم تلقائياً للإرسال. اتركه فارغاً لفتح قائمة مشاركة واتساب واختيار المحادثة يدوياً.</div>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+            '<button type="button" id="dailySummarySaveBtn" style="background:var(--primary);color:#04141a;border:0;border-radius:9px;padding:9px 14px;font-family:inherit;font-weight:800;cursor:pointer;">💾 حفظ الإعدادات</button>' +
+            '<button type="button" id="dailySummaryTestBtn" style="background:rgba(255,255,255,.06);color:var(--text-main);border:1px solid var(--border);border-radius:9px;padding:9px 14px;font-family:inherit;font-weight:700;cursor:pointer;">📲 فتح واتساب</button>' +
+            '<button type="button" id="dailySummaryCheckBtn" style="background:rgba(255,255,255,.06);color:var(--text-main);border:1px solid var(--border);border-radius:9px;padding:9px 14px;font-family:inherit;font-weight:700;cursor:pointer;">🔍 فحص البيانات</button>' +
+          '</div>' +
+          '<div id="dailySummaryStatus" style="font-size:.78rem;color:var(--text-muted);margin-top:9px;"></div>' +
+          '</div>';
+      }
+
+      function renderObligations() {
+        var list = document.getElementById('obligationList');
+        if (!list) return;
+        var obs = loadObligations();
+        var mk = monthKey();
+        if (!obs.length) {
+          list.innerHTML = '<div style="font-size:.78rem;color:var(--text-muted);">لا توجد التزامات مضافة</div>';
+          return;
+        }
+        list.innerHTML = obs.map(function (o) {
+          var paid = o.paidMonth === mk;
+          return '<div style="display:flex;gap:7px;align-items:center;justify-content:space-between;background:rgba(255,255,255,.04);border:1px solid var(--border);border-radius:8px;padding:7px 9px;">' +
+            '<span style="font-size:.8rem;flex:1;">' + escHtml(o.name) + ' — ' + num(o.amount) + ' ج • يوم ' + o.day + '</span>' +
+            (paid
+              ? '<span style="font-size:.72rem;color:var(--success);white-space:nowrap;">✅ مسدّدة الشهر</span>'
+              : '<button type="button" data-ob-pay="' + escHtml(o.id) + '" style="background:rgba(255,255,255,.06);color:var(--success);border:1px solid var(--border);border-radius:7px;padding:5px 8px;font-family:inherit;font-size:.72rem;font-weight:700;cursor:pointer;white-space:nowrap;">✅ سدّدت الشهر</button>') +
+            '<button type="button" data-ob-del="' + escHtml(o.id) + '" title="حذف" style="background:rgba(255,255,255,.05);color:var(--danger);border:1px solid var(--border);border-radius:7px;padding:5px 8px;font-family:inherit;font-size:.75rem;cursor:pointer;">🗑️</button>' +
+          '</div>';
+        }).join('');
+        Array.prototype.forEach.call(list.querySelectorAll('[data-ob-pay]'), function (btn) {
+          btn.addEventListener('click', function () { markObligationPaid(btn.getAttribute('data-ob-pay')); });
+        });
+        Array.prototype.forEach.call(list.querySelectorAll('[data-ob-del]'), function (btn) {
+          btn.addEventListener('click', function () { deleteObligation(btn.getAttribute('data-ob-del')); });
+        });
+      }
+
+      function addObligation() {
+        var nameEl = document.getElementById('obligationName');
+        var amountEl = document.getElementById('obligationAmount');
+        var dayEl = document.getElementById('obligationDay');
+        var name = nameEl ? (nameEl.value || '').trim() : '';
+        var amount = Number(amountEl && amountEl.value);
+        var day = parseInt(dayEl && dayEl.value, 10);
+        if (!name) { status('⚠️ اكتب اسم الالتزام', false); return; }
+        if (!(amount > 0)) { status('⚠️ أدخل مبلغاً صحيحاً', false); return; }
+        if (isNaN(day) || day < 1 || day > 31) { status('⚠️ يوم الدفع من 1 إلى 31', false); return; }
+        var list = loadObligations();
+        list.push({ id: Date.now(), name: name, amount: amount, day: day, paidMonth: '' });
+        saveObligations(list);
+        if (nameEl) nameEl.value = '';
+        if (amountEl) amountEl.value = '';
+        renderObligations();
+        sync();
+        status('✅ تمت إضافة الالتزام', true);
+      }
+
+      function markObligationPaid(id) {
+        var list = loadObligations();
+        var found = false;
+        list.forEach(function (o) {
+          if (String(o.id) === String(id)) { o.paidMonth = monthKey(); found = true; }
+        });
+        if (!found) return;
+        saveObligations(list);
+        renderObligations();
+        sync();
+        status('✅ تم تسجيل السداد لهذا الشهر', true);
+      }
+
+      function deleteObligation(id) {
+        var list = loadObligations().filter(function (o) { return String(o.id) !== String(id); });
+        saveObligations(list);
+        renderObligations();
+        sync();
+        status('✅ تم حذف الالتزام', true);
+      }
+
+      function loadForm() {
+        var c = cfg();
+        var cb = document.getElementById('dailySummaryEnabled');
+        if (cb) cb.checked = c.enabled;
+        var sel = document.getElementById('dailySummaryHour');
+        if (sel) sel.value = String(c.hour);
+        var from = document.getElementById('dailySummaryFrom');
+        if (from) from.value = c.from;
+        var to = document.getElementById('dailySummaryTo');
+        if (to) to.value = c.to;
+        var hide = document.getElementById('hideAmountsInNotification');
+        if (hide) hide.checked = c.hideAmounts;
+        var lock = document.getElementById('autoLockMinutes');
+        if (lock) lock.value = String(c.autoLockMinutes);
+        var inp = document.getElementById('dailySummaryRecipient');
+        if (inp) inp.value = c.recipient;
+        renderObligations();
+      }
+
+      function saveForm() {
+        var cb = document.getElementById('dailySummaryEnabled');
+        var sel = document.getElementById('dailySummaryHour');
+        var from = document.getElementById('dailySummaryFrom');
+        var to = document.getElementById('dailySummaryTo');
+        var hide = document.getElementById('hideAmountsInNotification');
+        var lock = document.getElementById('autoLockMinutes');
+        var inp = document.getElementById('dailySummaryRecipient');
+        localStorage.setItem(KEY_ENABLED, cb && cb.checked ? 'true' : 'false');
+        localStorage.setItem(KEY_HOUR, sel ? String(parseInt(sel.value, 10) || 21) : '21');
+        localStorage.setItem(KEY_FROM, from && parseDate(from.value) ? from.value : defaultFrom());
+        localStorage.setItem(KEY_TO, to && parseDate(to.value) ? to.value : defaultTo());
+        localStorage.setItem(KEY_HIDE, hide && hide.checked ? 'true' : 'false');
+        localStorage.setItem(KEY_LOCK, lock ? String(parseInt(lock.value, 10) || 0) : '0');
+        var rv = inp ? (inp.value || '').trim() : '';
+        if (rv && typeof window.normWaNumber === 'function') {
+          var nn = window.normWaNumber(rv);
+          if (nn) rv = '+' + nn;
+        }
+        localStorage.setItem(KEY_RECIPIENT, rv);
+        if (inp && rv) inp.value = rv;
+        sync();
+        status('✅ تم الحفظ — سيُرسل الملخص تلقائياً كل يوم.', true);
+      }
+
+      /* طي/فتح قسم الملخص بضغط عنوانه — مثل باقي أقسام الإعدادات */
+      function setCardCollapsed(collapsed) {
+        var head = document.getElementById('dailySummaryHeader');
+        var body = document.getElementById('dailySummaryBody');
+        var arrow = document.getElementById('dailySummaryArrow');
+        if (!head || !body) return;
+        body.style.display = collapsed ? 'none' : '';
+        head.classList.toggle('settings-collapsed', collapsed);
+        head.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        if (arrow) arrow.textContent = collapsed ? '▶' : '▼';
+        if (typeof window.__refreshSettingsMaster === 'function') window.__refreshSettingsMaster();
+      }
+
+      function toggleCard() {
+        var head = document.getElementById('dailySummaryHeader');
+        setCardCollapsed(head && head.getAttribute('aria-expanded') !== 'false');
+      }
+
+      /* زر اختيار رقم واتساب من جهات الاتصال — يحفظ الرقم فوراً للإرسال التلقائي */
+      function pickRecipient() {
+        if (typeof window.__pickContactNative !== 'function') {
+          status('⚠️ منتقي جهات الاتصال غير متاح في هذا التطبيق', false);
+          return;
+        }
+        window.__pickContactNative('none').then(function (contacts) {
+          if (!contacts || !contacts.length) { status('لم يتم اختيار جهة اتصال', false); return; }
+          var c = contacts[0] || {};
+          var tels = Array.isArray(c.tel) ? c.tel : [];
+          var name = Array.isArray(c.name) ? c.name.join(' ') : (c.name || '');
+          function finish() {
+            var el = document.getElementById('dailySummaryRecipient');
+            var phone = el ? (el.value || '').trim() : '';
+            saveForm();
+            status(phone
+              ? ('✅ تم اختيار ' + (name || 'جهة الاتصال') + ' — حُفظ الرقم ' + phone + ' للإرسال التلقائي')
+              : '⚠️ الجهة المختارة ليس لها رقم هاتف', !!phone);
+          }
+          if (typeof window.__fillContactPhone === 'function' && tels.length > 0) {
+            try {
+              Promise.resolve(window.__fillContactPhone('dailySummaryRecipient', JSON.stringify(tels)))
+                .then(finish).catch(function () { finish(); });
+              return;
+            } catch (e) { }
+          }
+          var input = document.getElementById('dailySummaryRecipient');
+          if (input) input.value = tels.length ? tels[0] : '';
+          finish();
+        }).catch(function () { status('تعذّر قراءة جهة الاتصال', false); });
+      }
+
+      function wire() {
+        var head = document.getElementById('dailySummaryHeader');
+        if (head && !head.__dsWired) {
+          head.__dsWired = true;
+          head.addEventListener('click', toggleCard);
+          head.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCard(); }
+          });
+        }
+        var saveBtn = document.getElementById('dailySummarySaveBtn');
+        if (saveBtn && !saveBtn.__dsWired) {
+          saveBtn.__dsWired = true;
+          saveBtn.addEventListener('click', saveForm);
+        }
+        var testBtn = document.getElementById('dailySummaryTestBtn');
+        if (testBtn && !testBtn.__dsWired) {
+          testBtn.__dsWired = true;
+          testBtn.addEventListener('click', function () {
+            window.__openWhatsAppNow();
+            status('✅ تُفتح محادثة واتساب والنص جاهز — اضغط إرسال داخل واتساب.', true);
+          });
+        }
+        var checkBtn = document.getElementById('dailySummaryCheckBtn');
+        if (checkBtn && !checkBtn.__dsWired) {
+          checkBtn.__dsWired = true;
+          checkBtn.addEventListener('click', function () {
+            try {
+              if (typeof BusinessLogic === 'undefined' || typeof BusinessLogic.reconcile !== 'function') {
+                status('⚠️ دالة فحص البيانات غير متاحة', false);
+                return;
+              }
+              var issues = BusinessLogic.reconcile() || [];
+              var s = window.__dailySummaryStats ? window.__dailySummaryStats() : null;
+              var perf = s ? (' · توليد الملخص ' + s.ms + 'ms / ' + s.chars + ' حرف') : '';
+              status(issues.length
+                ? ('⚠️ الفحص لقى ' + issues.length + ' ملاحظة — راجع مركز الإصلاح في الإعدادات' + perf)
+                : ('✅ الفحص تمام — مفيش فروق' + perf), issues.length === 0);
+            } catch (e) {
+              status('⚠️ تعذّر فحص البيانات', false);
+            }
+          });
+        }
+        var pickBtn = document.getElementById('dailySummaryPickBtn');
+        if (pickBtn && !pickBtn.__dsWired) {
+          pickBtn.__dsWired = true;
+          pickBtn.addEventListener('click', pickRecipient);
+        }
+        var clearBtn = document.getElementById('dailySummaryClearBtn');
+        if (clearBtn && !clearBtn.__dsWired) {
+          clearBtn.__dsWired = true;
+          clearBtn.addEventListener('click', function () {
+            var inp = document.getElementById('dailySummaryRecipient');
+            if (inp) inp.value = '';
+            saveForm();
+            status('✅ تم مسح رقم المستلم — سيُفتح واتساب للمشاركة يدوياً', true);
+          });
+        }
+        var addObBtn = document.getElementById('obligationAddBtn');
+        if (addObBtn && !addObBtn.__dsWired) {
+          addObBtn.__dsWired = true;
+          addObBtn.addEventListener('click', addObligation);
+          var dayInput = document.getElementById('obligationDay');
+          if (dayInput && !dayInput.__dsWired) {
+            dayInput.__dsWired = true;
+            dayInput.addEventListener('keydown', function (e) {
+              if (e.key === 'Enter') addObligation();
+            });
+          }
+        }
+      }
+
+      function injectCard() {
+        var page = document.getElementById('settings');
+        if (document.getElementById('dailySummaryCard')) {
+          loadForm(); wire();
+          return;
+        }
+        if (!page) return;
+        var box = document.createElement('div');
+        box.className = 'card';
+        box.id = 'dailySummaryCard';
+        box.innerHTML = cardHtml();
+        // نضع البطاقة في أعلى الإعدادات (بعد زر الطي) لتكون سهلة الوصول دائماً.
+        var anchor = document.getElementById('settingsCollapseBtn');
+        if (anchor && anchor.parentNode === page) page.insertBefore(box, anchor.nextSibling);
+        else page.insertBefore(box, page.firstChild);
+        loadForm();
+        wire();
+      }
+
+      function boot(attempt) {
+        injectCard();
+        if ((attempt || 0) < 40 && !document.getElementById('dailySummaryCard')) {
+          setTimeout(function () { boot((attempt || 0) + 1); }, 500);
+        }
+      }
+      if (document.readyState === 'complete') setTimeout(function () { boot(0); }, 0);
+      else window.addEventListener('load', function () { setTimeout(function () { boot(0); }, 0); });
+
+      var origSwitch = window.switchPage;
+      if (typeof origSwitch === 'function') {
+        window.switchPage = function () {
+          var r = origSwitch.apply(this, arguments);
+          if (String(arguments[0]) === 'settings') setTimeout(injectCard, 150);
+          return r;
+        };
+      }
+
+      function hook(attempt) {
+        if (typeof window.saveData === 'function' && !window.__dailySummaryHooked) {
+          var orig = window.saveData;
+          window.saveData = function () {
+            var r = orig.apply(this, arguments);
+            try { sync(); } catch (e) { }
+            return r;
+          };
+          window.__dailySummaryHooked = true;
+          return;
+        }
+        if ((attempt || 0) < 80) setTimeout(function () { hook((attempt || 0) + 1); }, 500);
+      }
+      hook(0);
+
+      setTimeout(sync, 12000);
+      setInterval(sync, 5 * 60 * 1000);
+      try {
+        document.addEventListener('visibilitychange', function () { if (document.hidden) sync(); });
+        window.addEventListener('pagehide', function () { sync(); });
+      } catch (e) { }
+    })();
+    </script>
+`;
+  return input.slice(0, idx) + snippet + input.slice(idx);
+}
+
+/* ------------------------------------------------------------------ */
+/* Split-payment integrity: each leg must post to its own account type. */
+/* app_fixed.html is never edited — patches go into generated bundle.   */
+/* ------------------------------------------------------------------ */
+function patchSplitPayments(input) {
+  let s = input;
+  const eol = s.indexOf('\r\n') >= 0 ? '\r\n' : '\n';
+
+  // 1) Opening-stock split account selects must be type-filtered.
+  const selOld = [
+    "        setSel('prodCashAccSelect', '<option value=\"\">اختر حساب كاش</option>' + accountOptionsNoEmpty);",
+    "        setSel('prodBankAccSelect', '<option value=\"\">اختر حساب بنك/فودافون</option>' + accountOptionsNoEmpty);"
+  ].join(eol);
+  const selNew = [
+    "        const cashAccountOptions = activeAccs.filter(a => a.type === 'cash').map(a => '<option value=\"' + a.id + '\">' + (a.type === 'bank' ? '🏦' : a.type === 'vodafone' ? '📱' : '💵') + ' ' + a.name + (a.code ? ' [' + a.code + ']' : '') + '</option>').join('');",
+    "        const bankAccountOptions = activeAccs.filter(a => (a.type === 'bank' || a.type === 'vodafone')).map(a => '<option value=\"' + a.id + '\">' + (a.type === 'bank' ? '🏦' : a.type === 'vodafone' ? '📱' : '💵') + ' ' + a.name + (a.code ? ' [' + a.code + ']' : '') + '</option>').join('');",
+    "        setSel('prodCashAccSelect', '<option value=\"\">اختر حساب كاش</option>' + cashAccountOptions);",
+    "        setSel('prodBankAccSelect', '<option value=\"\">اختر حساب بنك/فودافون</option>' + bankAccountOptions);"
+  ].join(eol);
+  s = repOnce(s, selOld, selNew, 'split account selects');
+
+  // 2) Arabon split bank account list must exclude cash accounts.
+  const accOld = "            let accOpts = accounts.filter(ac => !ac.archived).map(ac => '<option value=\"' + ac.id + '\">' + (ac.type === 'bank' ? '🏦' : ac.type === 'vodafone' ? '📱' : '💵') + ' ' + ac.name + '</option>').join('');";
+  const accNew = accOld + eol + "            let bankAccOpts = accounts.filter(ac => !ac.archived && (ac.type === 'bank' || ac.type === 'vodafone')).map(ac => '<option value=\"' + ac.id + '\">' + (ac.type === 'bank' ? '🏦' : '📱') + ' ' + ac.name + '</option>').join('');";
+  s = repOnce(s, accOld, accNew, 'arabon bank options');
+  s = repCount(s,
+    "'<select id=\"arabonSplitAccSelect\" style=\"width:100%;padding:8px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;box-sizing:border-box;\">' + accOpts + '</select>' +",
+    "'<select id=\"arabonSplitAccSelect\" style=\"width:100%;padding:8px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;box-sizing:border-box;\">' + bankAccOpts + '</select>' +",
+    1, 'arabon split select');
+
+  // 3) BusinessLogic helper: reject split legs posted to the wrong account type.
+  const sumOld = [
+    '        // التحقق من أن مجموع الكاش + البنك يساوي الإجمالي (عند استخدام التقسيم)',
+    '        splitSumValid(total, cash, bank) {',
+    '            const c = this.toNum(cash);',
+    '            const b = this.toNum(bank);',
+    '            if (c < 0 || b < 0) return false;',
+    '            if (c === 0 && b === 0) return true; // لم يُستخدم التقسيم',
+    '            return Math.abs((c + b) - this.toNum(total)) <= 0.01;',
+    '        },'
+  ].join(eol);
+  const sumNew = sumOld + eol + [
+    '',
+    '        // كل طرف في الدفع المقسّم يجب أن يُسجَّل في حساب من نوعه الصحيح.',
+    '        splitLegAccountsValid(cashAccountId, bankAccountId, cashAmount, bankAmount) {',
+    '            const c = this.toNum(cashAmount);',
+    '            const b = this.toNum(bankAmount);',
+    '            const valid = (id, kind) => {',
+    '                if (id == null || id === \'\') {',
+    '                    if (kind !== \'cash\') return false;',
+    '                    const defId = this.defaultAccountId();',
+    '                    const def = accounts.find(a => a.id == defId);',
+    '                    return !!def && !def.archived && def.type === \'cash\';',
+    '                }',
+    '                const a = accounts.find(x => x.id == id);',
+    '                if (!a || a.archived) return false;',
+    '                return kind === \'cash\' ? a.type === \'cash\' : (a.type === \'bank\' || a.type === \'vodafone\');',
+    '            };',
+    '            return (!c || valid(cashAccountId, \'cash\')) && (!b || valid(bankAccountId, \'bank\'));',
+    '        },'
+  ].join(eol);
+  s = repOnce(s, sumOld, sumNew, 'split account helper');
+
+  // 4) Enforce the helper in every split-capable BusinessLogic method.
+  let enforced = 0;
+  s = s.replace(
+    /if \(hasSplit && !this\.splitSumValid\(([^)]*)\)\) \{\r?\n(\s*)return \{ success: false, reason: 'split_mismatch', ([^\n]*)\};\r?\n\s*\}/g,
+    function (whole, args, indent, rest) {
+      enforced += 1;
+      return whole + eol + indent +
+        "if (hasSplit && !this.splitLegAccountsValid(cashAccountId, bankAccountId, cash, bank)) {" + eol +
+        indent + "    return { success: false, reason: 'split_account_mismatch', cashAccountId, bankAccountId, cash, bank };" + eol +
+        indent + '}';
+    }
+  );
+  if (enforced !== 7) throw new Error('split account checks expected 7, got ' + enforced);
+
+  // 5) Validate opening-stock split selections before any write.
+  const bankAccOld = "                        let bankAcc = document.getElementById('prodBankAccSelect')?.value || undefined;";
+  const bankAccNew = bankAccOld + eol + [
+    "                        if (openingCash > 0 && cashAcc && !accounts.some(a => a.id == cashAcc && !a.archived && a.type === 'cash')) { showToast('حساب الكاش المختار غير صحيح', 'error'); return; }",
+    "                        if (openingBank > 0 && (!bankAcc || !accounts.some(a => a.id == bankAcc && !a.archived && (a.type === 'bank' || a.type === 'vodafone')))) { showToast('اختر حساب بنك/فودافون صحيحاً للمبلغ البنكي', 'error'); return; }"
+  ].join(eol);
+  s = repOnce(s, bankAccOld, bankAccNew, 'opening stock split validation');
+
+  return s;
+}
+
+if (!fs.existsSync(source)) {
+  console.error('Source not found: ' + source);
+  process.exit(1);
+}
+
+/* ------------------------------------------------------------------ */
+/* Split-toggle fix moved out of app_fixed.html into the generated      */
+/* bundle: the checkbox fires toggleProdSplit() once, the pill click    */
+/* is guarded against double-firing, entered split amounts are honoured */
+/* even without the toggle, and the in-app version strings stay 1.12.1. */
+/* ------------------------------------------------------------------ */
+function patchSplitToggleFix(input) {
+  let s = input;
+  s = repOnce(s,
+    '<input type="checkbox" id="prodSplitToggle" style=',
+    '<input type="checkbox" id="prodSplitToggle" onchange="toggleProdSplit()" style=',
+    'prodSplitToggle onchange');
+  s = repOnce(s,
+    '<span id="prodSplitPill" onclick="var cb=',
+    '<span id="prodSplitPill" onclick="event.preventDefault(); event.stopPropagation(); var cb=',
+    'prodSplitPill click guard');
+  s = repOnce(s,
+    [
+      '            // التحقق من قيمة المخزون الافتتاحي وتقسيم الدفع قبل أي كتابة',
+      '            let openingTotal = (cost + expenses) * p.stock;',
+      "            let openingSplitOn = document.getElementById('prodSplitToggle')?.checked;",
+      '            let openingCash = 0, openingBank = 0;',
+      '            if (!id && p.stock > 0 && openingSplitOn) {',
+      "                openingCash = parseFloat(document.getElementById('prodCashAmount').value) || 0;",
+      "                openingBank = parseFloat(document.getElementById('prodBankAmount').value) || 0;"
+    ].join('\n'),
+    [
+      '            // التحقق من قيمة المخزون الافتتاحي وتقسيم الدفع قبل أي كتابة',
+      '            let openingTotal = (cost + expenses) * p.stock;',
+      '            let openingCash = 0, openingBank = 0;',
+      "            let openingSplitOn = !!document.getElementById('prodSplitToggle')?.checked;",
+      '            if (!id && p.stock > 0) {',
+      "                const cashEl = document.getElementById('prodCashAmount');",
+      "                const bankEl = document.getElementById('prodBankAmount');",
+      '                openingCash = parseFloat(cashEl && cashEl.value) || 0;',
+      '                openingBank = parseFloat(bankEl && bankEl.value) || 0;',
+      '                // حماية: أي مبلغ مقسّم مُدخل يُعامل كتقسيم حتى لو لم تُعلَّم خانة التقسيم',
+      '                if (!openingSplitOn && (openingCash > 0 || openingBank > 0)) openingSplitOn = true;',
+      '            }',
+      '            if (!id && p.stock > 0 && openingSplitOn) {'
+    ].join('\n'),
+    'opening stock split auto-detect');
+  s = repOnce(s, 'v1.12.0', 'v1.12.1', 'ui version label');
+  s = repOnce(s, "let version = '1.12.0';", "let version = '1.12.1';", 'backup version label');
+  return s;
+}
+
+/* ------------------------------------------------------------------ */
+/* Account opening balance is recorded as a dated ledger entry on the   */
+/* account creation date. The type opening_balance is excluded from     */
+/* income/expense totals, so balances are never double counted.         */
+/* ------------------------------------------------------------------ */
+function patchAccountOpeningBalance(input) {
+  let s = input;
+
+  // Creation: keep the exact creation timestamp and post one dated entry.
+  s = repOnce(s,
+    [
+      '                let newCode = BusinessLogic.nextAccountCode();',
+      '                accounts.push({',
+      '                    id: Date.now(),'
+    ].join('\n'),
+    [
+      '                let newCode = BusinessLogic.nextAccountCode();',
+      '                let createdAt = new Date().toISOString();',
+      '                let newAccountId = Date.now();',
+      '                accounts.push({',
+      '                    id: newAccountId,'
+    ].join('\n'),
+    'account creation id/timestamp');
+  s = repOnce(s,
+    [
+      '                    createdAt: new Date().toISOString()',
+      '                });',
+      "                logAudit('create', 'حساب', newCode,"
+    ].join('\n'),
+    [
+      '                    createdAt: createdAt',
+      '                });',
+      "                if (balance > 0) {",
+      "                    BusinessLogic.postTransaction({",
+      "                        type: 'opening_balance', amount: balance, accountId: newAccountId,",
+      "                        notes: 'رصيد افتتاحي — ' + name,",
+      "                        sourceType: 'account_opening', sourceId: String(newAccountId),",
+      "                        operationType: 'create', date: createdAt",
+      '                    });',
+      '                }',
+      "                logAudit('create', 'حساب', newCode,"
+    ].join('\n'),
+    'account opening entry');
+
+  // Editing an opening balance keeps the dated entry in sync.
+  s = repOnce(s,
+    [
+      '                old.balance = balance;',
+      '                old.notes = notes;'
+    ].join('\n'),
+    [
+      '                old.balance = balance;',
+      '                old.notes = notes;',
+      "                let obTxn = transactions.find(t => t && t.sourceType === 'account_opening' && String(t.sourceId) === String(old.id));",
+      '                if (obTxn) {',
+      '                    if (balance > 0) {',
+      '                        obTxn.amount = balance;',
+      '                        obTxn.date = old.createdAt || obTxn.date;',
+      "                        obTxn.notes = 'رصيد افتتاحي — ' + name;",
+      '                    } else {',
+      '                        transactions.splice(transactions.indexOf(obTxn), 1);',
+      '                    }',
+      '                } else if (balance > 0) {',
+      "                    BusinessLogic.postTransaction({",
+      "                        type: 'opening_balance', amount: balance, accountId: old.id,",
+      "                        notes: 'رصيد افتتاحي — ' + name,",
+      "                        sourceType: 'account_opening', sourceId: String(old.id),",
+      "                        operationType: 'create', date: old.createdAt || new Date().toISOString()",
+      '                    });',
+      '                }'
+    ].join('\n'),
+    'account opening entry sync on edit');
+
+  // Legacy-only reconcile warning: our new dated entries are intentional.
+  s = repOnce(s,
+    "if (t.type === 'opening_balance') this.addIssue('transactions','medium'",
+    "if (t.type === 'opening_balance' && t.sourceType !== 'account_opening') this.addIssue('transactions','medium'",
+    'reconcile skips dated opening entries');
+
+  // Statement (on-screen): show the dated entry in the incoming column
+  // without adding it to the running balance (already in a.balance).
+  s = repOnce(s,
+    [
+      "                    let d = new Date(t.date).toLocaleDateString('ar-EG-u-nu-latn');",
+      '                    let isIn = INCOME_TRANS_TYPES.includes(t.type);',
+      '                    let isOut = EXPENSE_TRANS_TYPES.includes(t.type);',
+      '                    if (isIn) runningBalCalc += t.amount;'
+    ].join('\n'),
+    [
+      "                    let d = new Date(t.date).toLocaleDateString('ar-EG-u-nu-latn');",
+      "                    let isOpening = t.type === 'opening_balance';",
+      '                    let isIn = INCOME_TRANS_TYPES.includes(t.type) || isOpening;',
+      '                    let isOut = EXPENSE_TRANS_TYPES.includes(t.type);',
+      '                    if (isIn && !isOpening) runningBalCalc += t.amount;'
+    ].join('\n'),
+    'statement opening row');
+
+  // Printable statement.
+  s = repOnce(s,
+    [
+      "            let d = new Date(t.date).toLocaleDateString('ar-EG-u-nu-latn');",
+      '            let isIn = INCOME_TRANS_TYPES.includes(t.type);',
+      '            let isOut = EXPENSE_TRANS_TYPES.includes(t.type);',
+      '            if (isIn) runningBalCalc += t.amount;'
+    ].join('\n'),
+    [
+      "            let d = new Date(t.date).toLocaleDateString('ar-EG-u-nu-latn');",
+      "            let isOpening = t.type === 'opening_balance';",
+      '            let isIn = INCOME_TRANS_TYPES.includes(t.type) || isOpening;',
+      '            let isOut = EXPENSE_TRANS_TYPES.includes(t.type);',
+      '            if (isIn && !isOpening) runningBalCalc += t.amount;'
+    ].join('\n'),
+    'print statement opening row');
+
+  // CSV export.
+  s = repOnce(s,
+    [
+      "        accTxns.forEach(t => {",
+      '            let isIn = INCOME_TRANS_TYPES.includes(t.type);',
+      '            let isOut = EXPENSE_TRANS_TYPES.includes(t.type);',
+      '            if (isIn) running += t.amount;'
+    ].join('\n'),
+    [
+      '        accTxns.forEach(t => {',
+      "            let isOpening = t.type === 'opening_balance';",
+      '            let isIn = INCOME_TRANS_TYPES.includes(t.type) || isOpening;',
+      '            let isOut = EXPENSE_TRANS_TYPES.includes(t.type);',
+      '            if (isIn && !isOpening) running += t.amount;'
+    ].join('\n'),
+    'csv statement opening row');
+
+  return s;
+}
+
+/* ------------------------------------------------------------------ */
+/* Paid arabon contracts move to an archive instead of staying in the  */
+/* active contracts list. Existing paid contracts are backfilled once.  */
+/* ------------------------------------------------------------------ */
+function retiredPatchReducingInstallments(input) {
+  // Retired: the reducing-balance / early-settlement module now lives in app_fixed.html.
+  // Keeping this as a no-op avoids injecting a second, conflicting implementation.
+  return input;
+  let s = input;
+
+  // 1) Register theappend-only contract stores in IndexedDB and in global scope.
+  s = repOnce(s, '    const DB_VERSION = 6;', '    const DB_VERSION = 7;',
+    'reducing db version');
+
+  s = repOnce(s,
+    "    const STORE_NAMES = ['products', 'merchants', 'transactions', 'installments', 'msgTemplates', 'merchantSales', 'merchantPayments', 'merchantPurchases', 'merchantPaymentsOut', 'partners', 'accounts', 'stockMovements', 'arabonSales', 'employees', 'recurringExpenses', 'auditLog', 'expenseCategories', 'incomeCategories'];",
+    [
+      "    const STORE_NAMES = ['products', 'merchants', 'transactions', 'installments', 'msgTemplates', 'merchantSales', 'merchantPayments', 'merchantPurchases', 'merchantPaymentsOut', 'partners', 'accounts', 'stockMovements', 'arabonSales', 'employees', 'recurringExpenses', 'auditLog', 'expenseCategories', 'incomeCategories', 'installmentLedger', 'installmentEvents', 'contractAudit'];",
+      '    let installmentLedger = [];',
+      '    let installmentEvents = [];',
+      '    let contractAudit = [];'
+    ].join('\n'),
+    'reducing store names');
+
+  // 2) IDB load/save maps.
+  s = repOnce(s,
+    "        else if (name === 'incomeCategories') incomeCategories = Array.isArray(data) && data[0] && Array.isArray(data[0].items) ? data[0].items : data;",
+    [
+      "        else if (name === 'incomeCategories') incomeCategories = Array.isArray(data) && data[0] && Array.isArray(data[0].items) ? data[0].items : data;",
+      "        else if (name === 'installmentLedger') installmentLedger = data;",
+      "        else if (name === 'installmentEvents') installmentEvents = data;",
+      "        else if (name === 'contractAudit') contractAudit = data;"
+    ].join('\n'),
+    'reducing assignData');
+
+  s = repOnce(s,
+    '        const allData = { products, merchants, transactions, installments, msgTemplates, merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, employees, recurringExpenses, auditLog, expenseCategories, incomeCategories };',
+    '        const allData = { products, merchants, transactions, installments, msgTemplates, merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, employees, recurringExpenses, auditLog, expenseCategories, incomeCategories, installmentLedger, installmentEvents, contractAudit };',
+    'reducing idb allData');
+
+  // 3) LocalStorage save + undo snapshots.
+  s = repOnce(s,
+    "        lsSet('incomeCategories', JSON.stringify(incomeCategories));",
+    [
+      "        lsSet('incomeCategories', JSON.stringify(incomeCategories));",
+      "        lsSet('installmentLedger', JSON.stringify(installmentLedger));",
+      "        lsSet('installmentEvents', JSON.stringify(installmentEvents));",
+      "        lsSet('contractAudit', JSON.stringify(contractAudit));"
+    ].join('\n'),
+    'reducing saveData');
+
+  s = repOnce(s,
+    '                expenseCategories: __cloneDeep(expenseCategories), incomeCategories: __cloneDeep(incomeCategories),',
+    [
+      '                expenseCategories: __cloneDeep(expenseCategories), incomeCategories: __cloneDeep(incomeCategories),',
+      '                installmentLedger: __cloneDeep(installmentLedger),',
+      '                installmentEvents: __cloneDeep(installmentEvents),',
+      '                contractAudit: __cloneDeep(contractAudit),'
+    ].join('\n'),
+    'reducing snapshotAll');
+
+  s = repOnce(s,
+    '        incomeCategories = s.incomeCategories || [];',
+    [
+      '        incomeCategories = s.incomeCategories || [];',
+      '        installmentLedger = s.installmentLedger || [];',
+      '        installmentEvents = s.installmentEvents || [];',
+      '        contractAudit = s.contractAudit || [];'
+    ].join('\n'),
+    'reducing restoreAllSnap');
+
+  // 4) Backup export/import (all plain/encrypted/share/drive builders).
+  s = repCount(s,
+    'merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories',
+    'merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, installmentLedger, installmentEvents, contractAudit',
+    6, 'reducing backup exports');
+
+  s = repOnce(s,
+    [
+      "            'auditLog', 'expenseCategories', 'incomeCategories'];"
+    ].join('\n'),
+    [
+      "            'auditLog', 'expenseCategories', 'incomeCategories',",
+      "            'installmentLedger', 'installmentEvents', 'contractAudit'];"
+    ].join('\n'),
+    'reducing backup optional arrays');
+
+  s = repOnce(s,
+    '        auditLog = data.auditLog || [];',
+    [
+      '        auditLog = data.auditLog || [];',
+      '        installmentLedger = data.installmentLedger || [];',
+      '        installmentEvents = data.installmentEvents || [];',
+      '        contractAudit = data.contractAudit || [];'
+    ].join('\n'),
+    'reducing backup assignments');
+
+  // 5) Reset must clear the new stores too.
+  s = repOnce(s,
+    '            auditLog = [];',
+    [
+      '            auditLog = [];',
+      '            installmentLedger = [];',
+      '            installmentEvents = [];',
+      '            contractAudit = [];'
+    ].join('\n'),
+    'reducing clearAllData');
+
+  // 6) Cloud sync store registration (json arrays are append-only for audit safety).
+  s = repOnce(s,
+    [
+      '    incomeCategories: function () { return incomeCategories; }',
+      '  };',
+      '',
+      '  var APPEND_ONLY = {',
+      '    transactions: 1, merchantSales: 1, merchantPayments: 1, merchantPurchases: 1,',
+      '    merchantPaymentsOut: 1, stockMovements: 1, arabonSales: 1'
+    ].join('\n'),
+    [
+      '    incomeCategories: function () { return incomeCategories; },',
+      '    installmentLedger: function () { return installmentLedger; },',
+      '    installmentEvents: function () { return installmentEvents; },',
+      '    contractAudit: function () { return contractAudit; }',
+      '  };',
+      '',
+      '  var APPEND_ONLY = {',
+      '    transactions: 1, merchantSales: 1, merchantPayments: 1, merchantPurchases: 1,',
+      '    merchantPaymentsOut: 1, stockMovements: 1, arabonSales: 1,',
+      '    installmentLedger: 1, installmentEvents: 1, contractAudit: 1'
+    ].join('\n'),
+    'reducing sync stores');
+
+  // 7) Runtime module. Kept in the generated bundle only.
+  const bodyIdx = s.lastIndexOf('</body>');
+  if (bodyIdx < 0) throw new Error('reducing module: body end not found');
+  const module = [
+    '<script>',
+    '(function () {',
+    "'use strict';",
+    "    var MARK = '__reducing_installments_v1__';",
+    '    function rrClone(v) { try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; } }',
+    '    function rrNum(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }',
+    '    function rr2(v) { return Math.round((rrNum(v) + Number.EPSILON) * 100) / 100; }',
+    '    function rrDateKey(d) { try { return localDateKey(d); } catch (e) { return String(d || "").slice(0, 10); } }',
+    '    function rrToday() { try { return todayLocalKey(); } catch (e) { return new Date().toISOString().slice(0, 10); } }',
+    '    function rrUid(p) { return String(p) + "-" + Date.now() + "-" + Math.floor(Math.random() * 100000); }',
+    '    function rrActor() { try { return (currentSession && (currentSession.name || currentSession.employeeName)) || "المدير"; } catch (e) { return "المدير"; } }',
+    '    function rrIsReducing(inst) { return !!inst && inst.interestMethod === "reducing"; }',
+    '    function rrIsClosed(inst) { return !!inst && (!!inst.isPaid || inst.contractStatus === "EARLY_SETTLED" || inst.contractStatus === "PAID_OFF"); }',
+    '    function rrRate(inst) {',
+    '        if (!inst) return 0;',
+    '        if (inst.periodRate != null && inst.periodRate !== "") return rrNum(inst.periodRate);',
+    '        if (inst.rateBasis === "period") return rrNum(inst.interestRate) / 100;',
+    '        return Math.pow(1 + rrNum(inst.annualRate != null ? inst.annualRate : inst.interestRate) / 100, 1 / 12) - 1;',
+    '    }',
+    '    function rrAddMonths(dateStr, i) {',
+    '        var d = new Date(dateStr + "T00:00:00");',
+    '        if (isNaN(d.getTime())) d = new Date();',
+    '        d.setMonth(d.getMonth() + i);',
+    '        return rrDateKey(d);',
+    '    }',
+    '    function rrDays(a, b) {',
+    '        var da = new Date(String(a).slice(0, 10) + "T00:00:00");',
+    '        var db = new Date(String(b).slice(0, 10) + "T00:00:00");',
+    '        return Math.max(0, Math.round((db - da) / 86400000));',
+    '    }',
+    '',
+    '    // ─── جدول الرصيد المتناقص ───',
+    '    function rrBuildSchedule(principal, monthly, months, firstDue) {',
+    '        var r = rrRate({ periodRate: monthly.r, rateBasis: "period" });',
+    '        var payment = r > 0 ? principal * r / (1 - Math.pow(1 + r, -months)) : principal / months;',
+    '        payment = rr2(payment);',
+    '        var bal = rr2(principal), out = [], totalInterest = 0;',
+    '        for (var i = 0; i < months; i++) {',
+    '            var opening = bal;',
+    '            var interest = rr2(opening * r);',
+    '            var principalPart = rr2(payment - interest);',
+    '            if (i === months - 1 || principalPart > bal) principalPart = bal;',
+    '            if (principalPart < 0) principalPart = 0;',
+    '            bal = rr2(Math.max(0, bal - principalPart));',
+    '            totalInterest = rr2(totalInterest + interest);',
+    '            out.push({',
+    '                index: i + 1, dueDate: rrAddMonths(firstDue, i),',
+    '                principalComponent: principalPart, interestComponent: interest,',
+    '                openingPrincipal: opening, closingPrincipal: bal,',
+    '                amount: rr2(interest + principalPart),',
+    '                paidAmount: 0, isPaid: false',
+    '            });',
+    '        }',
+    '        return { schedule: out, monthly: out.length ? out[0].amount : payment, totalInterest: totalInterest, payment: payment };',
+    '    }',
+    '    function rrPlan(opts) {',
+    '        var price = rrNum(opts.purchasePrice), upfront = rrNum(opts.paidUpfront);',
+    '        var principal = rr2(Math.max(0, price - upfront));',
+    '        var months = Math.max(1, Math.floor(rrNum(opts.numInstallments) || 1));',
+    '        var ratePct = rrNum(opts.interestRate);',
+    '        var basis = opts.rateBasis || "annual_effective";',
+    '        var rate = basis === "period" ? ratePct / 100 : Math.pow(1 + ratePct / 100, 1 / 12) - 1;',
+    '        var built = rrBuildSchedule(principal, { r: rate }, months, opts.firstDueDate || rrToday());',
+    '        return { principal: principal, rate: rate, basis: basis, schedule: built.schedule, monthly: built.monthly, totalInterest: built.totalInterest, total: rr2(principal + built.totalInterest) };',
+    '    }',
+    '    window.rrPlan = rrPlan;',
+    '',
+    '    // ─── الفائدة المستحقة حتى تاريخ العملية ───',
+    '    function rrInterestStatus(inst, when) {',
+    '        var sched = Array.isArray(inst.schedule) ? inst.schedule : [];',
+    '        var t = String(when || rrToday()).slice(0, 10);',
+    '        var due = 0, prorated = 0, prev = null, remainingInterest = 0;',
+    '        for (var i = 0; i < sched.length; i++) {',
+    '            var sl = sched[i];',
+    '            if (sl.isPaid) { prev = sl.dueDate; continue; }',
+    '            remainingInterest = rr2(remainingInterest + rrNum(sl.interestComponent));',
+    '            if (String(sl.dueDate).slice(0, 10) <= t) {',
+    '                due = rr2(due + rrNum(sl.interestComponent));',
+    '                prev = sl.dueDate;',
+    '            } else {',
+    '                if (prev) {',
+    '                    var span = rrDays(prev, sl.dueDate);',
+    '                    var elapsed = rrDays(prev, t);',
+    '                    if (span > 0) prorated = rr2(rrNum(sl.interestComponent) * elapsed / span);',
+    '                }',
+    '                break;',
+    '            }',
+    '        }',
+    '        var accruedToDate = rr2(due + prorated);',
+    '        var seenOnSchedule = rrNum(inst.scheduleInterestRecognized);',
+    '        var incremental = rr2(Math.max(0, accruedToDate - seenOnSchedule));',
+    '        var unpaidNow = rr2(rrNum(inst.accruedInterest) + incremental);',
+    '        return {',
+    '            incremental: incremental,',
+    '            accruedToDate: accruedToDate,',
+    '            unpaidNow: unpaidNow,',
+    '            total: rr2(rrNum(inst.recognizedInterest) + incremental),',
+    '            future: rr2(Math.max(0, remainingInterest - accruedToDate)),',
+    '            due: due, prorated: prorated',
+    '        };',
+    '    }',
+    '',
+    '    // ─── القيود المزدوجة ───',
+    '    function rrAccountLabel(id) {',
+    '        var a = (accounts || []).find(function (x) { return x && x.id == id; });',
+    '        if (!a) return "💵 الخزينة";',
+    '        return (a.type === "bank" ? "🏦 " : a.type === "vodafone" ? "📱 " : "💵 ") + (a.name || ("#" + a.id));',
+    '    }',
+    '    function rrMerchantLabel(inst) {',
+    '        var m = (merchants || []).find(function (x) { return x && x.id == inst.merchantId; });',
+    '        return m ? m.name : "عميل";',
+    '    }',
+    '    function rrPostJournal(header, lines) {',
+    '        var debit = 0, credit = 0;',
+    '        lines.forEach(function (l) { debit = rr2(debit + rrNum(l.debit)); credit = rr2(credit + rrNum(l.credit)); });',
+    '        if (Math.abs(debit - credit) > 0.01) throw new Error("unbalanced_journal");',
+    '        lines.forEach(function (l, i) {',
+    '            var opId = String(header.opId) + ":line" + (i + 1);',
+    '            if (installmentLedger.some(function (x) { return x && x.opId === opId; })) return;',
+    '            installmentLedger.push({',
+    '                id: rrUid("jl"), journalId: header.journalId || header.opId, opId: opId,',
+    '                sourceOpId: header.opId, kind: header.kind || "", contractId: header.contractId || null,',
+    '                receiptNo: header.receiptNo || header.opId, date: header.date || new Date().toISOString(),',
+    '                account: l.account, debit: rrNum(l.debit), credit: rrNum(l.credit),',
+    '                reversalOf: header.reversalOf || null, actor: rrActor(), createdAt: new Date().toISOString()',
+    '            });',
+    '        });',
+    '        return { debit: debit, credit: credit };',
+    '    }',
+    '    function rrPostCashLegs(header, amount, opts) {',
+    '        var base = String(header.opId);',
+    '        var kind = header.kind === "settlement" ? "installment_settlement" : "installment_accelerated";',
+    '        var cash = rrNum(opts.cashAmount), bank = rrNum(opts.bankAmount);',
+    '        var split = cash > 0 || bank > 0;',
+    '        var common = {',
+    '            type: "payment_in", merchantId: opts.merchantId || null, productId: opts.productId || null,',
+    '            instId: opts.contractId, notes: header.notes || ("سداد معجل — عقد " + (opts.contractNo || opts.contractId)),',
+    '            category: "تحصيل", employeeId: opts.employeeId || null, date: header.date,',
+    '            sourceType: kind, operationType: header.kind || "accelerated"',
+    '        };',
+    '        var made = [];',
+    '        function add(amt, accId, suffix) {',
+    '            if (!(amt > 0)) return;',
+    '            var t = BusinessLogic.postTransaction(Object.assign({}, common, {',
+    '                amount: rr2(amt), accountId: accId ? parseInt(accId, 10) : undefined, sourceId: base + suffix',
+    '            }));',
+    '            if (t) made.push(t);',
+    '        }',
+    '        if (split) {',
+    '            add(cash, opts.cashAccountId, "_c");',
+    '            add(bank, opts.bankAccountId, "_b");',
+    '        } else {',
+    '            add(amount, opts.accountId, "");',
+    '        }',
+    '        return made;',
+    '    }',
+    '',
+    '    // ─── إصدار جديد من الجدول ───',
+    '    function rrPushVersion(inst, reason, oldSchedule, meta) {',
+    '        if (!Array.isArray(inst.scheduleVersions)) inst.scheduleVersions = [];',
+    '        var v = {',
+    '            id: rrUid("sv"), version: inst.scheduleVersions.length + 1,',
+    '            at: new Date().toISOString(), reason: reason || "", actor: rrActor(),',
+    '            schedule: rrClone(oldSchedule || []), principalBalance: rrNum(inst.principalBalance),',
+    '            monthlyAmount: rrNum(inst.monthlyAmount), numInstallments: rrNum(inst.numInstallments),',
+    '            futureInterest: rrNum(inst.futureInterest), meta: meta || {}',
+    '        };',
+    '        inst.scheduleVersions.push(v);',
+    '        inst.currentScheduleVersion = v.id;',
+    '        return v;',
+    '    }',
+    '    function rrStatus(inst) {',
+    '        if (rrIsClosed(inst)) return inst.contractStatus || "PAID_OFF";',
+    '        var sched = inst.schedule || [];',
+    '        var today = rrToday();',
+    '        var late = sched.some(function (s) { return !s.isPaid && String(s.dueDate).slice(0, 10) < today; });',
+    '        return late ? "OVERDUE" : (inst.contractStatus || "ACTIVE");',
+    '    }',
+    '    var STATUS_LABEL = {',
+    '        ACTIVE: "🟢 نشط", RESCHEDULED: "🔄 مجدول", OVERDUE: "⚠️ متأخر",',
+    '        EARLY_SETTLED: "🏁 تسوية مبكرة", PAID_OFF: "✅ مسدد"',
+    '    };',
+    '',
+    '    // ─── إنشاء عقد تقسيط برصيد متناقص ───',
+    '    function rrCreateContract(opts, originalCreate) {',
+    '        var plan = rrPlan(opts);',
+    '        var clean = Object.assign({}, opts);',
+    '        clean.interestRate = 0;',
+    '        var made = originalCreate.call(BusinessLogic, clean);',
+    '        if (!made || !made.success) return made;',
+    '        var inst = installments.find(function (i) { return i.id == made.installmentId; });',
+    '        if (!inst) return made;',
+    '        try {',
+    '            var oldSched = rrClone(inst.schedule || []);',
+    '            inst.interestMethod = "reducing";',
+    '            inst.rateBasis = plan.basis;',
+    '            inst.annualRate = plan.basis === "annual_effective" ? rrNum(opts.interestRate) : null;',
+    '            inst.periodRate = rr2(plan.rate * 1000000) / 1000000;',
+    '            inst.interestRate = rrNum(opts.interestRate);',
+    '            inst.principalBalance = plan.principal;',
+    '            inst.accruedInterest = 0;',
+    '            inst.recognizedInterest = 0;',
+    '            inst.scheduleInterestRecognized = 0;',
+    '            inst.interestCollected = 0;',
+    '            inst.futureInterest = plan.totalInterest;',
+    '            inst.schedule = plan.schedule;',
+    '            inst.numInstallments = plan.schedule.length;',
+    '            inst.monthlyAmount = plan.monthly;',
+    '            inst.totalAfterInterest = plan.total;',
+    '            inst.remainingBalance = plan.principal;',
+    '            inst.contractStatus = "ACTIVE";',
+    '            inst.scheduleVersions = [];',
+    '            rrPushVersion(inst, "إنشاء العقد", oldSched, { source: "create" });',
+    '            if (rrNum(inst.paidUpfront) > 0) {',
+    '                var cashAcc = opts.accountId || BusinessLogic.defaultAccountId();',
+    '                rrPostJournal({',
+    '                    opId: "UPF-" + inst.id, kind: "upfront", contractId: inst.id,',
+    '                    receiptNo: "UPF-" + inst.id, date: inst.date, notes: "مقدم عقد تقسيط"',
+    '                }, [',
+    '                    { account: rrAccountLabel(cashAcc), debit: rrNum(inst.paidUpfront), credit: 0 },',
+    '                    { account: "1200 مقدمات العملاء", debit: 0, credit: rrNum(inst.paidUpfront) }',
+    '                ]);',
+    '                rrPostJournal({',
+    '                    opId: "UPF-APPLY-" + inst.id, kind: "upfront_apply", contractId: inst.id,',
+    '                    receiptNo: "UPF-" + inst.id, date: inst.date, notes: "تطبيق المقدم على أصل التمويل"',
+    '                }, [',
+    '                    { account: "1200 مقدمات العملاء", debit: rrNum(inst.paidUpfront), credit: 0 },',
+    '                    { account: "1100 مدينو عقود التقسيط", debit: 0, credit: rrNum(inst.paidUpfront) }',
+    '                ]);',
+    '            }',
+    '            rrContractAudit(inst.id, "create_reducing", "إنشاء عقد برصيد متناقص", {',
+    '                principal: plan.principal, totalInterest: plan.totalInterest, monthly: plan.monthly',
+    '            });',
+    '            saveData();',
+    '        } catch (e) {',
+    '            console.warn("reducing create transform failed", e);',
+    '        }',
+    '        return made;',
+    '    }',
+    '',
+    '    function rrContractAudit(contractId, action, detail, data) {',
+    '        contractAudit.push({',
+    '            id: rrUid("ca"), ts: new Date().toISOString(), action: action,',
+    '            contractId: contractId || null, actor: rrActor(), detail: detail || "",',
+    '            data: data || null',
+    '        });',
+    '        try { logAudit(action, "عقد تقسيط متقدم", contractId, detail || ""); } catch (e) {}',
+    '    }',
+    '    function rrEvent(ev) {',
+    '        var e = Object.assign({ id: rrUid("ev"), at: new Date().toISOString(), actor: rrActor() }, ev);',
+    '        installmentEvents.push(e);',
+    '        return e;',
+    '    }',
+    '',
+    '    // ─── تحصيل معجل / تسوية ───',
+    '    function rrSettlementQuote(inst, when, discount, fees) {',
+    '        var info = rrInterestStatus(inst, when);',
+    '        var principal = rr2(inst.principalBalance);',
+    '        discount = rr2(discount); fees = rr2(fees);',
+    '        return {',
+    '            principal: principal, accruedIncremental: info.incremental, accruedTotal: info.unpaidNow,',
+    '            fees: fees, discount: discount, futureExcluded: info.future,',
+    '            final: rr2(Math.max(0, principal + info.unpaidNow + fees - discount))',
+    '        };',
+    '    }',
+    '    window.rrSettlementQuote = rrSettlementQuote;',
+    '',
+    '    function rrCollect(inst, opts) {',
+    '        if (!rrIsReducing(inst)) return { success: false, reason: "not_reducing" };',
+    '        if (rrIsClosed(inst)) return { success: false, reason: "contract_closed" };',
+    '        var amount = rr2(opts.amount);',
+    '        if (!(amount > 0)) return { success: false, reason: "invalid_amount" };',
+    '        var date = opts.date || new Date().toISOString();',
+    '        if (BusinessLogic.isDateLocked(date)) return { success: false, reason: "period_locked" };',
+    '        var opId = String(opts.opId || rrUid(opts.kind === "settlement" ? "SET" : "ACC"));',
+    '        if (installmentEvents.some(function (e) { return e && (e.opId === opId || e.sourceOpId === opId) && !e.reversalOf; })) {',
+    '            return { success: false, reason: "duplicate_collection" };',
+    '        }',
+    '        var discountReq = rr2(opts.discount || 0);',
+    '        var approval = opts.approval || null;',
+    '        var reasonText = String(opts.reason || (approval && approval.reason) || "").trim();',
+    '        if (discountReq > 0 && (!isAdminSession() || !approval || !approval.approver || !approval.at || !reasonText)) {',
+    '            return { success: false, reason: "discount_not_approved" };',
+    '        }',
+    '        var cash = rrNum(opts.cashAmount), bank = rrNum(opts.bankAmount);',
+    '        var split = cash > 0 || bank > 0;',
+    '        if (split && !BusinessLogic.splitSumValid(amount, cash, bank)) return { success: false, reason: "split_mismatch" };',
+    '        if (split && !BusinessLogic.splitLegAccountsValid(opts.cashAccountId, opts.bankAccountId, cash, bank)) {',
+    '            return { success: false, reason: "split_account_mismatch" };',
+    '        }',
+    '        var snap = BusinessLogic._snapshotState();',
+    '        var extra = { ledger: rrClone(installmentLedger), events: rrClone(installmentEvents), audit: rrClone(contractAudit) };',
+    '        function rollback() {',
+    '            BusinessLogic._restoreState(snap);',
+    '            installmentLedger = extra.ledger; installmentEvents = extra.events; contractAudit = extra.audit;',
+    '        }',
+    '        try {',
+    '            var info = rrInterestStatus(inst, date);',
+    '            var accruedNew = info.incremental;',
+    '            var fees = rr2(opts.fees || 0);',
+    '            var discount = rr2(opts.discount || 0);',
+    '            var interestDue = info.unpaidNow;',
+    '            var interestPart = rr2(Math.min(amount, interestDue));',
+    '            var principalPart = rr2(amount - interestPart);',
+    '            if (opts.kind === "settlement") {',
+    '                var quote = opts.quote || rrSettlementQuote(inst, date, discount, fees);',
+    '                if (amount < quote.final - 0.01) throw new Error("short_settlement");',
+    '                accruedNew = quote.accruedIncremental;',
+    '                interestDue = quote.accruedTotal;',
+    '                interestPart = interestDue;',
+    '                principalPart = rr2(inst.principalBalance);',
+    '                fees = quote.fees; discount = quote.discount;',
+    '            }',
+    '            if (principalPart > rrNum(inst.principalBalance) + 0.01) throw new Error("overpayment");',
+    '            var txns = rrPostCashLegs({ opId: opId, kind: opts.kind, date: date, notes: opts.notes, contractId: inst.id }, amount, {',
+    '                cashAmount: cash, bankAmount: bank, cashAccountId: opts.cashAccountId,',
+    '                bankAccountId: opts.bankAccountId, accountId: opts.accountId,',
+    '                merchantId: inst.merchantId, productId: inst.productId,',
+    '                contractId: inst.id, contractNo: inst.contractNo, employeeId: inst.employeeId',
+    '            });',
+    '            var created = txns.reduce(function (a, t) { return rr2(a + rrNum(t.amount)); }, 0);',
+    '            if (!txns.length || Math.abs(created - amount) > 0.01) throw new Error("transaction_failed");',
+    '            var receivable = "1100 مدينو عقود التقسيط — " + rrMerchantLabel(inst);',
+    '            var lines = [];',
+    '            if (split) {',
+    '                if (cash > 0) lines.push({ account: rrAccountLabel(opts.cashAccountId), debit: rr2(cash), credit: 0 });',
+    '                if (bank > 0) lines.push({ account: rrAccountLabel(opts.bankAccountId), debit: rr2(bank), credit: 0 });',
+    '            } else {',
+    '                lines.push({ account: rrAccountLabel(opts.accountId || BusinessLogic.defaultAccountId()), debit: amount, credit: 0 });',
+    '            }',
+    '            lines.push({ account: receivable, debit: 0, credit: amount });',
+    '            if (accruedNew > 0) {',
+    '                lines.push({ account: receivable, debit: accruedNew, credit: 0 });',
+    '                lines.push({ account: "4000 إيراد عائد التقسيط", debit: 0, credit: accruedNew });',
+    '            }',
+    '            if (fees > 0) {',
+    '                lines.push({ account: receivable, debit: fees, credit: 0 });',
+    '                lines.push({ account: "4100 إيراد رسوم التسوية", debit: 0, credit: fees });',
+    '            }',
+    '            if (discount > 0) {',
+    '                lines.push({ account: "5200 خصم تسوية تجاري", debit: discount, credit: 0 });',
+    '                lines.push({ account: receivable, debit: 0, credit: discount });',
+    '            }',
+    '            rrPostJournal({ opId: opId, kind: opts.kind, contractId: inst.id, receiptNo: opId, date: date }, lines);',
+    '',
+    '            var oldSchedule = rrClone(inst.schedule || []);',
+    '            var oldPrincipal = rrNum(inst.principalBalance);',
+    '            var oldMonthly = rrNum(inst.monthlyAmount);',
+    '            var before = {',
+    '                principal: oldPrincipal, monthly: oldMonthly, schedule: oldSchedule,',
+    '                balance: rr2(oldPrincipal + rrNum(inst.accruedInterest)),',
+    '                recognizedInterest: rrNum(inst.recognizedInterest),',
+    '                scheduleInterestRecognized: rrNum(inst.scheduleInterestRecognized),',
+    '                interestCollected: rrNum(inst.interestCollected),',
+    '                accruedInterest: rrNum(inst.accruedInterest),',
+    '                futureInterest: rrNum(inst.futureInterest),',
+    '                remainingBalance: rrNum(inst.remainingBalance),',
+    '                isPaid: !!inst.isPaid, contractStatus: inst.contractStatus || "ACTIVE"',
+    '            };',
+    '            inst.principalBalance = rr2(Math.max(0, oldPrincipal - principalPart));',
+    '            inst.scheduleInterestRecognized = rr2(rrNum(inst.scheduleInterestRecognized) + accruedNew);',
+    '            inst.recognizedInterest = rr2(rrNum(inst.recognizedInterest) + accruedNew);',
+    '            inst.interestCollected = rr2(rrNum(inst.interestCollected) + interestPart);',
+    '            inst.accruedInterest = rr2(Math.max(0, rrNum(inst.recognizedInterest) - rrNum(inst.interestCollected)));',
+    '            if (opts.kind === "settlement") {',
+    '                inst.accruedInterest = 0;',
+    '                inst.principalBalance = 0;',
+    '                inst.futureInterest = 0;',
+    '                inst.remainingBalance = 0;',
+    '                inst.isPaid = true;',
+    '                inst.contractStatus = "EARLY_SETTLED";',
+    '                rrPushVersion(inst, "تسوية مبكرة", oldSchedule, { receiptNo: opId, final: amount });',
+    '            } else {',
+    '                var oldRemainingMonths = Math.max(1, (inst.schedule || []).filter(function (s) { return !s.isPaid; }).length);',
+    '                var months = opts.strategy === "term"',
+    '                    ? Math.max(1, Math.ceil(inst.principalBalance / Math.max(0.01, oldMonthly)))',
+    '                    : oldRemainingMonths;',
+    '                var first = rrToday();',
+    '                var next = (inst.schedule || []).find(function (s) { return !s.isPaid; });',
+    '                if (next && String(next.dueDate).slice(0, 10) > first) first = String(next.dueDate).slice(0, 10);',
+    '                else { var nd = new Date(first + "T00:00:00"); nd.setMonth(nd.getMonth() + 1); first = rrDateKey(nd); }',
+    '                var built = rrBuildSchedule(inst.principalBalance, { r: rrRate(inst) }, months, first);',
+    '                rrPushVersion(inst, "سداد معجل — " + (opts.strategy === "term" ? "تقليل المدة" : "تقليل القسط"), oldSchedule, {',
+    '                    receiptNo: opId, strategy: opts.strategy || "installment"',
+    '                });',
+    '                inst.schedule = built.schedule;',
+    '                inst.scheduleInterestRecognized = 0;',
+    '                inst.numInstallments = built.schedule.length;',
+    '                inst.monthlyAmount = built.monthly;',
+    '                inst.totalAfterInterest = rr2(rrNum(inst.principalBalance) + built.totalInterest);',
+    '                inst.futureInterest = built.totalInterest;',
+    '                inst.remainingBalance = rr2(inst.principalBalance + inst.accruedInterest);',
+    '                inst.isPaid = inst.remainingBalance <= 0.01;',
+    '                inst.contractStatus = inst.isPaid ? "PAID_OFF" : (rrStatus({ schedule: inst.schedule, contractStatus: "RESCHEDULED" }) === "OVERDUE" ? "OVERDUE" : "RESCHEDULED");',
+    '                if (inst.isPaid) { inst.remainingBalance = 0; inst.futureInterest = 0; }',
+    '            }',
+    '            var ev = rrEvent({',
+    '                opId: opId, kind: opts.kind, contractId: inst.id, contractNo: inst.contractNo,',
+    '                amount: amount, principalPart: principalPart, interestPart: interestPart,',
+    '                accruedRecognized: accruedNew, interestDue: interestDue, fees: fees, discount: discount,',
+    '                futureExcluded: opts.kind === "settlement" ? (opts.quote ? opts.quote.futureExcluded : info.future) : 0,',
+    '                strategy: opts.strategy || null, approval: opts.approval || null, reason: opts.reason || "",',
+    '                txnIds: txns.map(function (t) { return t.id; }), receiptNo: opId, date: date,',
+    '                before: before,',
+    '                after: { principal: inst.principalBalance, balance: inst.remainingBalance, monthly: inst.monthlyAmount, schedule: rrClone(inst.schedule), recognizedInterest: inst.recognizedInterest, scheduleInterestRecognized: inst.scheduleInterestRecognized, interestCollected: inst.interestCollected, accruedInterest: inst.accruedInterest, futureInterest: inst.futureInterest, isPaid: !!inst.isPaid, contractStatus: inst.contractStatus }',
+    '            });',
+    '            rrContractAudit(inst.id, opts.kind, "تحصيل " + amount.toFixed(2) + " ج — إيصال " + opId, {',
+    '                principalPart: principalPart, interestPart: interestPart, discount: discount, eventId: ev.id',
+    '            });',
+    '            var linked = (arabonSales || []).find(function (a) { return a && a.instId == inst.id; });',
+    '            if (linked && inst.isPaid) {',
+    '                linked.isPaid = true; linked.remainingAmount = 0; linked.remainingBalance = 0;',
+    '                try { syncArabonArchive(linked); } catch (e) {}',
+    '            }',
+    '            saveData();',
+    '            try { renderInstallments(); renderTransactions(); renderDashboard(); renderAccounts(); } catch (e) {}',
+    '            return { success: true, transactionIds: txns.map(function (t) { return t.id; }), amount: amount, eventId: ev.id, receiptNo: opId };',
+    '        } catch (e) {',
+    '            rollback();',
+    '            return { success: false, reason: e && e.message ? e.message : "collection_failed" };',
+    '        }',
+    '    }',
+    '    window.rrCollect = rrCollect;',
+    '',
+    '    // ─── عكس القيد بدل حذف التحصيل ───',
+    '    window.rrReverseCollection = function (opId, reason) {',
+    '        if (!isAdminSession()) return { success: false, reason: "not_admin" };',
+    '        var ev = installmentEvents.find(function (e) { return e && e.opId === opId && !e.reversalOf && !e.reversed; });',
+    '        if (!ev) return { success: false, reason: "event_not_found" };',
+    '        var inst = installments.find(function (i) { return i.id == ev.contractId; });',
+    '        if (!inst || !rrIsReducing(inst)) return { success: false, reason: "contract_not_found" };',
+    '        var snap = BusinessLogic._snapshotState();',
+    '        var extra = { ledger: rrClone(installmentLedger), events: rrClone(installmentEvents), audit: rrClone(contractAudit) };',
+    '        function rollback() { BusinessLogic._restoreState(snap); installmentLedger = extra.ledger; installmentEvents = extra.events; contractAudit = extra.audit; }',
+    '        try {',
+    '            (ev.txnIds || []).forEach(function (id) {',
+    '                var orig = transactions.find(function (t) { return t.id == id; });',
+    '                if (!orig) return;',
+    '                BusinessLogic.postTransaction({',
+    '                    type: "payment_out", amount: rrNum(orig.amount), accountId: orig.accountId,',
+    '                    merchantId: orig.merchantId, productId: orig.productId, instId: orig.instId,',
+    '                    notes: "عكس تحصيل " + opId + (reason ? " | " + reason : ""),',
+    '                    sourceType: "installment_reversal", sourceId: String(orig.sourceId) + "_rev",',
+    '                    operationType: "reversal", date: new Date().toISOString()',
+    '                });',
+    '            });',
+    '            var origLines = installmentLedger.filter(function (l) { return l && l.sourceOpId === opId && !l.reversalOf; });',
+    '            var revLines = origLines.map(function (l) {',
+    '                return { account: l.account, debit: rrNum(l.credit), credit: rrNum(l.debit) };',
+    '            });',
+    '            rrPostJournal({ opId: "REV-" + opId, kind: "reversal", contractId: inst.id, receiptNo: "REV-" + opId, reversalOf: opId, date: new Date().toISOString() }, revLines);',
+    '            var b = ev.before || {};',
+    '            inst.principalBalance = rr2(rrNum(b.principal != null ? b.principal : rrNum(inst.principalBalance) + rrNum(ev.principalPart)));',
+    '            inst.recognizedInterest = rr2(rrNum(b.recognizedInterest));',
+    '            inst.scheduleInterestRecognized = rr2(rrNum(b.scheduleInterestRecognized));',
+    '            inst.interestCollected = rr2(rrNum(b.interestCollected));',
+    '            inst.accruedInterest = rr2(rrNum(b.accruedInterest));',
+    '            inst.futureInterest = rr2(rrNum(b.futureInterest));',
+    '            inst.remainingBalance = rr2(rrNum(b.remainingBalance));',
+    '            inst.isPaid = !!b.isPaid;',
+    '            inst.contractStatus = b.contractStatus || "ACTIVE";',
+    '            if (Array.isArray(b.schedule)) {',
+    '                rrPushVersion(inst, "عكس تحصيل " + opId, rrClone(inst.schedule), { reversalOf: opId });',
+    '                inst.schedule = rrClone(b.schedule);',
+    '                inst.monthlyAmount = rrNum(b.monthly);',
+    '            }',
+    '            ev.reversed = true;',
+    '            ev.reversalReason = reason || "";',
+    '            rrEvent({ sourceOpId: opId, reversalOf: opId, kind: "reversal", contractId: inst.id, reason: reason || "", restored: rrClone(inst.schedule) });',
+    '            rrContractAudit(inst.id, "reversal", "عكس تحصيل " + opId, { reason: reason || "" });',
+    '            saveData();',
+    '            try { renderInstallments(); renderTransactions(); renderDashboard(); renderAccounts(); } catch (e) {}',
+    '            return { success: true };',
+    '        } catch (e) { rollback(); return { success: false, reason: e.message || "reversal_failed" }; }',
+    '    };',
+    '',
+    '    // ─── تصحيح معتمد للعقود المغلقة فقط ───',
+    '    window.rrApprovedCorrection = function (instId, reason, patch) {',
+    '        if (!isAdminSession()) return { success: false, reason: "not_admin" };',
+    '        if (!reason || !String(reason).trim()) return { success: false, reason: "reason_required" };',
+    '        var inst = installments.find(function (i) { return i.id == instId; });',
+    '        if (!inst || !rrIsReducing(inst)) return { success: false, reason: "contract_not_found" };',
+    '        var snap = BusinessLogic._snapshotState();',
+    '        var extra = { ledger: rrClone(installmentLedger), events: rrClone(installmentEvents), audit: rrClone(contractAudit) };',
+    '        function rollback() { BusinessLogic._restoreState(snap); installmentLedger = extra.ledger; installmentEvents = extra.events; contractAudit = extra.audit; }',
+    '        try {',
+    '            var allowed = ["notes", "deviceName", "contractStatus"];',
+    '            var changed = {};',
+    '            Object.keys(patch || {}).forEach(function (k) {',
+    '                if (allowed.indexOf(k) < 0) return;',
+    '                if (k === "contractStatus" && ["ACTIVE", "RESCHEDULED", "OVERDUE", "EARLY_SETTLED", "PAID_OFF"].indexOf(patch[k]) < 0) return;',
+    '                inst[k] = patch[k];',
+    '                changed[k] = patch[k];',
+    '            });',
+    '            var approval = { approver: rrActor(), at: new Date().toISOString(), reason: String(reason).trim() };',
+    '            rrEvent({ kind: "approved_correction", contractId: inst.id, contractNo: inst.contractNo, reason: approval.reason, approval: approval, changes: changed });',
+    '            rrContractAudit(inst.id, "approved_correction", "تصحيح معتمد: " + approval.reason, { changes: changed, approval: approval });',
+    '            saveData();',
+    '            try { renderInstallments(); renderDashboard(); } catch (e) {}',
+    '            return { success: true, changes: changed };',
+    '        } catch (e) { rollback(); return { success: false, reason: e.message || "correction_failed" }; }',
+    '    };',
+    '',
+    '    // ─── واجهات المستخدم ───',
+    '    window.__openAcceleratedPayment = async function (instId) {',
+    '        try {',
+    '            var inst = installments.find(function (i) { return i.id == instId; });',
+    '            if (!inst || !rrIsReducing(inst) || rrIsClosed(inst)) { showToast("العقد غير متاح للسداد المعجل", "error"); return; }',
+    '            var info = rrInterestStatus(inst, rrToday());',
+    '            var msg = "العائد المستحق حتى اليوم: " + info.unpaidNow.toFixed(2) + " ج\\n" +',
+    '                "الأصل القائم: " + rrNum(inst.principalBalance).toFixed(2) + " ج\\n" +',
+    '                "العائد المستقبلي (غير مكتسب): " + info.future.toFixed(2) + " ج\\n\\n" +',
+    '                "أدخل مبلغ السداد المعجل (الفائدة أولاً ثم الأصل):";',
+    '            var amount = await showNumberPromptModal(msg, info.incremental.toFixed(2), "⚡ سداد معجل");',
+    '            if (amount === null || isNaN(amount) || rrNum(amount) <= 0) return;',
+    '            var choice = await showSelectModal("كيف تريد تطبيق السداد المعجل؟", [',
+    '                { value: "term", label: "تقليل مدة العقد (القسط تقريباً كما هو)" },',
+    '                { value: "installment", label: "تقليل قيمة القسط (المدة كما هي)" }',
+    '            ], "📅 إعادة الجدولة", "term");',
+    '            if (!choice) return;',
+    '            var pay = await showPaymentModal("سداد معجل بمبلغ " + rrNum(amount).toFixed(2) + " ج", rrNum(amount).toFixed(2), "⚡ تأكيد السداد المعجل", { showDate: true, defaultDate: rrToday() });',
+    '            if (!pay || isNaN(pay.amount) || rrNum(pay.amount) <= 0) return;',
+    '            var res = rrCollect(inst, {',
+    '                opId: rrUid("ACC"), kind: "accelerated", amount: rrNum(pay.amount), date: pay.date,',
+    '                accountId: pay.accountId, cashAmount: pay.cashAmount || 0, bankAmount: pay.bankAmount || 0,',
+    '                cashAccountId: pay.cashAccountId, bankAccountId: pay.bankAccountId, strategy: choice',
+    '            });',
+    '            if (!res.success) { showToast("فشل السداد المعجل: " + res.reason, "error"); return; }',
+    '            showToast("✅ تم السداد المعجل وإنشاء إصدار جديد للجدول (" + res.receiptNo + ")");',
+    '        } catch (e) { showError("حدث خطأ أثناء السداد المعجل", e.message || String(e)); }',
+    '    };',
+    '',
+    '    window.__openEarlySettlement = async function (instId) {',
+    '        try {',
+    '            if (!requireAdmin()) return;',
+    '            var inst = installments.find(function (i) { return i.id == instId; });',
+    '            if (!inst || !rrIsReducing(inst) || rrIsClosed(inst)) { showToast("العقد غير متاح للتسوية المبكرة", "error"); return; }',
+    '            var when = rrToday();',
+    '            var quote = rrSettlementQuote(inst, when, 0, 0);',
+    '            var breakdown = "أصل المديونية: " + quote.principal.toFixed(2) + " ج\\n" +',
+    '                "الفوائد المستحقة: " + quote.accruedTotal.toFixed(2) + " ج\\n" +',
+    '                "الفوائد المشطوبة: " + quote.futureExcluded.toFixed(2) + " ج\\n" +',
+    '                "المبلغ قبل الخصم: " + quote.final.toFixed(2) + " ج";',
+    '            var ok = await showConfirmModal(breakdown + "\\n\\nمتابعة شاشة التسوية؟", "🏁 شاشة التسوية النهائية");',
+    '            if (!ok) return;',
+    '            var discount = 0, reason = "", approval = null;',
+    '            var wants = await showConfirmModal("هل تطبيق خصم تجاري إضافي؟", "خصم استثنائي");',
+    '            if (wants) {',
+    '                var d = await showNumberPromptModal("مبلغ الخصم التجاري الإضافي:", "0", "💸 الخصم");',
+    '                if (d === null || isNaN(d) || rrNum(d) < 0) return;',
+    '                discount = rrNum(d);',
+    '                if (discount > 0) {',
+    '                    reason = await showPromptModal("سبب الخصم (إلزامي):", "", "📝 سبب الخصم");',
+    '                    if (!reason || !String(reason).trim()) { showToast("سبب الخصم إلزامي", "error"); return; }',
+    '                    approval = { approver: rrActor(), at: new Date().toISOString(), reason: String(reason).trim() };',
+    '                    var approved = await showConfirmModal("موافقة المدير " + rrActor() + " على خصم " + discount.toFixed(2) + " ج؟\\nالسبب: " + reason, "🔐 اعتماد الخصم");',
+    '                    if (!approved) return;',
+    '                }',
+    '            }',
+    '            quote = rrSettlementQuote(inst, when, discount, 0);',
+    '            var payMsg = "أصل: " + quote.principal.toFixed(2) + " ج\\n" +',
+    '                "عائد مستحق: " + quote.accruedTotal.toFixed(2) + " ج\\n" +',
+    '                "خصم معتمد: -" + quote.discount.toFixed(2) + " ج\\n" +',
+    '                "العائد المستبعد: " + quote.futureExcluded.toFixed(2) + " ج (غير محسوب)\\n\\n" +',
+    '                "المبلغ النهائي الواجب تحصيله: " + quote.final.toFixed(2) + " ج";',
+    '            var pay = await showPaymentModal(payMsg, quote.final.toFixed(2), "🏁 تحصيل التسوية النهائية", { showDate: true, defaultDate: when });',
+    '            if (!pay || isNaN(pay.amount) || rrNum(pay.amount) <= 0) return;',
+    '            var res = rrCollect(inst, {',
+    '                opId: rrUid("SET"), kind: "settlement", amount: rrNum(pay.amount), date: pay.date,',
+    '                accountId: pay.accountId, cashAmount: pay.cashAmount || 0, bankAmount: pay.bankAmount || 0,',
+    '                cashAccountId: pay.cashAccountId, bankAccountId: pay.bankAccountId,',
+    '                quote: quote, discount: discount, approval: approval, reason: reason',
+    '            });',
+    '            if (!res.success) { showToast("فشل التسوية: " + res.reason, "error"); return; }',
+    '            showToast("🏁 تمت التسوية المبكرة وإغلاق العقد (" + res.receiptNo + ")");',
+    '        } catch (e) { showError("حدث خطأ أثناء التسوية", e.message || String(e)); }',
+    '    };',
+    '',
+    '    // ─── التقارير ───',
+    '    function rrEsc(v) { return String(v == null ? "" : v).replace(/[&<>"]/g, function (c) { return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\\"": "&quot;" })[c]; }); }',
+    '    function rrShowTable(title, headers, rows) {',
+    '        var html = "<div id=\\"rrReportOverlay\\" style=\\"position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;padding:16px;\\">" +',
+    '            "<div style=\\"background:var(--card-bg);color:var(--text-main);max-width:1100px;width:100%;max-height:86vh;overflow:auto;border-radius:14px;padding:18px;border:1px solid var(--border);\\">" +',
+    '            "<div style=\\"display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;\\"><h3 style=\\"margin:0;font-size:1.05rem;\\">" + rrEsc(title) + "</h3>" +',
+    '            "<button class=\\"btn-sm btn-outline\\" onclick=\\"document.getElementById(\'rrReportOverlay\').remove()\\">إغلاق</button></div>" +',
+    '            "<table style=\\"width:100%;border-collapse:collapse;font-size:.85rem;\\"><thead><tr>" +',
+    '            headers.map(function (h) { return "<th style=\\"text-align:right;padding:7px;border-bottom:1px solid var(--border);\\">" + rrEsc(h) + "</th>"; }).join("") +',
+    '            "</tr></thead><tbody>" +',
+    '            (rows.length ? rows.map(function (r) { return "<tr>" + r.map(function (c) { return "<td style=\\"padding:7px;border-bottom:1px solid var(--border);\\">" + rrEsc(c) + "</td>"; }).join("") + "</tr>"; }).join("")',
+    '                : "<tr><td colspan=\\"" + headers.length + "\\" style=\\"padding:18px;text-align:center;\\">لا توجد بيانات</td></tr>") +',
+    '            "</tbody></table></div></div>";',
+    '        document.getElementById("rrReportOverlay")?.remove();',
+    '        document.body.insertAdjacentHTML("beforeend", html);',
+    '    }',
+    '    window.showAdvancedContractReport = function (kind) {',
+    '        var rows = [], headers = [];',
+    '        var evs = installmentEvents || [];',
+    '        if (kind === "accelerations") {',
+    '            headers = ["الإيصال", "العقد", "التاريخ", "المبلغ", "أصل", "عائد", "الاستراتيجية"];',
+    '            evs.filter(function (e) { return e.kind === "accelerated" && !e.reversalOf; }).forEach(function (e) {',
+    '                rows.push([e.receiptNo, e.contractNo || e.contractId, String(e.date || e.at).slice(0, 10), rr2(e.amount).toFixed(2), rr2(e.principalPart).toFixed(2), rr2(e.interestPart).toFixed(2), e.strategy || "—"]);',
+    '            });',
+    '        } else if (kind === "reschedules") {',
+    '            headers = ["الإيصال", "العقد", "التاريخ", "السبب", "قبل", "بعد"];',
+    '            evs.filter(function (e) { return e.kind === "accelerated" && e.strategy; }).forEach(function (e) {',
+    '                rows.push([e.receiptNo, e.contractNo || e.contractId, String(e.date || e.at).slice(0, 10), e.strategy, (e.before && e.before.monthly || 0).toFixed(2), (e.after && e.after.monthly || 0).toFixed(2)]);',
+    '            });',
+    '        } else if (kind === "settlements") {',
+    '            headers = ["الإيصال", "العقد", "التاريخ", "الأصل", "العائد", "الخصم", "النهائي", "المستبعد"];',
+    '            evs.filter(function (e) { return e.kind === "settlement" && !e.reversalOf; }).forEach(function (e) {',
+    '                rows.push([e.receiptNo, e.contractNo || e.contractId, String(e.date || e.at).slice(0, 10), rr2(e.principalPart).toFixed(2), rr2(e.interestPart).toFixed(2), rr2(e.discount).toFixed(2), rr2(e.amount).toFixed(2), rr2(e.futureExcluded).toFixed(2)]);',
+    '            });',
+    '        } else if (kind === "earned") {',
+    '            headers = ["الإيصال", "العقد", "التاريخ", "الحساب", "رصيد دائن"];',
+    '            (installmentLedger || []).filter(function (l) { return l && l.credit > 0 && /4000/.test(l.account || ""); }).forEach(function (l) {',
+    '                rows.push([l.receiptNo, l.contractId, String(l.date).slice(0, 10), l.account, rr2(l.credit).toFixed(2)]);',
+    '            });',
+    '        } else if (kind === "excluded") {',
+    '            headers = ["الإيصال", "العقد", "العائد المستبعد"];',
+    '            evs.filter(function (e) { return e.kind === "settlement" && !e.reversalOf; }).forEach(function (e) {',
+    '                rows.push([e.receiptNo, e.contractNo || e.contractId, rr2(e.futureExcluded).toFixed(2)]);',
+    '            });',
+    '        } else if (kind === "discounts") {',
+    '            headers = ["الإيصال", "العقد", "الخصم", "الموافق", "السبب"];',
+    '            evs.filter(function (e) { return rrNum(e.discount) > 0; }).forEach(function (e) {',
+    '                rows.push([e.receiptNo, e.contractNo || e.contractId, rr2(e.discount).toFixed(2), (e.approval && e.approval.approver) || "—", (e.approval && e.approval.reason) || e.reason || "—"]);',
+    '            });',
+    '        } else if (kind === "balances") {',
+    '            headers = ["العقد", "العميل", "الأصل", "العائد المستحق", "المتبقي", "الحالة"];',
+    '            (installments || []).filter(rrIsReducing).forEach(function (i) {',
+    '                rows.push([i.contractNo || i.id, rrMerchantLabel(i), rr2(i.principalBalance).toFixed(2), rr2(i.accruedInterest).toFixed(2), rr2(i.remainingBalance).toFixed(2), STATUS_LABEL[rrStatus(i)] || rrStatus(i)]);',
+    '            });',
+    '        } else if (kind === "reconciliation") {',
+    '            headers = ["الفحص", "مدين", "دائن", "الفرق", "النتيجة"];',
+    '            var groups = {};',
+    '            (installmentLedger || []).forEach(function (l) {',
+    '                if (!l || !l.journalId) return;',
+    '                groups[l.journalId] = groups[l.journalId] || { d: 0, c: 0 };',
+    '                groups[l.journalId].d = rr2(groups[l.journalId].d + rrNum(l.debit));',
+    '                groups[l.journalId].c = rr2(groups[l.journalId].c + rrNum(l.credit));',
+    '            });',
+    '            var bad = 0, totalD = 0, totalC = 0;',
+    '            Object.keys(groups).forEach(function (k) { totalD = rr2(totalD + groups[k].d); totalC = rr2(totalC + groups[k].c); if (Math.abs(groups[k].d - groups[k].c) > 0.01) bad++; });',
+    '            rows.push(["إجمالي القيود", totalD.toFixed(2), totalC.toFixed(2), rr2(totalD - totalC).toFixed(2), Math.abs(totalD - totalC) <= 0.01 ? "متوازن" : "غير متوازن"]);',
+    '            rows.push(["مجموعات غير متوازنة", String(bad), "0", String(bad), bad === 0 ? "سليم" : "يحتاج مراجعة"]);',
+    '            var reduced = (installments || []).filter(rrIsReducing);',
+    '            rows.push(["عقود مفتوحة برصيد سالب", String(reduced.filter(function (i) { return !rrIsClosed(i) && rrNum(i.remainingBalance) < -0.01; }).length), "0", "0", "—"]);',
+    '        }',
+    '        var titles = { accelerations: "تقرير السداد المعجل", reschedules: "تقرير إعادة الجدولة", settlements: "تقرير تسوية العقود", earned: "تقرير العائد المكتسب", excluded: "تقرير الفوائد المشطوبة", discounts: "تقرير الخصومات الاستثنائية", balances: "تقرير أرصدة العملاء", reconciliation: "مطابقة العقود والقيود" };',
+    '        rrShowTable(titles[kind] || "تقرير", headers, rows);',
+    '    };',
+    '',
+    '    function rrInitReports() {',
+    '        var page = document.getElementById("reports");',
+    '        if (!page || document.getElementById("rrAdvancedReports")) return;',
+    '        var box = document.createElement("div");',
+    '        box.id = "rrAdvancedReports";',
+    '        box.style.cssText = "margin-top:18px;padding:14px;border:1px solid var(--border);border-radius:12px;background:var(--card-bg);";',
+    '        var items = [',
+    '            ["accelerations", "⚡ السداد المعجل"], ["reschedules", "🔄 إعادة الجدولة"],',
+    '            ["settlements", "🏁 التسويات النهائية"], ["earned", "📈 العائد المكتسب"],',
+    '            ["excluded", "🚫 العائد المستبعد"], ["discounts", "💸 الخصومات الاستثنائية"],',
+    '            ["balances", "👥 أرصدة العملاء"], ["reconciliation", "⚖️ المطابقة"]',
+    '        ];',
+    '        box.innerHTML = "<h3 style=\\"font-size:1rem;margin:0 0 10px;\\">📑 التقارير التعاقدية المتقدمة</h3><div style=\\"display:flex;gap:8px;flex-wrap:wrap;\\">" +',
+    '            items.map(function (x) { return "<button type=\\"button\\" class=\\"btn-sm btn-outline\\" onclick=\\"showAdvancedContractReport(\'" + x[0] + "\')\\">" + x[1] + "</button>"; }).join("") +',
+    '            "</div>";',
+    '        page.appendChild(box);',
+    '    }',
+    '',
+    '    // ─── ربط الواجهة الحالية ───',
+    '    function rrInitForm() {',
+    '        var form = document.getElementById("installmentForm");',
+    '        if (!form || document.getElementById("instInterestMethod")) return;',
+    '        var rateGroup = Array.from(form.querySelectorAll(".form-group")).find(function (g) { return String(g.textContent).indexOf("نسبة الفائدة الإجمالية") >= 0; });',
+    '        if (!rateGroup) return;',
+    '        rateGroup.insertAdjacentHTML("beforebegin",',
+    '            "<div class=\\"form-group\\"><label>طريقة العائد</label><select id=\\"instInterestMethod\\">" +',
+    '            "<option value=\\"reducing\\" selected>رصيد متناقص (جديد)</option>" +',
+    '            "<option value=\\"flat\\">مسطّح (توافق قديم)</option></select></div>" +',
+    '            "<div class=\\"form-group\\"><label>أساس المعدل</label><select id=\\"instRateBasis\\">" +',
+    '            "<option value=\\"annual_effective\\" selected>سنوي فعّال → شهري</option>" +',
+    '            "<option value=\\"period\\">دوري مباشر</option></select></div>");',
+    '        rateGroup.querySelector("label").textContent = "العائد السنوي الفعّال (%)";',
+    '        rateGroup.id = "instRateGroup";',
+    '        document.getElementById("instInterestMethod").addEventListener("change", function () {',
+    '            var flat = this.value === "flat";',
+    '            document.getElementById("instRateBasis").disabled = flat;',
+    '            rateGroup.querySelector("label").textContent = flat ? "نسبة الفائدة الإجمالية (%)" : (document.getElementById("instRateBasis").value === "period" ? "العائد الدوري (%)" : "العائد السنوي الفعّال (%)");',
+    '            updateInstallmentCalc();',
+    '        });',
+    '        document.getElementById("instRateBasis").addEventListener("change", function () {',
+    '            rateGroup.querySelector("label").textContent = this.value === "period" ? "العائد الدوري (%)" : "العائد السنوي الفعّال (%)";',
+    '            updateInstallmentCalc();',
+    '        });',
+    '        form.addEventListener("submit", function () { window.__rrFormSubmit = true; }, true);',
+    '        try { updateInstallmentCalc(); } catch (e) {}',
+    '    }',
+    '',
+    '    var rrOldCalc = updateInstallmentCalc;',
+    '    updateInstallmentCalc = function () {',
+    '        try {',
+    '            var methodEl = document.getElementById("instInterestMethod");',
+    '            if (!methodEl || methodEl.value !== "reducing") return rrOldCalc.apply(this, arguments);',
+    '            var price = rrNum(document.getElementById("purchasePrice")?.value);',
+    '            var upfront = rrNum(document.getElementById("paidUpfront")?.value);',
+    '            var rate = rrNum(document.getElementById("interestRate")?.value);',
+    '            var months = Math.floor(rrNum(document.getElementById("numInstallments")?.value) || 1);',
+    '            var basis = document.getElementById("instRateBasis")?.value || "annual_effective";',
+    '            var plan = rrPlan({ purchasePrice: price, paidUpfront: upfront, interestRate: rate, numInstallments: months, rateBasis: basis, firstDueDate: rrToday() });',
+    '            document.getElementById("totalAfterInterest").value = plan.total.toFixed(2);',
+    '            document.getElementById("monthlyInstallment").value = plan.monthly.toFixed(2) + " ج";',
+    '        } catch (e) { return rrOldCalc.apply(this, arguments); }',
+    '    };',
+    '',
+    '    var rrOldCreate = BusinessLogic.createInstallment;',
+    '    BusinessLogic.createInstallment = function (opts) {',
+    '        var fromForm = !!window.__rrFormSubmit;',
+    '        window.__rrFormSubmit = false;',
+    '        var method = (opts && opts.interestMethod) || "flat";',
+    '        var basis = (opts && opts.rateBasis) || "annual_effective";',
+    '        if (fromForm) {',
+    '            var el = document.getElementById("instInterestMethod");',
+    '            method = el ? el.value : "flat";',
+    '            var basisEl0 = document.getElementById("instRateBasis");',
+    '            basis = basisEl0 ? basisEl0.value : basis;',
+    '        }',
+    '        if (method === "reducing") {',
+    '            opts = Object.assign({}, opts, { interestMethod: "reducing", rateBasis: basis });',
+    '            return rrCreateContract(opts, rrOldCreate);',
+    '        }',
+    '        return rrOldCreate.apply(this, arguments);',
+    '    };',
+    '',
+    '    function rrGuardLegacyMethod(name, allowReducing) {',
+    '        var old = BusinessLogic[name];',
+    '        if (typeof old !== "function") return;',
+    '        BusinessLogic[name] = function () {',
+    '            var inst = null;',
+    '            var a = arguments[0];',
+    '            if (a && typeof a === "object") inst = installments.find(function (i) { return i.id == a.installmentId || i.id == a.installment_id; });',
+    '            else inst = installments.find(function (i) { return i.id == a; });',
+    '            if (inst && rrIsReducing(inst) && !allowReducing) return { success: false, reason: "use_reducing_workflow" };',
+    '            if (inst && rrIsClosed(inst)) return { success: false, reason: "contract_closed" };',
+    '            if (inst && rrIsReducing(inst) && allowReducing) {',
+    '                var o = (a && typeof a === "object") ? Object.assign({}, a) : {};',
+    '                if (!o.opId) o.opId = rrUid("ACC");',
+    '                if (!o.date) o.date = new Date().toISOString();',
+    '                return rrCollect(inst, Object.assign(o, { kind: "accelerated", strategy: "installment" }));',
+    '            }',
+    '            return old.apply(this, arguments);',
+    '        };',
+    '    }',
+    '    rrGuardLegacyMethod("recordInstallmentPayment", true);',
+    '    rrGuardLegacyMethod("recordSlotPayment", true);',
+    '    rrGuardLegacyMethod("editInstallment", false);',
+    '    rrGuardLegacyMethod("deleteInstallment", false);',
+    '    rrGuardLegacyMethod("deleteInstallmentPayment", false);',
+    '    rrGuardLegacyMethod("undoLastInstallmentPayment", false);',
+    '',
+    '    var rrOldRebuild = BusinessLogic.rebuildInstallmentSchedule;',
+    '    BusinessLogic.rebuildInstallmentSchedule = function (inst) {',
+    '        if (inst && rrIsReducing(inst)) return rrNum(inst.remainingBalance);',
+    '        return rrOldRebuild.apply(this, arguments);',
+    '    };',
+    '',
+    '    var rrOldSettle = window.settleInstallmentFull;',
+    '    window.settleInstallmentFull = function (id) {',
+    '        var inst = installments.find(function (i) { return i.id == id; });',
+    '        if (inst && rrIsReducing(inst)) return window.__openEarlySettlement(id);',
+    '        return rrOldSettle.apply(this, arguments);',
+    '    };',
+    '    var rrOldReschedule = window.rescheduleInstallment;',
+    '    window.rescheduleInstallment = function (id) {',
+    '        var inst = installments.find(function (i) { return i.id == id; });',
+    '        if (inst && rrIsReducing(inst)) { showToast("استخدم «⚡ سداد معجل» لإعادة جدولة العقود الجديدة", "info"); return; }',
+    '        return rrOldReschedule.apply(this, arguments);',
+    '    };',
+    '',
+    '    var rrOldRender = renderInstallments;',
+    '    renderInstallments = function () {',
+    '        var out = rrOldRender.apply(this, arguments);',
+    '        try { rrDecorate(); } catch (e) {}',
+    '        return out;',
+    '    };',
+    '    function rrDecorate() {',
+    '        var container = document.getElementById("installmentsList");',
+    '        if (!container) return;',
+    '        Array.prototype.forEach.call(container.querySelectorAll(".inst-actionbar"), function (bar) {',
+    '            if (bar.getAttribute("data-rr") === "1") return;',
+    '            var card = bar.closest(".card");',
+    '            if (!card) return;',
+    '            var html = card.innerHTML || "";',
+    '            var m = html.match(/(?:settleInstallmentFull|toggleInstDetails|rescheduleInstallment)\\((\\d+)\\)/);',
+    '            if (!m) return;',
+    '            var inst = installments.find(function (i) { return String(i.id) === m[1]; });',
+    '            if (!inst || !rrIsReducing(inst)) return;',
+    '            bar.setAttribute("data-rr", "1");',
+    '            bar.insertAdjacentHTML("afterbegin",',
+    '                (rrIsClosed(inst) ? "" : "<button class=\\"btn-sm btn-success\\" onclick=\\"__openAcceleratedPayment(" + inst.id + ")\\">⚡ سداد معجل</button>") +',
+    '                (rrIsClosed(inst) ? "" : "<button class=\\"btn-sm btn-outline\\" onclick=\\"__openEarlySettlement(" + inst.id + ")\\">🏁 تسوية مبكرة</button>"));',
+    '            var badge = card.querySelector(".badge");',
+    '            if (badge) badge.outerHTML = "<span class=\\"badge badge-" + (rrIsClosed(inst) ? "success" : (rrStatus(inst) === "OVERDUE" ? "danger" : "success")) + "\\">" + (STATUS_LABEL[rrStatus(inst)] || rrStatus(inst)) + "</span>";',
+    '            Array.prototype.forEach.call(bar.querySelectorAll("button"), function (b) {',
+    '                var oc = b.getAttribute("onclick") || "";',
+    '                if (/deleteInstallment\\(|toggleInstEdit\\(|undoLastInstPayment\\(|rescheduleInstallment\\(/.test(oc)) b.style.display = "none";',
+    '            });',
+    '        });',
+    '    }',
+    '',
+    '    // Restore arrays from localStorage if IDB did not provide them yet.',
+    '    function rrLoadStores() {',
+    '        [["installmentLedger", function () { return installmentLedger; }, function (v) { installmentLedger = v; }],',
+    '         ["installmentEvents", function () { return installmentEvents; }, function (v) { installmentEvents = v; }],',
+    '         ["contractAudit", function () { return contractAudit; }, function (v) { contractAudit = v; }]].forEach(function (pair) {',
+    '            try {',
+    '                var raw = localStorage.getItem(pair[0]);',
+    '                var current = pair[1]();',
+    '                if (raw && (!Array.isArray(current) || !current.length)) pair[2](JSON.parse(raw) || []);',
+    '            } catch (e) {}',
+    '        });',
+    '    }',
+    '    rrLoadStores();',
+    '    window.__reducingStores = function () { return { ledger: installmentLedger, events: installmentEvents, audit: contractAudit }; };',
+    '    window.__reducingReady = true;',
+    '',
+    '    function rrBoot() {',
+    '        rrInitForm(); rrInitReports(); rrDecorate();',
+    '    }',
+    '    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", rrBoot);',
+    '    else setTimeout(rrBoot, 0);',
+    '})();',
+    '</script>'
+  ].join('\n');
+  s = s.slice(0, bodyIdx) + module + '\n' + s.slice(bodyIdx);
+  return s;
+}
+
+function patchInstallmentEarlySettlement(input) {
+  let s = input;
+
+  // Older source copies had a truncated reschedule confirmation call that made
+  // the whole inline script unparsable. Newer copies already carry the fix, so
+  // only repair when the broken form is actually present.
+  var brokenReschedule = [
+    "            let ok = await showConfirmModal('إعادة جدولة العقد #' + (inst.contractNo || inst.id)",
+    "                + '\\nإلى ' + months + ' قسطًا بدءًا من ' + firstDateStr",
+    "            if (!ok) return;"
+  ].join('\n');
+  if (s.indexOf(brokenReschedule) !== -1
+      || s.indexOf(brokenReschedule.replace(/\n/g, '\r\n')) !== -1) {
+    s = repOnce(s, brokenReschedule,
+      [
+        "            let ok = await showConfirmModal('إعادة جدولة العقد #' + (inst.contractNo || inst.id)",
+        "                + '\\nإلى ' + months + ' قسطًا بدءًا من ' + firstDateStr, 'إعادة جدولة');",
+        "            if (!ok) return;"
+      ].join('\n'),
+      'es repair reschedule confirm syntax');
+  }
+
+  s = repOnce(s,
+    ".modal-overlay {\n    position:fixed; inset:0; z-index:9999;\n    background:rgba(0,0,0,0.7); backdrop-filter:blur(6px);\n    display:flex; align-items:center; justify-content:center;\n    padding:20px; opacity:0; pointer-events:none; transition:opacity var(--transition-slow);\n    overflow-y:auto;\n}",
+    ".modal-overlay {\n    position:fixed; inset:0; z-index:9999;\n    background:rgba(0,0,0,0.7); backdrop-filter:blur(6px);\n    display:none; align-items:center; justify-content:center;\n    padding:20px; opacity:0; pointer-events:none; transition:opacity var(--transition-slow);\n    overflow-y:auto;\n}",
+    'es modal hidden display');
+  s = repOnce(s,
+    '.modal-overlay.show { opacity:1; pointer-events:auto; }',
+    '.modal-overlay.show { display:flex; opacity:1; pointer-events:auto; }',
+    'es modal shown display');
+
+  s = repOnce(s,
+    "                    '<button class=\"btn-sm btn-outline\" onclick=\"printInstallmentMergedPDF(' + inst.id + ')\">📋 PDF</button>' +\n",
+    '',
+    'es remove installment PDF button');
+
+  // Persistent, append-only settlement history. Kept in localStorage because the
+  // existing Storage shim makes it authoritative; no app_fixed.html changes.
+  s = repOnce(s,
+    '    let auditLog = [];',
+    [
+      '    let auditLog = [];',
+      "    let settlementEvents = safeParse(localStorage.getItem('settlementEvents'), []);",
+      "    let settlementLedger = safeParse(localStorage.getItem('settlementLedger'), []);"
+    ].join('\n'),
+    'es store declarations');
+
+  s = repOnce(s,
+    "        lsSet('incomeCategories', JSON.stringify(incomeCategories));",
+    [
+      "        lsSet('incomeCategories', JSON.stringify(incomeCategories));",
+      "        lsSet('settlementEvents', JSON.stringify(settlementEvents));",
+      "        lsSet('settlementLedger', JSON.stringify(settlementLedger));"
+    ].join('\n'),
+    'es saveData');
+
+  s = repOnce(s,
+    [
+      '            recurringExpenses = [];',
+      '            auditLog = [];',
+      '            openingCapital = 0;'
+    ].join('\n'),
+    [
+      '            recurringExpenses = [];',
+      '            auditLog = [];',
+      '            settlementEvents = [];',
+      '            settlementLedger = [];',
+      '            openingCapital = 0;'
+    ].join('\n'),
+    'es clearAllData');
+
+  s = repOnce(s,
+    '                expenseCategories: __cloneDeep(expenseCategories), incomeCategories: __cloneDeep(incomeCategories),',
+    [
+      '                expenseCategories: __cloneDeep(expenseCategories), incomeCategories: __cloneDeep(incomeCategories),',
+      '                settlementEvents: __cloneDeep(settlementEvents),',
+      '                settlementLedger: __cloneDeep(settlementLedger),'
+    ].join('\n'),
+    'es snapshotAll');
+
+  s = repOnce(s,
+    '        incomeCategories = s.incomeCategories || [];',
+    [
+      '        incomeCategories = s.incomeCategories || [];',
+      '        settlementEvents = s.settlementEvents || [];',
+      '        settlementLedger = s.settlementLedger || [];'
+    ].join('\n'),
+    'es restoreAllSnap');
+
+  s = repCount(s,
+    'expenseCategories, incomeCategories, auditLog',
+    'expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger',
+    6,
+    'es backup objects');
+
+  s = repOnce(s,
+    [
+      '            recurringExpenses = data.recurringExpenses || [];',
+      '            auditLog = data.auditLog || [];'
+    ].join('\n'),
+    [
+      '            recurringExpenses = data.recurringExpenses || [];',
+      '            auditLog = data.auditLog || [];',
+      '            settlementEvents = data.settlementEvents || [];',
+      '            settlementLedger = data.settlementLedger || [];'
+    ].join('\n'),
+    'es auto backup restore');
+
+  s = repOnce(s,
+    [
+      '        recurringExpenses = data.recurringExpenses || [];',
+      '        auditLog = data.auditLog || [];'
+    ].join('\n'),
+    [
+      '        recurringExpenses = data.recurringExpenses || [];',
+      '        auditLog = data.auditLog || [];',
+      '        settlementEvents = data.settlementEvents || [];',
+      '        settlementLedger = data.settlementLedger || [];'
+    ].join('\n'),
+    'es imported backup restore');
+
+  s = repOnce(s,
+    [
+      '    incomeCategories: function () { return incomeCategories; }',
+      '  };',
+      '',
+      '  var APPEND_ONLY = {',
+      '    transactions: 1, merchantSales: 1, merchantPayments: 1, merchantPurchases: 1,',
+      '    merchantPaymentsOut: 1, stockMovements: 1, arabonSales: 1'
+    ].join('\n'),
+    [
+      '    incomeCategories: function () { return incomeCategories; },',
+      '    settlementEvents: function () { return settlementEvents; },',
+      '    settlementLedger: function () { return settlementLedger; }',
+      '  };',
+      '',
+      '  var APPEND_ONLY = {',
+      '    transactions: 1, merchantSales: 1, merchantPayments: 1, merchantPurchases: 1,',
+      '    merchantPaymentsOut: 1, stockMovements: 1, arabonSales: 1,',
+      '    settlementEvents: 1, settlementLedger: 1'
+    ].join('\n'),
+    'es sync stores');
+
+  // Render: settlement status, active-due filtering, cancelled slots, and the
+  // requested button inside the existing action bar.
+  s = repOnce(s,
+    "                PAID_OFF: ['✅ مغلق / مسدد', 'badge-success']",
+    [
+      "                PAID_OFF: ['✅ مغلق / مسدد', 'badge-success'],",
+      "                CLOSED_EARLY: ['🏁 مُسوّى', 'badge-info']"
+    ].join('\n'),
+    'es stateMap');
+
+  s = repOnce(s,
+    "            const state = isClosed ? 'PAID_OFF' : (isLate ? 'OVERDUE' : (Number(inst.scheduleVersion) > 1 ? 'RESCHEDULED' : 'ACTIVE'));",
+    "            const state = inst.contractStatus === 'CLOSED_EARLY' ? 'CLOSED_EARLY' : (isClosed ? 'PAID_OFF' : (isLate ? 'OVERDUE' : (Number(inst.scheduleVersion) > 1 ? 'RESCHEDULED' : 'ACTIVE')));",
+    'es state selection');
+
+  s = repOnce(s,
+    '            let nextDue = schedule.find(s => !s.isPaid);',
+    '            let nextDue = schedule.find(s => !s.isPaid && !s.cancelled);',
+    'es next due');
+
+  s = repOnce(s,
+    '                let isOverdue = !slot.isPaid && new Date(slot.dueDate) < today;',
+    '                let isOverdue = !slot.isPaid && !slot.cancelled && new Date(slot.dueDate) < today;',
+    'es slot overdue');
+
+  // The exact slot button line uses double quotes inside a single-quoted JS string.
+  s = repOnce(s,
+    '                        \'<button class="btn-collect" \' + (slot.isPaid ? \'disabled\' : \'\') + \' onclick="openSlotPay(\' + inst.id + \', \' + idx + \')\">\' +',
+    '                        \'<button class="btn-collect" \' + ((slot.isPaid || slot.cancelled) ? \'disabled\' : \'\') + \' onclick="openSlotPay(\' + inst.id + \', \' + idx + \')\">\' +',
+    'es cancelled collect button');
+
+  s = repOnce(s,
+    '                    (!isClosed ? \'<button class="btn-sm btn-outline" onclick="toggleInstEdit(\' + inst.id + \')">✏️ تعديل</button>\' : \'\') +',
+    [
+      '                    (!isClosed ? \'<button class="btn-sm btn-success" onclick="settleInstallmentFull(\' + inst.id + \')">🏁 تسوية العقد</button>\' : \'\') +',
+      '                    (!isClosed ? \'<button class="btn-sm btn-outline" onclick="toggleInstEdit(\' + inst.id + \')">✏️ تعديل</button>\' : \'\') +'
+    ].join('\n'),
+    'es action button');
+
+  const bodyIdx = s.lastIndexOf('</body>');
+  if (bodyIdx < 0) throw new Error('early settlement: body end not found');
+
+  const module = `<script>
+(function () {
+  'use strict';
+
+  function esNum(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
+  function es2(v) { return Math.round((esNum(v) + Number.EPSILON) * 100) / 100; }
+  function esClone(v) { try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; } }
+  function esKey(v) { if (v == null || v === '') return ''; var x = String(v); if (/^\\d{4}-\\d{2}-\\d{2}$/.test(x)) return x; var d = new Date(x); return isNaN(d.getTime()) ? x.slice(0, 10) : localDateKey(d); }
+  function esToday() { try { return todayLocalKey(); } catch (e) { return new Date().toISOString().slice(0, 10); } }
+  function esUid(p) { return p + '-' + Date.now() + '-' + Math.floor(Math.random() * 100000); }
+  function esActor() { try { return (currentSession && (currentSession.name || currentSession.employeeName)) || 'المدير'; } catch (e) { return 'المدير'; } }
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>\"]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' })[c]; }); }
+  function money(v) { return es2(v).toLocaleString('ar-EG-u-nu-latn', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  function esClosed(inst) { return !!inst && (!!inst.isPaid || inst.contractStatus === 'CLOSED_EARLY' || inst.contractStatus === 'PAID_OFF'); }
+  function esDays(a, b) { var da = new Date(String(a).slice(0, 10) + 'T00:00:00'); var db = new Date(String(b).slice(0, 10) + 'T00:00:00'); return Math.max(0, Math.round((db - da) / 86400000)); }
+  function esAddMonths(dateStr, delta) { var d = new Date(String(dateStr).slice(0, 10) + 'T00:00:00'); if (isNaN(d.getTime())) d = new Date(); d.setMonth(d.getMonth() + delta); return localDateKey(d); }
+
+  // Solve the effective monthly rate from principal, payment and term.
+  function esRate(principal, monthly, months) {
+    var P = esNum(principal), M = esNum(monthly), n = Math.floor(esNum(months));
+    if (!(P > 0) || !(M > 0) || !(n > 0)) return 0;
+    if (M * n <= P + 0.01) return 0;
+    var lo = 0, hi = 1, mid = 0, pv = 0;
+    for (var i = 0; i < 120; i++) {
+      mid = (lo + hi) / 2;
+      pv = Math.abs(mid - 1e-12) < 1e-12 ? M * n : M * (1 - Math.pow(1 + mid, -n)) / mid;
+      if (pv > P) lo = mid; else hi = mid;
+    }
+    return (lo + hi) / 2;
+  }
+
+  function esBasis(inst) {
+    if (!inst) return null;
+    var b = inst.settlementBasis;
+    if (b && esNum(b.principal) > 0 && esNum(b.numInstallments) > 0) {
+      return {
+        principal: es2(b.principal),
+        totalInterest: es2(b.totalInterest),
+        monthlyAmount: es2(b.monthlyAmount || inst.monthlyAmount),
+        numInstallments: Math.floor(esNum(b.numInstallments)),
+        startDate: esKey(b.startDate) || esAddMonths(inst.firstDueDate || esToday(), -1),
+        rate: b.rate != null ? esNum(b.rate) : esRate(b.principal, b.monthlyAmount || inst.monthlyAmount, b.numInstallments)
+      };
+    }
+    if (Number(inst.scheduleVersion) > 1 || (inst.rescheduleHistory && inst.rescheduleHistory.length)) return null;
+    var principal = es2(esNum(inst.purchasePrice) - esNum(inst.paidUpfront));
+    if (!(principal > 0)) return null;
+    var totalInterest = es2(esNum(inst.totalAfterInterest) - principal);
+    var monthly = es2(inst.monthlyAmount);
+    var months = Math.floor(esNum(inst.numInstallments));
+    if (!(monthly > 0) || !(months > 0)) return null;
+    return {
+      principal: principal,
+      totalInterest: Math.max(0, totalInterest),
+      monthlyAmount: monthly,
+      numInstallments: months,
+      startDate: esAddMonths(inst.firstDueDate || esToday(), -1),
+      rate: esRate(principal, monthly, months)
+    };
+  }
+
+  function esSlotAmount(inst, slot) {
+    var v = slot && slot.amountDue != null ? slot.amountDue : (slot && slot.amount != null ? slot.amount : inst.monthlyAmount);
+    return es2(v);
+  }
+
+  function esUnpaid(inst) {
+    return (inst.schedule || []).filter(function (sl) { return sl && !sl.isPaid && !sl.cancelled; });
+  }
+
+  // Actuarial reconstruction using the actual paid amounts and paid dates.
+  function esQuote(inst, when) {
+    if (!inst || esClosed(inst)) return { ok: false, reason: 'contract_closed' };
+    var basis = esBasis(inst);
+    if (!basis) return { ok: false, reason: 'basis_missing' };
+    var date = esKey(when) || esToday();
+    var sched = Array.isArray(inst.schedule) ? inst.schedule : [];
+    var unpaidSlots = esUnpaid(inst);
+    var unpaidContract = es2(unpaidSlots.reduce(function (a, sl) {
+      return a + Math.max(0, es2(esSlotAmount(inst, sl) - esNum(sl.paidAmount)));
+    }, 0));
+    if (!(unpaidContract > 0)) return { ok: false, reason: 'already_paid' };
+
+    var bal = basis.principal;
+    var accruedTotal = 0;
+    var unpaidInterest = 0;
+    var boundary = basis.startDate;
+    var r = basis.rate;
+
+    for (var i = 0; i < sched.length; i++) {
+      var sl = sched[i];
+      if (!sl || sl.cancelled) continue;
+      var end = esKey(sl.dueDate) || boundary;
+      var span = Math.max(1, esDays(boundary, end));
+      var paidSlot = !!sl.isPaid;
+      var cutoff = date < end ? date : end;
+      var cash = Math.max(0, esNum(sl.paidAmount));
+      var paidAt = esKey(sl.paidDate) || end;
+      if (paidAt < boundary) paidAt = boundary;
+      if (paidAt > cutoff) paidAt = cutoff;
+      var fracToPaid = Math.min(1, Math.max(0, esDays(boundary, paidAt) / span));
+      var interestToPaid = es2(bal * r * fracToPaid);
+      accruedTotal = es2(accruedTotal + interestToPaid);
+      unpaidInterest = es2(unpaidInterest + interestToPaid);
+      if (cash > 0) {
+        var interestPaid = Math.min(unpaidInterest, cash);
+        unpaidInterest = es2(unpaidInterest - interestPaid);
+        var principalPart = Math.min(bal, Math.max(0, es2(cash - interestPaid)));
+        bal = es2(bal - principalPart);
+        var fracRest = Math.min(1, Math.max(0, esDays(paidAt, cutoff) / span));
+        if (fracRest > 0 && bal > 0) {
+          var restInterest = es2(bal * r * fracRest);
+          accruedTotal = es2(accruedTotal + restInterest);
+          unpaidInterest = es2(unpaidInterest + restInterest);
+        }
+      }
+      boundary = end;
+      if (!paidSlot && date < end) break;
+    }
+
+    var principal = Math.max(0, es2(bal));
+    var accrued = Math.max(0, es2(unpaidInterest));
+    var future = Math.max(0, es2(basis.totalInterest - accruedTotal));
+    var expected = es2(principal + accrued + future);
+
+    // The contractual slot total and the reconstructed total can differ by a
+    // few piasters because the source stores flat amounts rounded per slot.
+    // Absorb that residual in the excluded future interest so the journal ties
+    // exactly to the contractual receivable being written off.
+    if (Math.abs(expected - unpaidContract) <= 0.05 && Math.abs(expected - unpaidContract) > 0.001) {
+      future = Math.max(0, es2(unpaidContract - principal - accrued));
+      expected = es2(principal + accrued + future);
+    }
+    var deferred = es2(accrued + future);
+    var fees = 0;
+    var final = es2(principal + accrued + fees);
+
+    if (Math.abs(expected - unpaidContract) > 0.05) {
+      return {
+        ok: false, reason: 'quote_mismatch',
+        unpaidContract: unpaidContract, expected: expected,
+        principal: principal, accrued: accrued, future: future, deferred: deferred
+      };
+    }
+    return {
+      ok: true, date: date,
+      remainingInstallments: unpaidContract,
+      remainingCount: unpaidSlots.length,
+      principal: principal,
+      accrued: accrued,
+      futureExcluded: future,
+      deferred: deferred,
+      fees: fees,
+      final: final,
+      totalInterest: es2(basis.totalInterest),
+      basis: basis
+    };
+  }
+  window.esQuote = esQuote;
+
+  function esAccountLabel(id) {
+    var a = (accounts || []).find(function (x) { return x && x.id == id; });
+    if (!a) return '💵 الخزينة';
+    return (a.type === 'bank' ? '🏦 ' : a.type === 'vodafone' ? '📱 ' : '💵 ') + (a.name || ('#' + a.id));
+  }
+  function esCustomer(inst) {
+    var m = (merchants || []).find(function (x) { return x && x.id == inst.merchantId; });
+    return m ? m.name : 'عميل';
+  }
+
+  function esPostLedger(header, lines) {
+    var d = 0, c = 0;
+    lines.forEach(function (l) { d = es2(d + esNum(l.debit)); c = es2(c + esNum(l.credit)); });
+    if (Math.abs(d - c) > 0.01) throw new Error('unbalanced_journal');
+    lines.forEach(function (l, i) {
+      var opId = String(header.opId) + ':line' + (i + 1);
+      if (settlementLedger.some(function (x) { return x && x.opId === opId; })) return;
+      settlementLedger.push({
+        id: esUid('esl'), opId: opId, sourceOpId: header.opId,
+        journalId: header.opId, receiptNo: header.receiptNo,
+        contractId: header.contractId, date: header.date,
+        account: l.account, debit: esNum(l.debit), credit: esNum(l.credit),
+        reversalOf: header.reversalOf || null,
+        actor: esActor(), createdAt: new Date().toISOString()
+      });
+    });
+    return { debit: d, credit: c };
+  }
+
+  function esSettle(inst, opts) {
+    if (!inst || esClosed(inst)) return { success: false, reason: 'contract_closed' };
+    var date = esKey(opts.date) || esToday();
+    try { if (BusinessLogic.isDateLocked(date)) return { success: false, reason: 'period_locked' }; } catch (e) {}
+    var quote = opts.quote || esQuote(inst, date);
+    if (!quote || !quote.ok) return { success: false, reason: quote ? quote.reason : 'invalid_quote' };
+    var amount = es2(opts.amount);
+    if (Math.abs(amount - quote.final) > 0.01) return { success: false, reason: 'amount_mismatch', expected: quote.final };
+
+    var cash = esNum(opts.cashAmount), bank = esNum(opts.bankAmount);
+    var split = cash > 0 || bank > 0;
+    if (split && !BusinessLogic.splitSumValid(amount, cash, bank)) return { success: false, reason: 'split_mismatch' };
+    if (split && !BusinessLogic.splitLegAccountsValid(opts.cashAccountId, opts.bankAccountId, cash, bank)) return { success: false, reason: 'split_account_mismatch' };
+
+    if (settlementEvents.some(function (e) {
+      return e && e.kind === 'settlement' && !e.reversalOf && !e.reversed
+        && String(e.contractId) === String(inst.id);
+    })) {
+      return { success: false, reason: 'duplicate_collection' };
+    }
+    var seq = (settlementEvents.filter(function (e) { return e && String(e.contractId) === String(inst.id); }).length) + 1;
+    var opId = 'SET-' + String(inst.contractNo || inst.id) + '-' + String(seq).padStart(3, '0');
+    if (settlementEvents.some(function (e) { return e && e.opId === opId && !e.reversalOf && !e.reversed; })) {
+      return { success: false, reason: 'duplicate_collection' };
+    }
+
+    var snap = BusinessLogic._snapshotState();
+    var oldEvents = esClone(settlementEvents);
+    var oldLedger = esClone(settlementLedger);
+    function rollback() {
+      BusinessLogic._restoreState(snap);
+      settlementEvents = oldEvents || [];
+      settlementLedger = oldLedger || [];
+    }
+
+    try {
+      var rSeqNo = BusinessLogic.nextReceiptNo();
+      var txnDate = new Date(date + 'T' + new Date().toTimeString().slice(0, 8) + 'Z').toISOString();
+      var common = {
+        type: 'payment_in', amount: amount,
+        merchantId: inst.merchantId, productId: inst.productId, instId: inst.id,
+        notes: 'تسوية العقد — عقد ' + (inst.contractNo || inst.id) + ' — إيصال ' + opId,
+        category: 'تحصيل', employeeId: inst.employeeId || null,
+        sourceType: 'installment_settlement', sourceId: opId,
+        operationType: 'settlement', receiptNo: rSeqNo, date: txnDate
+      };
+      var made = [];
+      function add(amt, accId, suffix) {
+        if (!(amt > 0)) return;
+        var t = BusinessLogic.postTransaction(Object.assign({}, common, {
+          amount: es2(amt), accountId: accId ? parseInt(accId, 10) : undefined,
+          sourceId: opId + suffix
+        }));
+        if (t) made.push(t);
+      }
+      if (split) { add(cash, opts.cashAccountId, '_c'); add(bank, opts.bankAccountId, '_b'); }
+      else { add(amount, opts.accountId || BusinessLogic.defaultAccountId(), ''); }
+      var created = es2(made.reduce(function (a, t) { return a + esNum(t.amount); }, 0));
+      if (!made.length || Math.abs(created - amount) > 0.01) throw new Error('transaction_failed');
+
+      var receivable = '1100 مدينو عقود التقسيط — ' + esCustomer(inst);
+      var lines = [];
+      if (split) {
+        if (cash > 0) lines.push({ account: esAccountLabel(opts.cashAccountId), debit: cash, credit: 0 });
+        if (bank > 0) lines.push({ account: esAccountLabel(opts.bankAccountId), debit: bank, credit: 0 });
+      } else {
+        lines.push({ account: esAccountLabel(opts.accountId || BusinessLogic.defaultAccountId()), debit: amount, credit: 0 });
+      }
+      lines.push({ account: '2100 عائد تقسيط مؤجل', debit: quote.deferred, credit: 0 });
+      lines.push({ account: receivable, debit: 0, credit: quote.remainingInstallments });
+      if (quote.accrued > 0) lines.push({ account: '4000 إيراد عائد التقسيط', debit: 0, credit: quote.accrued });
+      if (quote.fees > 0) lines.push({ account: '4100 إيراد رسوم التسوية', debit: 0, credit: quote.fees });
+      esPostLedger({ opId: opId, receiptNo: opId, contractId: inst.id, date: txnDate }, lines);
+
+      var before = {
+        remainingBalance: esNum(inst.remainingBalance),
+        contractStatus: inst.contractStatus || 'ACTIVE',
+        isPaid: !!inst.isPaid,
+        schedule: esClone(inst.schedule || []),
+        monthlyAmount: esNum(inst.monthlyAmount),
+        settlementBasis: esClone(inst.settlementBasis || null)
+      };
+
+      (inst.schedule || []).forEach(function (sl) {
+        if (!sl || sl.isPaid || sl.cancelled) return;
+        sl.cancelled = true;
+        sl.cancelledAt = new Date().toISOString();
+        sl.cancelledBy = esActor();
+        sl.cancelledByOp = opId;
+      });
+
+      inst.remainingBalance = 0;
+      inst.principalBalance = 0;
+      inst.accruedInterest = 0;
+      inst.futureInterest = 0;
+      inst.isPaid = true;
+      inst.contractStatus = 'CLOSED_EARLY';
+      inst.closedAt = new Date().toISOString();
+      inst.closedBy = esActor();
+      inst.interestCollected = es2(esNum(inst.interestCollected) + quote.accrued);
+      inst.settlement = {
+        opId: opId, receiptNo: opId, cashReceiptNo: rSeqNo, date: txnDate,
+        actor: esActor(), final: quote.final, quote: quote
+      };
+
+      var linked = (arabonSales || []).find(function (a) { return a && a.instId == inst.id; });
+      if (linked && typeof syncArabonArchive === 'function') {
+        linked.isPaid = true; linked.remainingAmount = 0; linked.remainingBalance = 0;
+        syncArabonArchive(linked);
+      }
+
+      var ev = Object.assign({
+        id: esUid('ese'), opId: opId, kind: 'settlement',
+        contractId: inst.id, contractNo: inst.contractNo,
+        customer: esCustomer(inst), device: inst.deviceName || '',
+        amount: quote.final, quote: quote, date: txnDate,
+        actor: esActor(), createdAt: new Date().toISOString(),
+        txnIds: made.map(function (t) { return t.id; }),
+        cashReceiptNo: rSeqNo, receiptNo: opId, before: before
+      }, opts.approval ? { approval: opts.approval } : {});
+      settlementEvents.push(ev);
+
+      try { logAudit('settlement', 'تسوية العقد', inst.id, 'إيصال ' + opId + ' — ' + money(quote.final) + ' ج'); } catch (e) {}
+      saveData();
+      try { renderInstallments(); renderTransactions(); renderDashboard(); renderAccounts(); } catch (e) {}
+      return { success: true, opId: opId, receiptNo: opId, cashReceiptNo: rSeqNo, event: ev };
+    } catch (e) {
+      rollback();
+      return { success: false, reason: e && e.message ? e.message : 'settlement_failed' };
+    }
+  }
+  window.esSettle = esSettle;
+
+  window.esReverseSettlement = function (opId, reason) {
+    try { if (!isAdminSession()) return { success: false, reason: 'not_admin' }; } catch (e) { return { success: false, reason: 'not_admin' }; }
+    var ev = settlementEvents.find(function (e) { return e && e.opId === opId && !e.reversalOf && !e.reversed; });
+    if (!ev) return { success: false, reason: 'event_not_found' };
+    var inst = installments.find(function (i) { return i.id == ev.contractId; });
+    if (!inst) return { success: false, reason: 'contract_not_found' };
+
+    var snap = BusinessLogic._snapshotState();
+    var oldEvents = esClone(settlementEvents);
+    var oldLedger = esClone(settlementLedger);
+    function rollback() {
+      BusinessLogic._restoreState(snap);
+      settlementEvents = oldEvents || [];
+      settlementLedger = oldLedger || [];
+    }
+
+    try {
+      (ev.txnIds || []).forEach(function (id) {
+        var orig = transactions.find(function (t) { return t.id == id; });
+        if (!orig) return;
+        BusinessLogic.postTransaction({
+          type: 'payment_out', amount: esNum(orig.amount), accountId: orig.accountId,
+          merchantId: orig.merchantId, productId: orig.productId, instId: orig.instId,
+          notes: 'عكس تسوية العقد ' + opId + (reason ? ' | ' + reason : ''),
+          sourceType: 'installment_settlement_reversal', sourceId: String(orig.sourceId) + '_rev',
+          operationType: 'settlement_reversal', receiptNo: 'REV-' + opId,
+          date: new Date().toISOString()
+        });
+      });
+
+      var origLines = settlementLedger.filter(function (l) { return l && l.sourceOpId === opId && !l.reversalOf; });
+      var revLines = origLines.map(function (l) { return { account: l.account, debit: esNum(l.credit), credit: esNum(l.debit) }; });
+      esPostLedger({
+        opId: 'REV-' + opId, receiptNo: 'REV-' + opId, contractId: inst.id,
+        reversalOf: opId, date: new Date().toISOString()
+      }, revLines);
+
+      var b = ev.before || {};
+      inst.remainingBalance = es2(b.remainingBalance);
+      inst.contractStatus = b.contractStatus || 'ACTIVE';
+      inst.isPaid = !!b.isPaid;
+      if (Array.isArray(b.schedule)) inst.schedule = esClone(b.schedule);
+      if (b.monthlyAmount != null) inst.monthlyAmount = esNum(b.monthlyAmount);
+      inst.closedAt = null;
+      inst.closedBy = null;
+      inst.settlement = null;
+      inst.principalBalance = b.settlementBasis ? es2(b.settlementBasis.principal) : esNum(inst.principalBalance);
+      inst.accruedInterest = 0;
+      inst.futureInterest = 0;
+
+      ev.reversed = true;
+      ev.reversalReason = reason || '';
+      ev.reversedAt = new Date().toISOString();
+      ev.reversedBy = esActor();
+      settlementEvents.push({
+        id: esUid('ese'), opId: 'REV-' + opId, sourceOpId: opId,
+        kind: 'settlement_reversal', reversalOf: opId,
+        contractId: inst.id, reason: reason || '', actor: esActor(),
+        createdAt: new Date().toISOString()
+      });
+      try { logAudit('settlement_reversal', 'عكس تسوية العقد', inst.id, opId + (reason ? ' | ' + reason : '')); } catch (e) {}
+      saveData();
+      try { renderInstallments(); renderTransactions(); renderDashboard(); renderAccounts(); } catch (e) {}
+      return { success: true, opId: 'REV-' + opId };
+    } catch (e) {
+      rollback();
+      return { success: false, reason: e && e.message ? e.message : 'reversal_failed' };
+    }
+  };
+
+  function esDetachOverlay(el) {
+    if (!el) return;
+    if (el.__esBlocker) {
+      document.removeEventListener('pointerdown', el.__esBlocker, true);
+      document.removeEventListener('click', el.__esBlocker, true);
+      el.__esBlocker = null;
+    }
+    if (el.__esOldOverflow != null && document.body && document.body.style) document.body.style.overflow = el.__esOldOverflow;
+    el.remove();
+    if (document.body && document.body.classList) document.body.classList.remove('es-modal-open');
+  }
+  function esOverlay(html) {
+    esDetachOverlay(document.getElementById('esOverlay'));
+    var div = document.createElement('div');
+    div.id = 'esOverlay';
+    div.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#070b14;display:flex;align-items:center;justify-content:center;padding:12px;pointer-events:auto;touch-action:none;';
+    div.innerHTML = '<div style="background:var(--card-bg,#111827);color:var(--text-main,#f8fafc);width:min(560px,100%);max-height:88vh;overflow:auto;border-radius:14px;padding:16px;border:1px solid var(--border,#334155);touch-action:auto;" onclick="event.stopPropagation()" onpointerdown="event.stopPropagation()">' + html + '</div>';
+    var blocker = function (e) {
+      if (e.target !== div && !div.contains(e.target)) { e.stopPropagation(); e.preventDefault(); }
+    };
+    div.__esBlocker = blocker;
+    div.__esOldOverflow = document.body && document.body.style ? document.body.style.overflow : null;
+    if (document.body && document.body.style) document.body.style.overflow = 'hidden';
+    if (document.body && document.body.classList) document.body.classList.add('es-modal-open');
+    document.addEventListener('pointerdown', blocker, true);
+    document.addEventListener('click', blocker, true);
+    document.body.appendChild(div);
+  }
+  window.esCloseOverlay = function () { esDetachOverlay(document.getElementById('esOverlay')); };
+
+  window.settleInstallmentFull = async function (id) {
+    try {
+      var inst = installments.find(function (i) { return i.id == id; });
+      if (!inst) { showToast('العقد غير موجود', 'error'); return; }
+      if (esClosed(inst)) { showToast('العقد مغلق أو مسدد بالكامل', 'error'); return; }
+      var quote = esQuote(inst, esToday());
+      if (!quote.ok) {
+        var msg = quote.reason === 'basis_missing'
+          ? 'العقد معاد جدولته دون أساس حساب محفوظ — يلزم مراجعة يدوية.'
+          : quote.reason === 'quote_mismatch'
+            ? ('تعذر مطابقة التسوية: المتبقي التعاقدي ' + money(quote.unpaidContract) + ' ج، المحسوب ' + money(quote.expected) + ' ج.')
+            : 'تعذر حساب التسوية: ' + quote.reason;
+        showToast(msg, 'error');
+        return;
+      }
+      var accountsHtml = (accounts || []).filter(function (a) { return a && !a.archived; }).map(function (a) {
+        return '<option value="' + a.id + '">' + esc((a.type === 'bank' ? '🏦 ' : a.type === 'vodafone' ? '📱 ' : '💵 ') + a.name) + '</option>';
+      }).join('');
+      var row = function (label, value, strong) {
+        return '<div style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid var(--border,#ddd);font-size:.88rem;' + (strong ? 'font-weight:800;' : '') + '"><span>' + label + '</span><span>' + value + ' ج</span></div>';
+      };
+      var html =
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">' +
+          '<h3 style="margin:0;font-size:1.05rem;">تسوية العقد</h3>' +
+          '<button class="btn-sm btn-outline" onclick="esCloseOverlay()">إغلاق</button>' +
+        '</div>' +
+        '<div style="font-size:.85rem;color:var(--text-muted,#888);margin-bottom:8px;">عقد رقم ' + esc(inst.contractNo || inst.id) + ' — ' + esc(esCustomer(inst)) + '</div>' +
+        row('تاريخ إنشاء العقد', esc(esKey(inst.date) || '—')) +
+        row('تاريخ التسوية', '<input type="date" id="esDate" value="' + quote.date + '" style="background:transparent;color:inherit;border:1px solid var(--border,#ddd);border-radius:6px;padding:3px;">') +
+        row('المتبقي قبل التسوية', money(quote.remainingInstallments)) +
+        row('عدد الأقساط', String(inst.numInstallments || (inst.schedule || []).length), false).replace(' ج</span>', '</span>') +
+        row('عدد الأقساط المتبقية', String(quote.remainingCount), false).replace(' ج</span>', '</span>') +
+        row('الأصل المتبقي', money(quote.principal)) +
+        row('الفوائد المستحقة', money(quote.accrued)) +
+        row('الفوائد المشطوبة', money(quote.futureExcluded)) +
+        row('رسوم أخرى', money(quote.fees)) +
+        row('المبلغ المطلوب', money(quote.final), true) +
+        '<div class="form-group" style="margin-top:10px;"><label>🏦 الحساب</label><select id="esAccount"><option value="">💵 الخزينة الافتراضية</option>' + accountsHtml + '</select></div>' +
+        '<label style="display:flex;gap:8px;align-items:center;font-size:.85rem;margin-top:6px;"><input type="checkbox" id="esSplit" onchange="document.getElementById(\\'esSplitFields\\').style.display=this.checked?\\'block\\':\\'none\\'"> تقسيم كاش + بنك</label>' +
+        '<div id="esSplitFields" style="display:none;margin-top:8px;">' +
+          '<div class="form-group"><label>💵 كاش</label><input type="number" step="any" id="esCash" value="' + quote.final.toFixed(2) + '"></div>' +
+          '<div class="form-group"><label>🏦 بنك</label><input type="number" step="any" id="esBank" value="0"></div>' +
+          '<div class="form-group"><label>حساب كاش</label><select id="esCashAccount">' + accountsHtml + '</select></div>' +
+          '<div class="form-group"><label>حساب بنك</label><select id="esBankAccount">' + accountsHtml + '</select></div>' +
+        '</div>' +
+        '<div style="display:flex;gap:8px;margin-top:14px;">' +
+          '<button class="btn-sm btn-success" style="flex:1;" onclick="esConfirmSettlement(' + inst.id + ')">✅ تحصيل وإغلاق العقد</button>' +
+          '<button class="btn-sm btn-outline" onclick="esCloseOverlay()">إلغاء</button>' +
+        '</div>';
+      esOverlay(html);
+    } catch (e) {
+      showError('حدث خطأ أثناء فتح التسوية', e.message || String(e));
+    }
+  };
+
+  window.esConfirmSettlement = function (id) {
+    try {
+      var inst = installments.find(function (i) { return i.id == id; });
+      var date = document.getElementById('esDate') ? document.getElementById('esDate').value : esToday();
+      var quote = esQuote(inst, date);
+      if (!quote || !quote.ok) { showToast('تعذر إعادة حساب التسوية: ' + (quote ? quote.reason : 'unknown'), 'error'); return; }
+      var split = document.getElementById('esSplit') && document.getElementById('esSplit').checked;
+      var res = esSettle(inst, {
+        date: date, amount: quote.final, quote: quote,
+        accountId: document.getElementById('esAccount') ? document.getElementById('esAccount').value : null,
+        cashAmount: split ? esNum(document.getElementById('esCash').value) : 0,
+        bankAmount: split ? esNum(document.getElementById('esBank').value) : 0,
+        cashAccountId: split ? document.getElementById('esCashAccount').value : null,
+        bankAccountId: split ? document.getElementById('esBankAccount').value : null
+      });
+      if (!res.success) { showToast('فشل التسوية: ' + res.reason, 'error'); return; }
+      esCloseOverlay();
+      esShowReceipt(res.event);
+      showToast('✅ تمت تسوية العقد (' + res.receiptNo + ')');
+    } catch (e) {
+      showError('حدث خطأ أثناء تأكيد التسوية', e.message || String(e));
+    }
+  };
+
+  window.esShowReceipt = function (ev) {
+    if (!ev) return;
+    var q = ev.quote || {};
+    var row = function (l, v, strong) { return '<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px dashed var(--border,#ddd);' + (strong ? 'font-weight:800;' : '') + '"><span>' + l + '</span><span>' + v + '</span></div>'; };
+    var html =
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">' +
+        '<h3 style="margin:0;font-size:1.05rem;">🧾 إيصال تسوية العقد</h3>' +
+        '<button class="btn-sm btn-outline" onclick="esCloseOverlay()">إغلاق</button>' +
+      '</div>' +
+      row('رقم الإيصال', esc(ev.receiptNo || ev.opId)) +
+      row('رقم العقد', esc(ev.contractNo || ev.contractId)) +
+      row('العميل', esc(ev.customer || 'عميل')) +
+      row('التاريخ', esc(String(ev.date || '').slice(0, 10))) +
+      row('المتبقي قبل التسوية', money(q.remainingInstallments) + ' ج') +
+      row('أصل المديونية', money(q.principal) + ' ج') +
+      row('العائد المستحق', money(q.accrued) + ' ج') +
+      row('العائد المستبعد', money(q.futureExcluded) + ' ج') +
+      row('المبلغ المحصل', money(q.final) + ' ج', true) +
+      row('حالة العقد', '🏁 CLOSED_EARLY') +
+      row('المستخدم', esc(ev.actor || 'المدير')) +
+      '<div style="display:flex;gap:8px;margin-top:14px;">' +
+        '<button class="btn-sm btn-outline" style="flex:1;" data-op="' + ev.opId + '" onclick="esPrintReceipt(this.dataset.op)">🖨️ طباعة</button>' +
+        '<button class="btn-sm btn-outline" style="flex:1;" data-op="' + ev.opId + '" onclick="esAskReverse(this.dataset.op)">↩️ عكس تسوية العقد</button>' +
+      '</div>';
+    esOverlay(html);
+  };
+
+  window.esPrintReceipt = function (opId) {
+    var ev = settlementEvents.find(function (e) { return e && e.opId === opId; });
+    if (!ev) return;
+    var q = ev.quote || {};
+    var w = window.open('', '', 'width=380,height=620');
+    if (!w) { showToast('السماح بالنوافذ المنبثقة للطباعة', 'error'); return; }
+    w.document.write('<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8"><title>إيصال تسوية</title><style>body{font-family:sans-serif;padding:20px;}h2{text-align:center;} .r{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dashed #bbb;} .t{font-weight:bold;border-top:2px solid #333;margin-top:8px;padding-top:8px;}</style></head><body>' +
+      '<h2>إيصال تسوية العقد</h2>' +
+      '<div class="r"><span>الإيصال</span><span>' + esc(ev.receiptNo || ev.opId) + '</span></div>' +
+      '<div class="r"><span>العقد</span><span>' + esc(ev.contractNo || ev.contractId) + '</span></div>' +
+      '<div class="r"><span>العميل</span><span>' + esc(ev.customer || 'عميل') + '</span></div>' +
+      '<div class="r"><span>التاريخ</span><span>' + esc(String(ev.date || '').slice(0, 10)) + '</span></div>' +
+      '<div class="r"><span>الأصل</span><span>' + money(q.principal) + ' ج</span></div>' +
+      '<div class="r"><span>العائد المستحق</span><span>' + money(q.accrued) + ' ج</span></div>' +
+      '<div class="r"><span>العائد المستبعد</span><span>' + money(q.futureExcluded) + ' ج</span></div>' +
+      '<div class="r t"><span>المحصل</span><span>' + money(q.final) + ' ج</span></div>' +
+      '<p style="text-align:center;margin-top:20px;color:#666;">مخالصة نهائية — لا أقساط متبقية على العقد</p>' +
+      '<script>window.onafterprint=function(){window.close();};<' + '/script></body></html>');
+    w.document.close();
+    setTimeout(function () { w.print(); }, 300);
+  };
+
+  window.esAskReverse = async function (opId) {
+    if (!confirm('عكس تسوية العقد ' + opId + '؟ سيتم إنشاء قيود عكسية دون حذف الأصل.')) return;
+    var reason = prompt('سبب العكس (إلزامي):', '');
+    if (!reason || !String(reason).trim()) { showToast('سبب العكس إلزامي', 'error'); return; }
+    var res = esReverseSettlement(opId, String(reason).trim());
+    if (!res.success) { showToast('فشل العكس: ' + res.reason, 'error'); return; }
+    esCloseOverlay();
+    showToast('↩️ تم عكس تسوية العقد بقيود عكسية');
+  };
+
+  window.showSettlementReport = function (kind) {
+    var rows = [], headers = [];
+    var evs = settlementEvents || [];
+    if (kind === 'settlements') {
+      headers = ['الإيصال', 'العقد', 'العميل', 'التاريخ', 'الأصل', 'العائد', 'المستبعد', 'النهائي', 'الحالة'];
+      evs.filter(function (e) { return e && e.kind === 'settlement' && !e.reversalOf; }).forEach(function (e) {
+        var q = e.quote || {};
+        rows.push([e.receiptNo || e.opId, e.contractNo || e.contractId, e.customer || '—', String(e.date || '').slice(0, 10), money(q.principal), money(q.accrued), money(q.futureExcluded), money(q.final), e.reversed ? 'معكوسة' : 'نشطة']);
+      });
+    } else if (kind === 'excluded') {
+      headers = ['الإيصال', 'العقد', 'العائد المستبعد'];
+      evs.filter(function (e) { return e && e.kind === 'settlement' && !e.reversalOf; }).forEach(function (e) { rows.push([e.receiptNo || e.opId, e.contractNo || e.contractId, money((e.quote || {}).futureExcluded)]); });
+    } else if (kind === 'reconciliation') {
+      headers = ['الفحص', 'مدين', 'دائن', 'الفرق', 'النتيجة'];
+      var d = 0, c = 0, bad = 0;
+      var groups = {};
+      (settlementLedger || []).forEach(function (l) {
+        if (!l) return;
+        d = es2(d + esNum(l.debit)); c = es2(c + esNum(l.credit));
+        groups[l.journalId] = groups[l.journalId] || { d: 0, c: 0 };
+        groups[l.journalId].d = es2(groups[l.journalId].d + esNum(l.debit));
+        groups[l.journalId].c = es2(groups[l.journalId].c + esNum(l.credit));
+      });
+      Object.keys(groups).forEach(function (k) { if (Math.abs(groups[k].d - groups[k].c) > 0.01) bad++; });
+      rows.push(['إجمالي القيود', money(d), money(c), money(d - c), Math.abs(d - c) <= 0.01 ? 'متوازن' : 'غير متوازن']);
+      rows.push(['مجموعات غير متوازنة', String(bad), '0', String(bad), bad === 0 ? 'سليم' : 'يحتاج مراجعة']);
+      var openClosed = installments.filter(function (i) { return i && i.contractStatus === 'CLOSED_EARLY' && esNum(i.remainingBalance) > 0.01; }).length;
+      rows.push(['عقود مغلقة برصيد متبقٍ', String(openClosed), '0', String(openClosed), openClosed === 0 ? 'سليم' : 'يحتاج مراجعة']);
+    }
+    var title = kind === 'settlements' ? 'تقرير تسوية العقود' : kind === 'excluded' ? 'تقرير الفوائد المشطوبة' : 'مطابقة التسويات';
+    esOverlay('<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:10px;"><h3 style="margin:0;font-size:1.05rem;">' + title + '</h3><button class="btn-sm btn-outline" onclick="esCloseOverlay()">إغلاق</button></div>' +
+      '<div style="overflow:auto;"><table style="width:100%;border-collapse:collapse;font-size:.82rem;"><thead><tr>' + headers.map(function (h) { return '<th style="text-align:right;padding:6px;border-bottom:1px solid var(--border,#ddd);">' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+      (rows.length ? rows.map(function (r) { return '<tr>' + r.map(function (x) { return '<td style="padding:6px;border-bottom:1px solid var(--border,#ddd);">' + esc(x) + '</td>'; }).join('') + '</tr>'; }).join('') : '<tr><td colspan="' + headers.length + '" style="padding:14px;text-align:center;">لا توجد بيانات</td></tr>') +
+      '</tbody></table></div>');
+  };
+
+  // Preserve settlement basis for newly created contracts without changing their calculation.
+  var esOldCreate = BusinessLogic.createInstallment;
+  BusinessLogic.createInstallment = function (opts) {
+    var made = esOldCreate.apply(this, arguments);
+    try {
+      if (made && made.success) {
+        var inst = installments.find(function (i) { return i.id == made.installmentId; });
+        if (inst && !inst.settlementBasis) {
+          var principal = es2(esNum(inst.purchasePrice) - esNum(inst.paidUpfront));
+          var totalInterest = es2(esNum(inst.totalAfterInterest) - principal);
+          var monthly = es2(inst.monthlyAmount);
+          var months = Math.floor(esNum(inst.numInstallments));
+          inst.settlementBasis = {
+            principal: principal, totalInterest: Math.max(0, totalInterest),
+            monthlyAmount: monthly, numInstallments: months,
+            startDate: esAddMonths(inst.firstDueDate || esToday(), -1),
+            rate: esRate(principal, monthly, months),
+            createdAt: new Date().toISOString(), actor: esActor()
+          };
+        }
+      }
+    } catch (e) {}
+    return made;
+  };
+
+  // Block any further collection/edit on a settled contract.
+  function esGuard(name) {
+    var old = BusinessLogic[name];
+    if (typeof old !== 'function') return;
+    BusinessLogic[name] = function () {
+      var a = arguments[0];
+      var id = a && typeof a === 'object' ? (a.installmentId != null ? a.installmentId : a.instId) : a;
+      var inst = installments.find(function (i) { return i.id == id; });
+      if (inst && esClosed(inst)) return { success: false, reason: 'contract_closed' };
+      return old.apply(this, arguments);
+    };
+  }
+  ['recordInstallmentPayment', 'recordSlotPayment', 'deleteInstallmentPayment', 'editInstallment', 'deleteInstallment'].forEach(esGuard);
+
+  var esOldUndo = window.undoLastInstPayment;
+  window.undoLastInstPayment = async function (id) {
+    var inst = installments.find(function (i) { return i.id == id; });
+    if (inst && esClosed(inst)) { showToast('لا يمكن عكس دفعة على عقد مغلق', 'error'); return; }
+    return esOldUndo ? await esOldUndo.apply(this, arguments) : undefined;
+  };
+
+  var esOldReschedule = window.rescheduleInstallment;
+  window.rescheduleInstallment = async function (instId) {
+    var inst = installments.find(function (i) { return i.id == instId; });
+    if (!inst || esClosed(inst)) { showToast('لا يمكن إعادة جدولة عقد مغلق', 'error'); return; }
+    var oldQuote = esQuote(inst, esToday());
+    var result = await esOldReschedule.apply(this, arguments);
+    try {
+      inst = installments.find(function (i) { return i.id == instId; });
+      if (inst && oldQuote && oldQuote.ok) {
+        var totalNew = es2(unpaidSlotsTotal(inst));
+        var principal = es2(oldQuote.principal);
+        inst.settlementBasis = {
+          principal: principal,
+          totalInterest: Math.max(0, es2(totalNew - principal)),
+          monthlyAmount: es2(inst.monthlyAmount),
+          numInstallments: Math.floor(esNum(inst.numInstallments)),
+          startDate: esKey(inst.firstDueDate) || esToday(),
+          rate: esRate(principal, inst.monthlyAmount, inst.numInstallments),
+          createdAt: new Date().toISOString(), actor: esActor(),
+          rescheduled: true
+        };
+        inst.scheduleVersion = esNum(inst.scheduleVersion) + 1;
+      }
+    } catch (e) {}
+    return result;
+  };
+  function unpaidSlotsTotal(inst) {
+    return esUnpaid(inst).reduce(function (a, sl) { return a + esSlotAmount(inst, sl); }, 0);
+  }
+
+  // قسم التسوية يظهر كبند مثل باقي التقارير، وبداخله الثلاثة أزرار
+  function esInitReports() {
+    var page = document.getElementById('reports');
+    if (!page || document.getElementById('tabEarlySettle')) return;
+
+    var list = page.querySelector('.report-list');
+    var tile = document.createElement('div');
+    tile.className = 'rs-item';
+    tile.setAttribute('data-tab', 'tabEarlySettle');
+    tile.innerHTML = '<span>📑</span> تقارير التسوية المبكرة';
+    tile.addEventListener('click', function () {
+      try { openReportDetail('tabEarlySettle'); } catch (e) { }
+      var t = document.getElementById('reportDetailTitle');
+      if (t) t.textContent = '📑 تقارير التسوية المبكرة';
+      document.querySelectorAll('#reports .rs-item').forEach(function (el) {
+        el.classList.toggle('active', el.getAttribute('data-tab') === 'tabEarlySettle');
+      });
+    });
+    if (list) list.appendChild(tile); else page.appendChild(tile);
+
+    var tab = document.createElement('div');
+    tab.id = 'tabEarlySettle';
+    tab.className = 'report-tab';
+    tab.style.display = 'none';
+    tab.innerHTML = '<h3 style="font-size:1rem;margin-bottom:12px;">📑 تقارير التسوية المبكرة</h3>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+      '<button class="btn-outline" style="flex:1;min-width:140px;padding:10px 12px;" data-report="settlements" onclick="showSettlementReport(this.dataset.report)">🏁 التسويات</button>' +
+      '<button class="btn-outline" style="flex:1;min-width:140px;padding:10px 12px;" data-report="excluded" onclick="showSettlementReport(this.dataset.report)">🚫 العائد المستبعد</button>' +
+      '<button class="btn-outline" style="flex:1;min-width:140px;padding:10px 12px;" data-report="reconciliation" onclick="showSettlementReport(this.dataset.report)">⚖️ المطابقة</button>' +
+      '</div>';
+    page.appendChild(tab);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', esInitReports);
+  else setTimeout(esInitReports, 0);
+
+  window.__esReady = true;
+  window.__esStores = function () { return { events: settlementEvents, ledger: settlementLedger }; };
+})();
+</script>`;
+
+  s = s.slice(0, bodyIdx) + module + '\n' + s.slice(bodyIdx);
+  return s;
+}
+
+
+function patchArabonArchive(input) {
+  let s = input;
+
+  // Same script scope as BusinessLogic, so all payment paths can call it.
+  s = repOnce(s,
+    '    function repairAccountOpeningBalances() {',
+    [
+      '    function syncArabonArchive(a) {',
+      '        if (!a) return false;',
+      '        if (a.isPaid && !a.archived) {',
+      '            a.archived = true;',
+      '            a.archivedAt = new Date().toISOString();',
+      '            return true;',
+      '        }',
+      '        if (!a.isPaid && a.archived) {',
+      '            a.archived = false;',
+      '            a.archivedAt = null;',
+      '            return true;',
+      '        }',
+      '        return false;',
+      '    }',
+      '    function repairArabonArchives() {',
+      "        var KEY = '__arabon_archive_v1__';",
+      '        try { if (localStorage.getItem(KEY)) return 0; } catch (e) { }',
+      '        var changed = 0;',
+      '        try {',
+      '            arabonSales.forEach(function (a) { if (syncArabonArchive(a)) changed += 1; });',
+      '            if (changed) saveData();',
+      "        } catch (e) { console.warn('arabon archive repair failed', e); }",
+      "        try { localStorage.setItem(KEY, '1'); } catch (e) { }",
+      '        window.__arabonArchiveRepairCount = changed;',
+      '        return changed;',
+      '    }',
+      '',
+      '    function repairAccountOpeningBalances() {'
+    ].join('\n'),
+    'arabon archive helpers');
+
+  s = repOnce(s,
+    "        try { repairAccountOpeningBalances(); } catch (e) { console.warn('account opening repair failed', e); }",
+    [
+      "        try { repairAccountOpeningBalances(); } catch (e) { console.warn('account opening repair failed', e); }",
+      "        try { repairArabonArchives(); } catch (e) { console.warn('arabon archive repair failed', e); }"
+    ].join('\n'),
+    'arabon archive startup repair');
+
+  // All places that mark an arabon contract paid.
+  s = repOnce(s,
+    [
+      '            if (a.remainingAmount <= 0.01) { a.isPaid = true; a.remainingAmount = 0; a.remainingBalance = 0; }',
+      '            else { a.isPaid = false; }'
+    ].join('\n'),
+    [
+      '            if (a.remainingAmount <= 0.01) { a.isPaid = true; a.remainingAmount = 0; a.remainingBalance = 0; }',
+      '            else { a.isPaid = false; }',
+      '            syncArabonArchive(a);'
+    ].join('\n'),
+    'arabon archive on direct payment');
+
+  s = repOnce(s,
+    "            logAudit('create', 'عربون', arabonId + ' | ' + (deviceName || p.name),",
+    "            syncArabonArchive(newArabon);\n            logAudit('create', 'عربون', arabonId + ' | ' + (deviceName || p.name),",
+    'arabon archive on create');
+
+  s = repOnce(s,
+    "                logAudit('update', 'عربون', arabonId,\n                    'تعديل عقد عربون",
+    "                syncArabonArchive(a);\n                logAudit('update', 'عربون', arabonId,\n                    'تعديل عقد عربون",
+    'arabon archive on edit');
+
+  s = repOnce(s,
+    "            a.isPaid = totalFinanced <= 0;\n\n            logAudit('update', 'تحويل عربون', arabonId,",
+    "            a.isPaid = totalFinanced <= 0;\n            syncArabonArchive(a);\n\n            logAudit('update', 'تحويل عربون', arabonId,",
+    'arabon archive on conversion');
+
+  s = repCount(s,
+    'if (inst.isPaid) linkedArabon.remainingAmount = 0;',
+    'if (inst.isPaid) linkedArabon.remainingAmount = 0;\n                syncArabonArchive(linkedArabon);',
+    4,
+    'arabon archive on installment payment');
+
+  // Archive filter + stats + badges + restore control.
+  s = repOnce(s,
+    [
+      '                    <option value="paid">✅ مسدّد</option>',
+      '                </select>'
+    ].join('\n'),
+    [
+      '                    <option value="paid">✅ مسدّد</option>',
+      '                    <option value="archived">📦 الأرشيف</option>',
+      '                </select>'
+    ].join('\n'),
+    'arabon archive filter option');
+
+  s = repOnce(s,
+    [
+      '        let filtered = [...arabonSales];',
+      '',
+      "        if (filterVal === 'paid') filtered = filtered.filter(a => a.isPaid);",
+      "        else if (filterVal === 'unpaid') filtered = filtered.filter(a => !a.isPaid && a.remainingPaymentMethod !== 'installments');",
+      "        else if (filterVal === 'installments') filtered = filtered.filter(a => a.remainingPaymentMethod === 'installments' && !a.isPaid);"
+    ].join('\n'),
+    [
+      "        let filtered = filterVal === 'archived' ? arabonSales.filter(a => a.archived)",
+      "            : filterVal === 'paid' ? arabonSales.filter(a => a.isPaid)",
+      '            : arabonSales.filter(a => !a.archived);',
+      '',
+      "        if (filterVal === 'unpaid') filtered = filtered.filter(a => !a.isPaid && a.remainingPaymentMethod !== 'installments');",
+      "        else if (filterVal === 'installments') filtered = filtered.filter(a => a.remainingPaymentMethod === 'installments' && !a.isPaid);"
+    ].join('\n'),
+    'arabon archive filtering');
+
+  s = repOnce(s,
+    '            \'<div class="stat-card-modern" style="flex:1;"><div class="stat-label">🤝 العقود</div><div class="stat-value text-primary">\' + arabonSales.length + \'</div></div>\' +',
+    [
+      '            \'<div class="stat-card-modern" style="flex:1;"><div class="stat-label">🤝 العقود النشطة</div><div class="stat-value text-primary">\' + arabonSales.filter(a => !a.archived).length + \'</div></div>\' +',
+      '            \'<div class="stat-card-modern" style="flex:1;"><div class="stat-label">📦 الأرشيف</div><div class="stat-value text-primary">\' + arabonSales.filter(a => a.archived).length + \'</div></div>\' +'
+    ].join('\n'),
+    'arabon archive stats');
+
+  s = repOnce(s,
+    "            let statusBadge = a.isPaid ? '<span class=\"badge\" style=\"background:#059669;color:#fff;\">✅ مسدّد</span>'",
+    [
+      "            let statusBadge = a.archived ? '<span class=\"badge\" style=\"background:#64748b;color:#fff;\">📦 مؤرشف</span>'",
+      "                : a.isPaid ? '<span class=\"badge\" style=\"background:#059669;color:#fff;\">✅ مسدّد</span>'"
+    ].join('\n'),
+    'arabon archive badge');
+
+  s = repOnce(s,
+    '                    \'<button class="btn-sm flex-1" style="background:#ede9fe;color:#4f46e5;border:1px solid var(--border);" onclick="showArabonStatement(\' + a.id + \')">📋 كشف حساب</button>\' +',
+    [
+      '                    \'<button class="btn-sm flex-1" style="background:#ede9fe;color:#4f46e5;border:1px solid var(--border);" onclick="showArabonStatement(\' + a.id + \')">📋 كشف حساب</button>\' +',
+      "                    (a.archived ? '<button class=\"btn-sm flex-1\" style=\"background:#64748b;color:#fff;\" onclick=\"unarchiveArabonSale(' + a.id + ')\">📂 إظهار</button>' : '') +"
+    ].join('\n'),
+    'arabon restore button');
+
+  s = repOnce(s,
+    '    window.renderArabonSales = function() {',
+    [
+      '    window.unarchiveArabonSale = (id) => {',
+      '        const a = arabonSales.find(x => x.id == id);',
+      '        if (!a) return;',
+      "        if (!a.archived) { showToast('العقد غير مؤرشف', 'error'); return; }",
+      '        a.archived = false;',
+      '        a.archivedAt = null;',
+      '        saveData(); renderArabonSales();',
+      "        showToast('📂 تم إظهار عقد العربون ' + (a.deviceName || ('#' + a.id)));",
+      '    };',
+      '',
+      '    window.renderArabonSales = function() {'
+    ].join('\n'),
+    'arabon unarchive control');
+
+  return s;
+}
+
+let html = fs.readFileSync(source, 'utf8');
+const before = html;
+
+html = html.replace(
+  /<link href="https:\/\/fonts\.googleapis\.com\/css2\?family=Cairo[^"]*" rel="stylesheet">/,
+  '<link href="fonts/cairo.css" rel="stylesheet">'
+);
+
+html = html.replace(
+  /<script src="https:\/\/unpkg\.com\/html5-qrcode@2\.3\.8\/html5-qrcode\.min\.js"[^>]*><\/script>/,
+  '<script src="vendor/html5-qrcode.min.js"></script>'
+);
+
+html = patchCommissionHistory(html);
+html = stripUndoFeature(html);
+html = stripGlobalSearch(html);
+html = renameApp(html);
+html = patchSettingsCollapse(html);
+html = stripVoiceAssistant(html);
+html = patchDailySummary(html);
+html = patchSplitPayments(html);
+html = patchSplitToggleFix(html);
+html = patchAccountOpeningBalance(html);
+
+if (html.indexOf('bridge.js') === -1) {
+  const idx = html.indexOf('</head>');
+  if (idx < 0) throw new Error('</head> not found');
+  html = html.slice(0, idx) + '    <script src="bridge.js"></script>\r\n' + html.slice(idx);
+}
+
+if (html === before) console.warn('WARNING: no change applied');
+
+
+/* ------------------------------------------------------------------ */
+/* Cloud sync v2: admin-wins, snapshots, dashboard hooks, faster sync. */
+/* Replaces the sync IIFE in generated bundle only (app_fixed.html untouched). */
+/* ------------------------------------------------------------------ */
+(function () {
+  const syncStart = '/* ==================== المزامنة بين الأجهزة (سجل عمليات) ==================== */';
+  const si = html.indexOf(syncStart);
+  const bootEnd = 'else setTimeout(boot, 300);';
+  const bi = html.indexOf(bootEnd, si);
+  const se = bi >= 0 ? html.indexOf('})();', bi) : -1;
+  if (si < 0 || se < 0) throw new Error('prepare.js: sync IIFE anchors not found');
+  const syncReplacement = '/* ==================== المزامنة بين الأجهزة (سجل عمليات) ==================== */\n(function () {\n  \'use strict\';\n  var DEFAULT_URL = \'https://sales-manager-sync-yssc74-preview.freebuff.site\';\n  var OUTBOX_KEY = \'syncOutbox\';\n  var MAX_OUTBOX = 8000;\n  var SNAPSHOT_KEY = \'__lastSnapshotPushAt\';\n\n  function ls(key, def) { try { var v = localStorage.getItem(key); return v == null ? def : v; } catch (e) { return def; } }\n  function lsSet(key, val) { try { localStorage.setItem(key, String(val)); } catch (e) {} }\n  function nowIso() { return new Date().toISOString(); }\n\n  function defaultDeviceName() {\n    try { if (window.AndroidBridge && window.AndroidBridge.getPlatform && window.AndroidBridge.getPlatform() === \'android\') return \'هاتف أندرويد\'; } catch (e) {}\n    return \'جهاز\';\n  }\n\n  var cfg = {\n    enabled: ls(\'syncEnabled\', \'0\') === \'1\',\n    url: String(ls(\'syncUrl\', DEFAULT_URL)).replace(/\\/+$/, \'\'),\n    token: ls(\'syncToken\', \'\'),\n    deviceId: ls(\'syncDeviceId\', \'\'),\n    workspaceId: ls(\'syncWorkspaceId\', \'\'),\n    deviceName: ls(\'syncDeviceName\', \'\') || defaultDeviceName(),\n    cursor: parseInt(ls(\'syncCursor\', \'0\'), 10) || 0,\n    role: ls(\'syncRole\', \'member\')\n  };\n\n  var STORES = {\n    products: function () { return products; },\n    merchants: function () { return merchants; },\n    transactions: function () { return transactions; },\n    installments: function () { return installments; },\n    msgTemplates: function () { return msgTemplates; },\n    merchantSales: function () { return merchantSales; },\n    merchantPayments: function () { return merchantPayments; },\n    merchantPurchases: function () { return merchantPurchases; },\n    merchantPaymentsOut: function () { return merchantPaymentsOut; },\n    partners: function () { return partners; },\n    accounts: function () { return accounts; },\n    stockMovements: function () { return stockMovements; },\n    arabonSales: function () { return arabonSales; },\n    employees: function () { return employees; },\n    recurringExpenses: function () { return recurringExpenses; },\n    auditLog: function () { return auditLog; },\n    expenseCategories: function () { return expenseCategories; },\n    incomeCategories: function () { return incomeCategories; }\n  };\n\n  var APPEND_ONLY = {\n    transactions: 1, merchantSales: 1, merchantPayments: 1, merchantPurchases: 1,\n    merchantPaymentsOut: 1, stockMovements: 1, arabonSales: 1\n  };\n\n  var snapshot = null, snapshotReady = false, applying = false, syncing = false, syncTimer = null;\n\n  function idOf(item) { return item && item.id != null ? String(item.id) : null; }\n  function isAdminOp(op) { return !!(op && (op.deviceRole === \'admin\' || op.isAdmin)); }\n\n  function takeSnapshot() {\n    var snap = {};\n    for (var name in STORES) {\n      if (!Object.prototype.hasOwnProperty.call(STORES, name)) continue;\n      var arr = STORES[name]();\n      var map = {};\n      if (Array.isArray(arr)) { for (var i = 0; i < arr.length; i++) { var key = idOf(arr[i]); if (key) map[key] = JSON.stringify(arr[i]); } }\n      else if (arr && typeof arr === \'object\') { map[\'__object__\'] = JSON.stringify(arr); }\n      snap[name] = map;\n    }\n    return snap;\n  }\n\n  function takeSnapshotAsync() {\n    var names = [];\n    for (var n in STORES) { if (Object.prototype.hasOwnProperty.call(STORES, n)) names.push(n); }\n    var snap = {};\n    var i = 0;\n    return new Promise(function (resolve) {\n      function step() {\n        var start = Date.now();\n        while (i < names.length && (Date.now() - start) < 12) {\n          var name = names[i++];\n          var arr = STORES[name]();\n          var map = {};\n          if (Array.isArray(arr)) { for (var j = 0; j < arr.length; j++) { var key = idOf(arr[j]); if (key) map[key] = JSON.stringify(arr[j]); } }\n          else if (arr && typeof arr === \'object\') { map[\'__object__\'] = JSON.stringify(arr); }\n          snap[name] = map;\n        }\n        if (i < names.length) { setTimeout(step, 0); }\n        else resolve(snap);\n      }\n      step();\n    });\n  }\n\n  function outbox() { try { var v = JSON.parse(ls(OUTBOX_KEY, \'[]\')); return Array.isArray(v) ? v : []; } catch (e) { return []; } }\n  function saveOutbox(list) { try { lsSet(OUTBOX_KEY, JSON.stringify(list.slice(-MAX_OUTBOX))); } catch (e) {} }\n  function outboxCount() { return outbox().length; }\n  function newOpId() { return (cfg.deviceId ? cfg.deviceId.slice(0, 8) : \'dev\') + \'-\' + Date.now().toString(36) + \'-\' + Math.random().toString(36).slice(2, 10); }\n\n  function collectChanges() {\n    var ts = nowIso(), ops = [];\n    for (var name in STORES) {\n      if (!Object.prototype.hasOwnProperty.call(STORES, name)) continue;\n      var arr = STORES[name]();\n      var before = (snapshot && snapshot[name]) || {};\n      var seen = {};\n      if (Array.isArray(arr)) {\n        for (var i = 0; i < arr.length; i++) {\n          var rec = arr[i]; if (!rec || rec.id == null) continue;\n          var key = String(rec.id); seen[key] = 1;\n          var jsonStr = JSON.stringify(rec);\n          if (before[key] === jsonStr) continue;\n          rec.__ts = ts; rec.__dev = cfg.deviceId; rec.__role = cfg.role || \'member\';\n          ops.push({ store: name, entityId: key, kind: \'upsert\', ts: ts, payload: JSON.parse(JSON.stringify(rec)) });\n        }\n        for (var oldId in before) { if (!Object.prototype.hasOwnProperty.call(before, oldId)) continue; if (!seen[oldId]) ops.push({ store: name, entityId: oldId, kind: \'delete\', ts: ts, payload: null }); }\n      } else if (arr && typeof arr === \'object\') {\n        var j = JSON.stringify(arr);\n        if (before[\'__object__\'] !== j) { arr.__role = cfg.role || \'member\'; ops.push({ store: name, entityId: \'__object__\', kind: \'upsert\', ts: ts, payload: JSON.parse(JSON.stringify(arr)) }); }\n      }\n    }\n    snapshot = takeSnapshot();\n    if (!ops.length) return 0;\n    var list = outbox();\n    ops.forEach(function (op) { op.opId = newOpId(); op.deviceRole = cfg.role || \'member\'; list.push(op); });\n    saveOutbox(list);\n    return ops.length;\n  }\n\n  function applyRemote(ops) {\n    var changed = false;\n    (ops || []).forEach(function (op) {\n      if (!op || !op.store || op.deviceId === cfg.deviceId) return;\n      var getter = STORES[op.store]; if (!getter) return;\n      var arr = getter(); var admin = isAdminOp(op);\n      if (op.entityId === \'__object__\' && arr && typeof arr === \'object\' && !Array.isArray(arr) && op.kind === \'upsert\' && op.payload) {\n        var incomingObj = JSON.parse(JSON.stringify(op.payload));\n        var curTs = arr.__ts || \'\';\n        if (!admin && arr.__role === \'admin\') return;\n        if (!admin && curTs && op.ts && String(curTs) > String(op.ts)) return;\n        for (var k in incomingObj) { if (Object.prototype.hasOwnProperty.call(incomingObj, k)) arr[k] = incomingObj[k]; }\n        arr.__ts = op.ts || nowIso(); arr.__dev = op.deviceId; arr.__role = admin ? \'admin\' : \'member\'; changed = true; return;\n      }\n      if (!Array.isArray(arr)) return;\n      var idx = -1; for (var i = 0; i < arr.length; i++) { if (arr[i] && String(arr[i].id) === String(op.entityId)) { idx = i; break; } }\n      if (op.kind === \'delete\') {\n        if (idx < 0) return;\n        if (APPEND_ONLY[op.store] && !admin) return;\n        var cur0 = arr[idx];\n        if (!admin && cur0.__role === \'admin\') return;\n        if (!admin && cur0.__ts && op.ts && String(cur0.__ts) > String(op.ts)) return;\n        arr.splice(idx, 1); changed = true; return;\n      }\n      var incoming = op.payload ? JSON.parse(JSON.stringify(op.payload)) : null; if (!incoming) return;\n      incoming.__ts = op.ts || nowIso(); incoming.__dev = op.deviceId; incoming.__role = admin ? \'admin\' : \'member\';\n      if (idx >= 0) {\n        var cur = arr[idx];\n        if (APPEND_ONLY[op.store] && !admin) return;\n        if (!admin && cur.__role === \'admin\') return;\n        if (!admin && cur.__ts && op.ts && String(cur.__ts) > String(op.ts)) return;\n        arr[idx] = incoming;\n      } else { arr.push(incoming); }\n      changed = true;\n    });\n    return changed;\n  }\n\n  function refreshCurrentPage() { var page = document.querySelector(\'.page.active-page\'); if (!page) return; if (typeof window.renderPageById === \'function\') { try { window.renderPageById(page.id); } catch (e) {} } }\n\n  function api(path, method, body, anonymous) {\n    var headers = { \'content-type\': \'application/json\' };\n    if (!anonymous && cfg.token) headers.authorization = \'Bearer \' + cfg.token;\n    return fetch(cfg.url + path, { method: method || \'GET\', headers: headers, body: body ? JSON.stringify(body) : undefined }).then(function (res) {\n      return res.json().catch(function () { return {}; }).then(function (data) {\n        if (!res.ok) { var err = new Error(data && data.error ? data.error : (\'HTTP \' + res.status)); err.status = res.status; err.data = data; throw err; }\n        return data;\n      });\n    });\n  }\n\n  function persistCursor() { lsSet(\'syncCursor\', cfg.cursor); }\n\n  async function pullAll() {\n    var guard = 0, anyChanged = false;\n    while (guard++ < 80) {\n      var page = await api(\'/api/ops?since=\' + cfg.cursor + \'&limit=500\', \'GET\');\n      var ops = (page && page.ops) || [];\n      if (!ops.length) { if (page && page.cursor) { cfg.cursor = page.cursor; persistCursor(); } break; }\n      if (applyRemote(ops)) anyChanged = true;\n      cfg.cursor = page.cursor || cfg.cursor; persistCursor();\n      if (ops.length < 500) break;\n    }\n    if (anyChanged) { try { if (typeof periodLockDate !== "undefined" && periodLockDate && typeof logAudit === "function") { logAudit("security", "تجاوز قفل الفترة", "مزامنة", "تم تطبيق عمليات واردة من أجهزة أخرى أثناء قفل الفترة حتى " + periodLockDate); } } catch (e) {} applying = true; try { await window.saveData(); } catch (e) {} applying = false; snapshot = takeSnapshot(); refreshCurrentPage(); }\n    return anyChanged;\n  }\n\n  async function pushOutbox() {\n    var pending = outbox(), guard = 0;\n    while (pending.length && guard++ < 80) {\n      var batch = pending.slice(0, 100).map(function (op) { return { opId: op.opId, store: op.store, entityId: op.entityId, kind: op.kind, ts: op.ts, payload: op.payload }; });\n      await api(\'/api/ops\', \'POST\', { ops: batch });\n      pending = outbox().slice(batch.length); saveOutbox(pending); renderStatus();\n    }\n  }\n\n  function buildFullSnapshotPayload() {\n    var p = {};\n    for (var name in STORES) { if (!Object.prototype.hasOwnProperty.call(STORES, name)) continue; p[name] = JSON.parse(JSON.stringify(STORES[name]())); }\n    p.openingCapital = typeof openingCapital !== \'undefined\' ? openingCapital : 0;\n    p.periodLockDate = ls(\'periodLockDate\', null);\n    p.__meta = { at: nowIso(), deviceId: cfg.deviceId, role: cfg.role };\n    return p;\n  }\n\n  async function pushSnapshot(force) {\n    if (!cfg.enabled || !cfg.token) return;\n    var last = Number(ls(SNAPSHOT_KEY, \'0\') || 0);\n    if (!force && Date.now() - last < 5 * 60 * 1000) return;\n    try { await api(\'/api/snapshot\', \'POST\', { ts: nowIso(), kind: \'full\', payload: buildFullSnapshotPayload() }); lsSet(SNAPSHOT_KEY, String(Date.now())); } catch (e) {}\n  }\n\n  async function syncNow(opts) {\n    opts = opts || {};\n    if (!cfg.enabled || !cfg.token) { if (!opts.silent) showToast(\'اربط هذا الجهاز أولاً: الإعدادات ← المزامنة بين الأجهزة\', \'error\'); return; }\n    if (syncing) return;\n    syncing = true; renderStatus(\'جارٍ المزامنة...\');\n    try {\n      await pushOutbox(); await pullAll(); lsSet(\'syncLastAt\', nowIso());\n      if (opts.snapshot || Date.now() - Number(ls(SNAPSHOT_KEY, \'0\') || 0) > 10 * 60 * 1000) await pushSnapshot(!!opts.snapshot);\n      renderStatus();\n    } catch (e) { renderStatus(\'تعذّرت: \' + (e.message || e), true); if (!opts.silent) console.warn(\'syncNow\', e); }\n    finally { syncing = false; }\n  }\n\n  function scheduleSync(delay) { if (!cfg.enabled || !cfg.token) return; clearTimeout(syncTimer); syncTimer = setTimeout(function () { syncNow({ silent: true }).catch(function () {}); }, delay == null ? 1500 : delay); }\n\n  async function seedAll() {\n    var ts = nowIso(), list = outbox();\n    for (var name in STORES) {\n      if (!Object.prototype.hasOwnProperty.call(STORES, name)) continue;\n      var arr = STORES[name]();\n      if (Array.isArray(arr)) { for (var i = 0; i < arr.length; i++) { var rec = arr[i]; if (!rec || rec.id == null) continue; var payload = JSON.parse(JSON.stringify(rec)); payload.__ts = ts; payload.__dev = cfg.deviceId; payload.__role = cfg.role || \'member\'; list.push({ opId: newOpId(), store: name, entityId: String(rec.id), kind: \'upsert\', ts: ts, payload: payload, deviceRole: cfg.role || \'member\' }); } }\n      else if (arr && typeof arr === \'object\') { list.push({ opId: newOpId(), store: name, entityId: \'__object__\', kind: \'upsert\', ts: ts, payload: JSON.parse(JSON.stringify(arr)), deviceRole: cfg.role || \'member\' }); }\n    }\n    saveOutbox(list); snapshot = takeSnapshot();\n  }\n\n  async function pair() {\n    var nameEl = document.getElementById(\'syncDeviceNameInput\'); var codeEl = document.getElementById(\'syncCodeInput\');\n    var name = (nameEl && nameEl.value.trim()) || cfg.deviceName; var code = (codeEl && codeEl.value.replace(/\\D/g, \'\')) || \'\';\n    if (code && code.length !== 6) { showToast(\'كود الاقتران يجب أن يكون 6 أرقام\', \'error\'); return; }\n    renderStatus(\'جارٍ الربط...\');\n    try {\n      var platform = \'web\'; try { if (window.AndroidBridge && window.AndroidBridge.getPlatform && window.AndroidBridge.getPlatform() === \'android\') platform = \'android\'; } catch (e) {}\n      var res = await api(\'/api/pair\', \'POST\', { deviceName: name, platform: platform, code: code }, true);\n      cfg.token = res.token || \'\'; cfg.deviceId = res.deviceId || \'\'; cfg.workspaceId = res.workspaceId || \'\'; cfg.deviceName = name; cfg.cursor = 0; cfg.enabled = true; cfg.role = res.role || \'member\';\n      lsSet(\'syncToken\', cfg.token); lsSet(\'syncDeviceId\', cfg.deviceId); lsSet(\'syncWorkspaceId\', cfg.workspaceId); lsSet(\'syncDeviceName\', name); lsSet(\'syncCursor\', \'0\'); lsSet(\'syncEnabled\', \'1\'); lsSet(\'syncRole\', cfg.role);\n      snapshot = takeSnapshot();\n      if (res.pairCode) { await seedAll(); await syncNow({ snapshot: true }); showToast(\'✅ تم إنشاء مساحة مزامنة — كود إضافة جهاز آخر: \' + res.pairCode, \'success\'); }\n      else { await syncNow({ snapshot: true }); showToast(\'✅ تم ربط هذا الجهاز بالمزامنة\', \'success\'); }\n      renderCard();\n    } catch (e) {\n      var msg = e.status === 404 ? \'كود غير صحيح\' : e.status === 410 ? \'الكود منتهي — اطلب كوداً جديداً\' : e.status === 429 ? (\'محاولات كثيرة — حاول بعد \' + Math.max(1, Math.ceil(((e.data && e.data.retryAfter) || 60) / 60)) + \' دقيقة\') : (e.message || e);\n      renderStatus(\'فشل الربط: \' + msg, true); showToast(\'تعذّر الربط: \' + msg, \'error\');\n    }\n  }\n\n  async function newCode() { if (!cfg.token) return; try { var res = await api(\'/api/pair/code\', \'POST\', {}); showToast(\'🔑 كود إضافة جهاز آخر: \' + res.pairCode + \' (صالح 24 ساعة)\', \'success\'); var info = document.getElementById(\'syncInfo\'); if (info) info.textContent = \'كود الجهاز الجديد: \' + res.pairCode; } catch (e) { showToast(\'تعذّر إنشاء الكود: \' + (e.message || e), \'error\'); } }\n  function unpair() { cfg.enabled = false; cfg.token = \'\'; cfg.deviceId = \'\'; cfg.workspaceId = \'\'; cfg.cursor = 0; cfg.role = \'member\'; lsSet(\'syncEnabled\', \'0\'); lsSet(\'syncToken\', \'\'); lsSet(\'syncDeviceId\', \'\'); lsSet(\'syncWorkspaceId\', \'\'); lsSet(\'syncCursor\', \'0\'); lsSet(\'syncRole\', \'member\'); saveOutbox([]); snapshot = takeSnapshot(); renderCard(); showToast(\'تم فصل الجهاز عن المزامنة (بياناتك المحلية لم تُمسّ)\'); }\n  function openDashboard() { if (!cfg.enabled || !cfg.token) { showToast(\'اربط الجهاز أولاً\', \'error\'); return; } var base = cfg.url.replace(/\\/+$/, \'\'); var url = base + \'/dashboard?token=\' + encodeURIComponent(cfg.token) + \'&base=\' + encodeURIComponent(base); try { if (window.AndroidBridge && window.AndroidBridge.openExternal) { window.AndroidBridge.openExternal(url); return; } } catch (e) {} window.open(url, \'_blank\'); }\n\n  function cardHtml() {\n    return \'\' +\n      \'<div class="card" id="syncCard">\' +\n      \'  <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;"><span style="font-size:1.3rem;">☁️</span><strong style="flex:1;">المزامنة والنسخ السحابي</strong><span id="syncStatusBadge" style="font-size:0.75rem;font-weight:700;padding:3px 8px;border-radius:20px;background:var(--background);color:var(--text-muted);">غير مربوطة</span></div>\' +\n      \'  <p style="color:var(--text-muted);font-size:0.8rem;margin:0 0 10px;">يرفع أي تغيير تلقائيًا للسحابة ويزامن الأجهزة الأخرى. يعمل أيضًا بشكل دوري في الخلفية عند إغلاق التطبيق (Android).</p>\' +\n      \'  <div id="syncPairBox">\' +\n      \'    <input type="text" id="syncDeviceNameInput" placeholder="اسم هذا الجهاز (مثال: كاشير 1)" maxlength="40" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.88rem;box-sizing:border-box;background:var(--card-bg);color:var(--text-main);margin-bottom:8px;">\' +\n      \'    <input type="text" id="syncCodeInput" inputmode="numeric" maxlength="6" placeholder="كود الاقتران (اتركه فارغاً لإنشاء مساحة جديدة)" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.88rem;box-sizing:border-box;background:var(--card-bg);color:var(--text-main);text-align:center;letter-spacing:3px;margin-bottom:8px;">\' +\n      \'    <button type="button" class="btn btn-success" style="width:100%;" onclick="window.__syncPair()">🔗 ربط / إنشاء مساحة مزامنة</button>\' +\n      \'  </div>\' +\n      \'  <div id="syncPairedBox" style="display:none;">\' +\n      \'    <div style="font-size:0.82rem;">الجهاز مربوط: <strong id="syncWho"></strong></div>\' +\n      \'    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">\' +\n      \'      <button type="button" class="btn-sm btn-outline" style="width:auto;" onclick="window.__syncNow()">🔄 مزامنة الآن</button>\' +\n      \'      <button type="button" class="btn-sm btn-outline" style="width:auto;" onclick="window.__syncNewCode()">🔑 كود جهاز جديد</button>\' +\n      \'      <button type="button" class="btn-sm btn-outline" style="width:auto;" onclick="window.__syncOpenDashboard()">🖥️ لوحة التحكم</button>\' +\n      \'      <button type="button" class="btn-sm" style="width:auto;background:var(--danger);color:#fff;" onclick="window.__syncUnpair()">⏏️ فصل الجهاز</button>\' +\n      \'    </div>\' +\n      \'    <div id="syncInfo" style="font-size:0.78rem;color:var(--text-muted);margin-top:8px;"></div>\' +\n      \'  </div></div>\';\n  }\n\n  function renderStatus(extra, isError) {\n    var badge = document.getElementById(\'syncStatusBadge\'); var info = document.getElementById(\'syncInfo\'); if (!badge) return;\n    var pending = outboxCount();\n    if (!cfg.token) { badge.textContent = \'غير مربوطة\'; badge.style.background = \'var(--background)\'; badge.style.color = \'var(--text-muted)\'; return; }\n    if (extra) { badge.textContent = extra; badge.style.background = isError ? \'var(--danger-light, #fee2e2)\' : \'var(--background)\'; badge.style.color = isError ? \'var(--danger)\' : \'var(--text-muted)\'; }\n    else { badge.textContent = pending ? (\'معلّق: \' + pending) : \'متصلة\'; badge.style.background = pending ? \'rgba(245,158,11,0.15)\' : \'var(--success-light, #dcfce7)\'; badge.style.color = pending ? \'#b45309\' : \'var(--success)\'; }\n    if (info) { var last = ls(\'syncLastAt\', \'\'); info.textContent = (last ? \'آخر مزامنة: \' + new Date(last).toLocaleString(\'ar-EG-u-nu-latn\') : \'لم تتم مزامنة بعد\') + (pending ? \' • \' + pending + \' تغيير بانتظار الرفع\' : \'\') + (cfg.role === \'admin\' ? \' • مدير\' : \'\'); }\n  }\n\n  function renderCard() {\n    var pairBox = document.getElementById(\'syncPairBox\'); var pairedBox = document.getElementById(\'syncPairedBox\'); var who = document.getElementById(\'syncWho\'); var nameInput = document.getElementById(\'syncDeviceNameInput\');\n    if (!pairBox || !pairedBox) return;\n    var paired = !!cfg.token; pairBox.style.display = paired ? \'none\' : \'\'; pairedBox.style.display = paired ? \'\' : \'none\';\n    if (nameInput && !nameInput.value) nameInput.value = cfg.deviceName;\n    if (who) who.textContent = cfg.deviceName + (cfg.workspaceId ? \' • مساحة \' + cfg.workspaceId.slice(0, 8) : \'\') + (cfg.role === \'admin\' ? \' • مدير\' : \'\');\n    renderStatus();\n  }\n\n  function mountCard() {\n    var settings = document.getElementById(\'settings\'); if (!settings || document.getElementById(\'syncCard\')) return !!document.getElementById(\'syncCard\');\n    var heads = settings.querySelectorAll(\'h2\'); var target = null; for (var i = 0; i < heads.length; i++) { if ((heads[i].textContent || \'\').indexOf(\'النسخ الاحتياطي\') !== -1) { target = heads[i]; break; } }\n    var holder = document.createElement(\'div\'); holder.innerHTML = cardHtml(); var card = holder.firstElementChild; if (!card) return false;\n    if (target && target.parentNode === settings) settings.insertBefore(card, target); else settings.insertBefore(card, settings.firstChild);\n    renderCard(); return true;\n  }\n\n  function patchSaveData() {\n    if (typeof window.saveData !== \'function\' || window.__syncSavePatched) return !!window.__syncSavePatched;\n    window.__syncSavePatched = true; var original = window.saveData;\n    window.saveData = function () {\n      var result = original.apply(this, arguments);\n      var after = function (value) { if (cfg.enabled && cfg.token) { try { if (applying) { snapshot = takeSnapshot(); snapshotReady = true; } else if (snapshotReady) { collectChanges(); renderStatus(); } } catch (e) { console.warn(\'sync diff:\', e); } if (snapshotReady) scheduleSync(); } return value; };\n      if (result && typeof result.then === \'function\') return result.then(after); return after(result);\n    }; return true;\n  }\n\n  window.__syncPair = pair; window.__syncNow = function () { syncNow({ snapshot: true }); }; window.__syncNewCode = newCode; window.__syncUnpair = unpair; window.__syncOpenDashboard = openDashboard;\n  window.__syncBackgroundTick = function () { if (cfg.enabled && cfg.token) return syncNow({ silent: true, snapshot: false }); };\n  window.__syncPushSnapshot = function () { return pushSnapshot(true); };\n  window.__syncGetConfig = function () { return { enabled: cfg.enabled, url: cfg.url, token: cfg.token, deviceId: cfg.deviceId, workspaceId: cfg.workspaceId, role: cfg.role, cursor: cfg.cursor, outbox: outboxCount() }; };\n\n  function boot() {\n    if (!patchSaveData()) { setTimeout(boot, 500); return; }\n    mountCard();\n    var startSync = function () {\n      if (!cfg.enabled || !cfg.token) return;\n      setTimeout(function () { if (snapshotReady) syncNow({ silent: true }).catch(function () {}); }, 3000);\n      setInterval(function () { if (cfg.enabled && cfg.token && snapshotReady) syncNow({ silent: true }).catch(function () {}); }, 45000);\n      setInterval(function () { if (cfg.enabled && cfg.token && snapshotReady) pushSnapshot(false).catch(function () {}); }, 10 * 60 * 1000);\n    };\n    var finishBoot = function (snap) { snapshot = snap || takeSnapshot(); snapshotReady = true; startSync(); renderStatus(); };\n    if (typeof takeSnapshotAsync === \'function\') {\n      setTimeout(function () { takeSnapshotAsync().then(finishBoot).catch(function () { finishBoot(null); }); }, 1200);\n    } else {\n      setTimeout(function () { finishBoot(takeSnapshot()); }, 1200);\n    }\n    window.addEventListener(\'online\', function () { if (cfg.enabled && cfg.token && snapshotReady) syncNow({ silent: true }).catch(function () {}); });\n    document.addEventListener(\'visibilitychange\', function () { if (!document.hidden && cfg.enabled && cfg.token && snapshotReady) syncNow({ silent: true }).catch(function () {}); });\n  }\n  if (document.readyState === \'loading\') document.addEventListener(\'DOMContentLoaded\', function () { setTimeout(boot, 300); }); else setTimeout(boot, 300);\n})();';
+  html = html.slice(0, si) + syncReplacement + html.slice(se + 5);
+})();
+
+// Accelerated partial repayment and early final settlement (generated bundle only).
+html = patchInstallmentEarlySettlement(html);
+
+// Startup fix: render active page after data loads (prevents blank dashboard on launch)
+html = html.replace(
+  "initializeData().then(() => {\r\n        try { purgeExpiredRecycleBin(); } catch (e) { /* تجاهل */ }\r\n        try { renderRecycleBinCount(); } catch (e) { /* تجاهل */ }\r\n    });",
+  "function repairAccountOpeningBalances() {\r\n        var KEY = '__account_opening_balance_v1__';\r\n        try { if (localStorage.getItem(KEY)) return 0; } catch (e) { }\r\n        var changed = 0;\r\n        try {\r\n            var post = BusinessLogic.postTransaction.bind(BusinessLogic);\r\n            accounts.forEach(function (a) {\r\n                if (!a || !(Number(a.balance) > 0)) return;\r\n                var exists = transactions.some(function (t) { return t && t.sourceType === 'account_opening' && String(t.sourceId) === String(a.id); });\r\n                if (exists) return;\r\n                var t = post({ type: 'opening_balance', amount: Number(a.balance), accountId: a.id, notes: 'رصيد افتتاحي — ' + (a.name || ''), sourceType: 'account_opening', sourceId: String(a.id), operationType: 'create', date: a.createdAt || new Date().toISOString() });\r\n                if (t) changed += 1;\r\n            });\r\n            if (changed) saveData();\r\n        } catch (e) { console.warn('account opening backfill failed', e); }\r\n        try { localStorage.setItem(KEY, '1'); } catch (e) { }\r\n        window.__accountOpeningRepairCount = changed;\r\n        return changed;\r\n    }\r\n\r\n    initializeData().then(() => {\r\n        try { purgeExpiredRecycleBin(); } catch (e) { /* تجاهل */ }\r\n        try { renderRecycleBinCount(); } catch (e) { /* تجاهل */ }\r\n        try { if (typeof repairSplitLegAccounts === 'function') repairSplitLegAccounts(); } catch (e) { console.warn('split leg repair failed', e); }\r\n        try { repairAccountOpeningBalances(); } catch (e) { console.warn('account opening repair failed', e); }\r\n        try { var __ap = document.querySelector('.page.active-page'); if (__ap && typeof renderPageById === 'function') renderPageById(__ap.id); } catch (e) { console.warn('initial render failed', e); }\r\n    });"
+);
+
+if (html.indexOf('function repairAccountOpeningBalances() {') === -1) {
+  html = repOnce(html, '    function getNextContractNo() {',
+`    function repairAccountOpeningBalances() {
+        var KEY = '__account_opening_balance_v1__';
+        try { if (localStorage.getItem(KEY)) return 0; } catch (e) { }
+        try { localStorage.setItem(KEY, '1'); } catch (e) { }
+        return 0;
+    }
+
+    function getNextContractNo() {`,
+    'account opening repair insert');
+  html = repOnce(html, '    initializeData().then(() => {',
+`    initializeData().then(() => {
+        try { repairAccountOpeningBalances(); } catch (e) { console.warn('account opening repair failed', e); }
+        try { var __ap = document.querySelector('.page.active-page'); if (__ap && typeof renderPageById === 'function') renderPageById(__ap.id); } catch (e) { console.warn('initial render failed', e); }`,
+    'account opening repair call');
+}
+
+html = patchArabonArchive(html);
+
+// Harden renderProducts against malformed records
+function replaceAnyEol(str, from, to) {
+  if (str.includes(from)) return str.replace(from, to);
+  const crlfFrom = from.replace(/\n/g, '\r\n'), crlfTo = to.replace(/\n/g, '\r\n');
+  if (str.includes(crlfFrom)) return str.replace(crlfFrom, crlfTo);
+  const lfFrom = from.replace(/\r\n/g, '\n'), lfTo = to.replace(/\r\n/g, '\n');
+  if (str.includes(lfFrom)) return str.replace(lfFrom, lfTo);
+  return str;
+}
+html = replaceAnyEol(html, 
+  "                '<div><span class=\"text-muted\">💰 شراء</span><br><strong>' + p.costPrice.toLocaleString('ar-EG-u-nu-latn') + ' ج</strong></div>' +\r\n                '<div><span class=\"text-muted\">📦 مصروفات</span><br><strong>' + (p.expenses || 0).toLocaleString('ar-EG-u-nu-latn') + ' ج</strong></div>' +\r\n                '<div><span class=\"text-muted\">💵 بيع</span><br><strong>' + p.sellPrice.toLocaleString('ar-EG-u-nu-latn') + ' ج</strong></div>' +\r\n                '<div><span class=\"text-muted\">' + (profit >= 0 ? '📈 ربح' : '📉 خسارة') + '</span><br><strong class=\"' + profitColor + '\">' + profit.toLocaleString('ar-EG-u-nu-latn') + ' ج (' + profitPct + '%)</strong></div>' +",
+  "                '<div><span class=\"text-muted\">💰 شراء</span><br><strong>' + (Number(p.costPrice)||0).toLocaleString('ar-EG-u-nu-latn') + ' ج</strong></div>' +\r\n                '<div><span class=\"text-muted\">📦 مصروفات</span><br><strong>' + (Number(p.expenses)||0).toLocaleString('ar-EG-u-nu-latn') + ' ج</strong></div>' +\r\n                '<div><span class=\"text-muted\">💵 بيع</span><br><strong>' + (Number(p.sellPrice)||0).toLocaleString('ar-EG-u-nu-latn') + ' ج</strong></div>' +\r\n                '<div><span class=\"text-muted\">' + (profit >= 0 ? '📈 ربح' : '📉 خسارة') + '</span><br><strong class=\"' + profitColor + '\">' + (Number(profit)||0).toLocaleString('ar-EG-u-nu-latn') + ' ج (' + profitPct + '%)</strong></div>' +"
+);
+
+// One-time repair: cash legs of split payments must never sit in a bank account.
+const bodyIdx = html.lastIndexOf('</body>');
+if (bodyIdx < 0) throw new Error('body end not found');
+html = html.slice(0, bodyIdx) + [
+  '<script>',
+  'function repairSplitLegAccounts() {',
+  "  var KEY = '__split_leg_account_fix_v1__';",
+  '  try { if (localStorage.getItem(KEY)) return 0; } catch (e) { }',
+  '  var changed = 0;',
+  '  var defId = (typeof BusinessLogic !== \'undefined\' && BusinessLogic.defaultAccountId) ? BusinessLogic.defaultAccountId() : null;',
+  '  var bankAccs = (typeof accounts !== \'undefined\' ? accounts : []).filter(function (a) { return a && !a.archived && (a.type === \'bank\' || a.type === \'vodafone\'); });',
+  '  (typeof transactions !== \'undefined\' ? transactions : []).forEach(function (t) {',
+  '    var sid = String((t && t.sourceId) || \'\');',
+  '    if (!/_[cb]$/.test(sid)) return;',
+  '    var a = null;',
+  '    (typeof accounts !== \'undefined\' ? accounts : []).some(function (x) { if (x && x.id == t.accountId) { a = x; return true; } return false; });',
+  '    if (!a) return;',
+  '    if (sid.slice(-2) === \'_c\' && (a.type === \'bank\' || a.type === \'vodafone\') && defId != null) { t.accountId = defId; changed += 1; }',
+  '    else if (sid.slice(-2) === \'_b\' && a.type === \'cash\' && bankAccs.length === 1) { t.accountId = bankAccs[0].id; changed += 1; }',
+  '  });',
+  '  if (changed && typeof saveData === \'function\') saveData();',
+  '  try { localStorage.setItem(KEY, \'1\'); } catch (e) { }',
+  '  window.__splitLegRepairCount = changed;',
+  '  return changed;',
+  '}',
+  '</script>'
+].join('\n') + '\n' + html.slice(bodyIdx);
+
+fs.mkdirSync(path.dirname(target), { recursive: true });
+fs.writeFileSync(target, html, 'utf8');
+
+// حارس: لا نُخرج حزمة فيها سكربت محقون بخطأ صياغة (كان بيوقف قسم التسوية بصمت)
+(function validateInjectedModules() {
+  const startMarker = "<script>\n(function () {\n  'use strict';";
+  const ready = html.lastIndexOf('window.__esReady = true;');
+  const marks = [];
+  let idx = html.indexOf(startMarker);
+  while (idx >= 0) { marks.push(idx); idx = html.indexOf(startMarker, idx + 1); }
+  const start = marks.filter(m => m < ready).pop();
+  if (start == null || ready < 0) throw new Error('injected module: start/end marker not found');
+  const bodyStart = html.indexOf('>', start) + 1;
+  const end = html.indexOf('</script>', ready);
+  const code = html.slice(bodyStart, end);
+  try { new Function(code); }
+  catch (e) { throw new Error('injected module syntax error: ' + e.message); }
+})();
+
+const bridgeSrc = fs.readFileSync(path.join(apkDir, 'www', 'bridge.js'), 'utf8');
+const mainSrc = fs.readFileSync(path.join(apkDir, 'src', 'com', 'salesapp', 'manager', 'MainActivity.java'), 'utf8');
+const storeDbSrc = fs.readFileSync(path.join(apkDir, 'src', 'com', 'salesapp', 'manager', 'StoreDb.java'), 'utf8');
+const shimCall = bridgeSrc.indexOf('installDbStorageShim();');
+const patchStorageFn = bridgeSrc.indexOf('function patchStorage');
+
+const checks = [
+  ['Cairo local', html.includes('fonts/cairo.css')],
+  ['QR local', html.includes('vendor/html5-qrcode.min.js')],
+  ['bridge', html.includes('src="bridge.js"')],
+  ['sqlite shim markers', bridgeSrc.includes('__sqlite_migrated_v1__')
+    && bridgeSrc.includes('dbSetBatch') && bridgeSrc.includes('__dbStorageStats')
+    && bridgeSrc.includes('dbUseEnabled')],
+  ['sqlite shim before employee storage patch', shimCall !== -1 && patchStorageFn !== -1 && shimCall < patchStorageFn],
+  ['sqlite native bridge methods', ['dbReady', 'dbUseEnabled', 'setDbUseEnabled',
+    'dbGet', 'dbSet', 'dbRemove', 'dbClear', 'dbKeys', 'dbGetAll', 'dbSetBatch', 'dbStats']
+    .every(n => new RegExp('public\\s+(boolean|String)\\s+' + n + '\\s*\\(').test(mainSrc))],
+  ['sqlite kv store', storeDbSrc.includes('CREATE TABLE IF NOT EXISTS')
+    && storeDbSrc.includes('key TEXT PRIMARY KEY')
+    && storeDbSrc.includes('value TEXT NOT NULL')
+    && storeDbSrc.includes('updated_at INTEGER NOT NULL')
+    && storeDbSrc.includes('setBatch')],
+  ['sqlite kill switch', mainSrc.includes('setDbUseEnabled') && storeDbSrc.includes('PREF_ENABLED')],
+  ['no googleapis css', !/fonts\.googleapis\.com\/css2/.test(html)],
+  ['no remote QR script', !/script src="https:\/\/unpkg\.com/.test(html)],
+  ['commission rate history', html.includes('commissionRateAt') && html.includes('commissionRateHistoryV1')],
+  ['undo button removed', !html.includes('id="undoBtn"')],
+  ['undo engine removed', !/setUndoLabel|undoLastAction|__undoStack|__undoSuppress|__undoLastSnap|__undoPendingLabel|__undoReady|UNDO_MAX|recordUndoPoint|refreshUndoButton/.test(html)],
+  ['undo toast links removed', !html.includes("actionLabel: '↩️ تراجع'") && !html.includes("undo: '↩️ تراجع'")],
+  ['backup helpers kept', html.includes('function snapshotAll') && html.includes('function restoreAllSnap') && html.includes('function refreshAllViews')],
+  ['global search removed', !html.includes('globalSearchBtn') && !/openGlobalSearch|runGlobalSearch|gsResults/.test(html)],
+  ['app renamed', html.includes('<title>إدارة المشروع</title>') && html.includes('<div class="app-title">إدارة المشروع</div>') && !html.includes('إدارة المبيعات') && !html.includes('الإدارة المحاسبية للموبايلات')],
+  ['settings collapse button', html.includes("btn.id = 'settingsCollapseBtn'") && html.includes('settings-section-arrow')],
+  ['voice assistant removed', !/voiceFab|voicePanel|VoiceAssistant|__voiceResult|__voiceError|__voiceListening|__voicePartial|voiceAssistantMuted|SpeechRecognition|speechSynthesis|SpeechSynthesisUtterance/.test(html)],
+  ['daily summary patch', html.indexOf("box.id = 'dailySummaryCard'") !== -1
+    && /setDailySummary/.test(html) && /sendDailySummaryNow/.test(html)
+    && /function getDailySummaryData/.test(html)],
+  ['manual button opens whatsapp directly', html.indexOf('window.__openWhatsAppNow') !== -1
+    && html.indexOf('A.openWhatsAppNow') !== -1
+    && html.indexOf('window.__openWhatsAppNow();') !== -1
+    && html.indexOf('📲 فتح واتساب') !== -1],
+  ['compact summary sections', html.indexOf('📈 الحركة اليومية') !== -1
+    && html.indexOf('💸 المصروفات') !== -1
+    && html.indexOf('🏦 الوضع المالي') !== -1
+    && html.indexOf('📋 المديونيات') !== -1
+    && html.indexOf('🕒 آخر تحديث:') !== -1
+    && html.indexOf('window.__dailySummaryStats') !== -1
+    && html.indexOf('ℹ️ حركات اليوم أعلاه') === -1
+    && html.indexOf("out.push('📈 صافي التدفق النقدي") === -1],
+  ['aging buckets removed', html.indexOf('📊 أعمار المديونية:') === -1
+    && html.indexOf('var ag = fin && fin.aging') === -1],
+  ['security controls', html.indexOf('hideAmountsInNotification') !== -1
+    && html.indexOf('autoLockMinutes') !== -1
+    && html.indexOf('BusinessLogic.reconcile()') !== -1],
+  ['daily summary uses app data', html.indexOf('getDailySummaryData({ from: null, to: null })') !== -1],
+  ['daily summary includes installment alerts', html.indexOf('🚨 العملاء المتأخرون') !== -1
+    && html.indexOf('⏰ عملاء مستحقون قريباً') !== -1
+    && html.indexOf('installmentAlerts()') !== -1
+    && html.indexOf('getInstSchedule(inst)') !== -1],
+  ['exact installment wording kept', html.indexOf("'يستحق غداً'") !== -1
+    && html.indexOf("'يستحق بعد ' + x.days + ' ' + dayWord(x.days)") !== -1],
+  ['daily summary requested layout', html.indexOf('getArabonTotals(a)') !== -1
+    && html.indexOf('merchantBalanceParts(m.id).balance') !== -1
+    && html.indexOf('installmentRemaining(i)') !== -1
+    && html.indexOf('var paidSlot = Number(slot.paidAmount)') !== -1
+    && html.indexOf("' إلى ' + arabicDate(c.to)") !== -1
+    && html.indexOf("row('الإجمالي'") !== -1
+    && html.indexOf("row('عربون العملاء'") !== -1
+    && html.indexOf('اجمالي العربون') === -1
+    && html.indexOf("out.push('🏪 مديونية التجار:") === -1
+    && html.indexOf('🧾 بقية مصروفات الفترة:') === -1
+    && html.indexOf('اجمالي مصروفات :') === -1
+    && html.indexOf('خطوة الإرسال الأخيرة') === -1
+    && html.indexOf('dailySummaryFrom') !== -1
+    && html.indexOf('dailySummaryTo') !== -1],
+  ['no duplicated liquidity line', (html.match(/row\('إجمالي السيولة', num0\(d\.cash\)/g) || []).length === 1],
+  ['split account selects filtered', html.includes("activeAccs.filter(a => a.type === 'cash')")
+    && html.includes("activeAccs.filter(a => (a.type === 'bank' || a.type === 'vodafone'))")
+    && html.includes('bankAccOpts')],
+  ['split leg account validation', html.includes('splitLegAccountsValid')
+    && (html.match(/splitLegAccountsValid\(cashAccountId, bankAccountId, cash, bank\)/g) || []).length >= 7],
+  ['opening stock split validation', html.indexOf('حساب الكاش المختار غير صحيح') !== -1
+    && html.indexOf('اختر حساب بنك/فودافون صحيحاً للمبلغ البنكي') !== -1],
+  ['split leg repair', html.indexOf('__split_leg_account_fix_v1__') !== -1],
+  ['monthly obligations settings', html.indexOf("var KEY_OBLIGATIONS = 'dailySummaryObligations'") !== -1
+    && html.indexOf('💳 الالتزامات والجمعيات الشهرية') !== -1
+    && html.indexOf('id="obligationAddBtn"') !== -1
+    && html.indexOf('✅ سدّدت الشهر') !== -1
+    && html.indexOf('function renderObligations') !== -1],
+  ['monthly obligations alert', html.indexOf('💳 التزامات وجمعيات مستحقة') !== -1
+    && html.indexOf('function obligationAlerts') !== -1
+    && html.indexOf('function obligationPhrase') !== -1
+    && html.indexOf('paidMonth === mk') !== -1
+    && html.indexOf('diff <= 3') !== -1
+    && html.indexOf('Math.min(o.day, maxDay)') !== -1
+    && html.indexOf("'متأخرة يومين'") !== -1],
+  ['notification headline fields', html.indexOf('netFlow: p.netFlow') !== -1
+    && html.indexOf('lateCount: p.lateCount') !== -1],
+  ['daily summary contact picker', html.indexOf('dailySummaryPickBtn') !== -1
+    && html.indexOf('dailySummaryClearBtn') !== -1
+    && html.indexOf('__pickContactNative(\'none\')') !== -1
+    && html.indexOf('__fillContactPhone(\'dailySummaryRecipient\'') !== -1],
+  ['daily summary card pinned to top', html.indexOf('anchor.nextSibling') !== -1],
+  ['all collapse buttons unified', html.indexOf('cat.open = true') !== -1
+    && html.indexOf("cat.addEventListener('toggle'") !== -1
+    && html.indexOf('__settingsCategoriesAlways') === -1],
+  ['daily summary section is foldable', html.indexOf('dailySummaryHeader') !== -1
+    && html.indexOf('dailySummaryBody') !== -1
+    && html.indexOf('setCardCollapsed') !== -1],
+  ['daily summary header stays tappable on master collapse', html.indexOf("c.id === 'dailySummaryCard'") !== -1
+    && html.indexOf("window.__refreshSettingsMaster = refreshMaster") !== -1
+    && html.indexOf("window.__refreshSettingsMaster === 'function'") !== -1],
+  ['categories button stays visible by name on master collapse', html.indexOf("c.tagName === 'DETAILS' && c.querySelector('summary')") !== -1
+    && html.indexOf('c.open = !v;') !== -1],
+  ['startup renders active page after data load', html.indexOf("var __ap = document.querySelector('.page.active-page'); if (__ap && typeof renderPageById === 'function') renderPageById(__ap.id);") !== -1],
+  ['renderProducts hardened against missing numeric fields', html.indexOf("(Number(p.costPrice)||0).toLocaleString('ar-EG-u-nu-latn')") !== -1
+    && html.indexOf("(Number(p.sellPrice)||0).toLocaleString('ar-EG-u-nu-latn')") !== -1],
+  ['split toggle single-fire patch', html.indexOf('id="prodSplitToggle" onchange="toggleProdSplit()"') !== -1
+    && html.indexOf('onclick="event.preventDefault(); event.stopPropagation(); var cb=') !== -1
+    && html.indexOf('id="prodSplitToggle" style=') === -1],
+  ['opening stock split auto-detect patch', html.indexOf('if (!openingSplitOn && (openingCash > 0 || openingBank > 0)) openingSplitOn = true;') !== -1],
+  ['bundle version 1.12.1 patch', html.indexOf('v1.12.1') !== -1
+    && html.indexOf("let version = '1.12.1';") !== -1],
+  ['dated account opening balance', html.indexOf("type: 'opening_balance', amount: balance, accountId: newAccountId") !== -1
+    && html.indexOf("sourceType: 'account_opening'") !== -1
+    && html.indexOf('createdAt: createdAt') !== -1],
+  ['opening balance keeps balances single-counted', html.indexOf("if (t.type === 'opening_balance' && t.sourceType !== 'account_opening')") !== -1
+    && (html.match(/let isIn = INCOME_TRANS_TYPES\.includes\(t\.type\) \|\| isOpening;/g) || []).length >= 3],
+  ['opening balance backfill', html.indexOf('function repairAccountOpeningBalances()') !== -1
+    && html.indexOf('__account_opening_balance_v1__') !== -1],
+  ['arabon paid contracts archived', html.indexOf('function syncArabonArchive(a)') !== -1
+    && html.indexOf('__arabon_archive_v1__') !== -1
+    && html.indexOf('syncArabonArchive(linkedArabon);') !== -1
+    && html.indexOf('syncArabonArchive(newArabon);') !== -1
+    && html.indexOf('<option value="archived">📦 الأرشيف</option>') !== -1
+    && html.indexOf('window.unarchiveArabonSale') !== -1],
+];
+
+console.log('index.html written: ' + target);
+console.log('size: ' + fs.statSync(target).size + ' bytes (source ' + before.length + ' chars)');
+for (const [name, ok] of checks) console.log((ok ? 'OK   ' : 'FAIL ') + name);
+if (checks.some(c => !c[1])) process.exit(2);
