@@ -680,7 +680,38 @@
 }
 .modal-icon { font-size:1.5rem; }
 .modal-body { font-size:0.95rem; line-height:1.7; margin-bottom:20px; }
-#modalMessage { white-space:pre-line; } /* يحفظ أسطر معاينة تسوية الـ78 دون دمجها في سطر واحد */
+#modalMessage { white-space:pre-line; }
+/* ─── شاشة معاينة تسوية قاعدة الـ78: بطاقات بأرقام كبيرة ─── */
+.rule78-overlay { position:fixed; inset:0; background:rgba(0,0,0,.62); display:none; align-items:center; justify-content:center; z-index:12000; padding:14px; }
+.rule78-overlay.show { display:flex; }
+.rule78-sheet { width:min(600px,100%); max-height:92vh; overflow:auto; background:var(--card-bg,#fff); color:var(--text-main,#111); border-radius:18px; padding:18px; box-shadow:0 24px 70px rgba(0,0,0,.4); }
+.rule78-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px; }
+.rule78-title { font-size:1.12rem; font-weight:800; }
+.rule78-close { background:transparent; border:none; color:var(--text-muted,#64748b); font-size:1.4rem; cursor:pointer; padding:0 6px; }
+.rule78-sub { font-size:.8rem; color:var(--text-muted,#64748b); margin-bottom:14px; }
+.rule78-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.rule78-card { border:1px solid var(--border,#cbd5e1); border-radius:14px; padding:12px; background:var(--card-bg-2,rgba(127,127,127,.06)); }
+.rule78-label { font-size:.76rem; color:var(--text-muted,#64748b); margin-bottom:6px; }
+.rule78-value { font-size:1.5rem; font-weight:800; direction:ltr; text-align:right; letter-spacing:.2px; }
+.rule78-card.discount { border-color:var(--warning,#f59e0b); }
+.rule78-card.discount .rule78-value { color:var(--warning,#f59e0b); }
+.rule78-card.due { background:var(--primary,#2563eb); border-color:var(--primary,#2563eb); color:#fff; }
+.rule78-card.due .rule78-label { color:rgba(255,255,255,.85); }
+.rule78-card.due .rule78-value { font-size:1.85rem; color:#fff; }
+.rule78-formula { margin-top:12px; padding:10px 12px; border-radius:12px; background:rgba(127,127,127,.08); font-size:.95rem; font-weight:700; }
+.rule78-warning { margin-top:10px; padding:10px 12px; border-radius:12px; background:rgba(245,158,11,.12); color:var(--warning,#b45309); font-size:.82rem; line-height:1.7; }
+.rule78-form { margin-top:14px; display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.rule78-form label { font-size:.78rem; color:var(--text-muted,#64748b); display:block; }
+.rule78-form input, .rule78-form select { width:100%; margin-top:4px; padding:10px; border-radius:10px; border:1px solid var(--border-strong,#94a3b8); background:var(--card-bg,#fff); color:var(--text-main,#111); font-size:.95rem; box-sizing:border-box; }
+.rule78-form .rule78-full { grid-column:1 / -1; }
+.rule78-split { margin-top:10px; }
+.rule78-split > summary { cursor:pointer; font-size:.82rem; color:var(--primary,#2563eb); font-weight:700; }
+.rule78-split-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
+.rule78-approve { display:flex; align-items:center; gap:8px; margin-top:14px; font-size:.85rem; font-weight:700; cursor:pointer; }
+.rule78-approve input { width:18px; height:18px; accent-color:var(--success,#16a34a); }
+.rule78-actions { display:flex; gap:10px; margin-top:14px; }
+.rule78-actions button { flex:1; padding:12px; font-size:.95rem; font-weight:800; border-radius:10px; border:none; min-height:44px; }
+@media (max-width:420px) { .rule78-grid, .rule78-form, .rule78-split-grid { grid-template-columns:1fr; } .rule78-value { font-size:1.3rem; } }
 .modal-body input {
     width:100%; padding:10px 14px; margin-top:10px;
     border:2px solid var(--border-strong); border-radius:10px;
@@ -2799,6 +2830,39 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         <div class="modal-footer">
             <button id="modalCancelBtn" class="btn-sm" style="background:var(--border);color:var(--text-main);border:none;" onclick="window._closeModal?.(null)">إلغاء</button>
             <button id="modalConfirmBtn" class="btn-sm btn-success" style="border:none;" onclick="window._confirmModal?.()">تأكيد</button>
+        </div>
+    </div>
+</div>
+
+<!-- معاينة تسوية قاعدة الـ78: بطاقات بأرقام كبيرة وتأكيد صريح داخل نفس الشاشة -->
+<div id="rule78Overlay" class="rule78-overlay" onclick="window.rule78CloseOverlay?.()">
+    <div class="rule78-sheet" onclick="event.stopPropagation()">
+        <div class="rule78-head">
+            <span class="rule78-title">📐 معاينة تسوية بقاعدة الـ78</span>
+            <button type="button" class="rule78-close" onclick="window.rule78CloseOverlay?.()">✕</button>
+        </div>
+        <div class="rule78-sub">راجع الأرقام ثم أكّد التنفيذ — لا يُحفظ أي شيء قبل التأكيد.</div>
+        <div id="rule78Cards" class="rule78-grid"></div>
+        <div id="rule78Formula" class="rule78-formula"></div>
+        <div id="rule78Warning" class="rule78-warning" style="display:none;"></div>
+        <div class="rule78-form">
+            <label>💰 المبلغ المطلوب<input type="number" step="0.01" id="rule78Amount"></label>
+            <label>📅 تاريخ الدفع<input type="date" id="rule78Date"></label>
+            <label class="rule78-full">🏦 الحساب<select id="rule78Account"></select></label>
+        </div>
+        <details class="rule78-split">
+            <summary>💰💵 تقسيم كاش + بنك (اختياري)</summary>
+            <div class="rule78-split-grid">
+                <label>💵 المبلغ كاش<input type="number" step="0.01" id="rule78CashAmount" oninput="window.rule78SyncSplit?.('cash')"></label>
+                <label>🏦 الحساب كاش<select id="rule78CashAccount"></select></label>
+                <label>💵 المبلغ بنك<input type="number" step="0.01" id="rule78BankAmount" oninput="window.rule78SyncSplit?.('bank')"></label>
+                <label>🏦 الحساب البنكي<select id="rule78BankAccount"></select></label>
+            </div>
+        </details>
+        <label class="rule78-approve"><input type="checkbox" id="rule78Approve"> أؤكد تنفيذ التسوية وإغلاق العقد بالمبلغ الموضّح أعلاه</label>
+        <div class="rule78-actions">
+            <button class="btn-sm" style="background:var(--border);color:var(--text-main);" onclick="window.rule78CloseOverlay?.()">إلغاء</button>
+            <button class="btn-sm btn-success" onclick="window.rule78ConfirmOverlay?.()">✅ تأكيد التسوية</button>
         </div>
     </div>
 </div>
@@ -16452,65 +16516,107 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         }
     };
 
-    // تسوية مبكرة بقاعدة الـ78: معاينة بلا حفظ ثم تأكيد صريح ثم تنفيذ ذري.
+    // تسوية مبكرة بقاعدة الـ78: شاشة معاينة ببطاقات كبيرة وتأكيد صريح داخل نفس الشاشة.
     let rule78Busy = false;
-    window.rule78SettleContract = async (id) => {
+    let rule78State = null;
+    const rule78Money = v => Number(v || 0).toLocaleString('ar-EG-u-nu-latn', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ج';
+    window.rule78CloseOverlay = function () {
+        const ov = document.getElementById('rule78Overlay');
+        if (ov) ov.classList.remove('show');
+        rule78State = null;
+    };
+    function rule78FillAccounts(sel, includeEmpty) {
+        if (!sel) return;
+        sel.innerHTML = (includeEmpty ? '<option value="">🏦 بدون حساب</option>' : '') +
+            accounts.filter(a => !a.archived).map(a => '<option value="' + a.id + '">' +
+            (a.type === 'bank' ? '🏦 ' : a.type === 'vodafone' ? '📱 ' : '💵 ') +
+            (a.name || ('#' + a.id)) + '</option>').join('');
+    }
+    function rule78Card(label, value, cls) {
+        return '<div class="rule78-card ' + (cls || '') + '"><div class="rule78-label">' + label +
+            '</div><div class="rule78-value">' + value + '</div></div>';
+    }
+    window.rule78SyncSplit = function (which) {
+        const total = parseFloat(document.getElementById('rule78Amount').value) || 0;
+        const cashEl = document.getElementById('rule78CashAmount');
+        const bankEl = document.getElementById('rule78BankAmount');
+        if (which === 'cash') bankEl.value = Math.max(0, total - (parseFloat(cashEl.value) || 0)).toFixed(2);
+        else cashEl.value = Math.max(0, total - (parseFloat(bankEl.value) || 0)).toFixed(2);
+    };
+    window.rule78SettleContract = function (id) {
         if (rule78Busy) { showToast('تسوية جارية بالفعل، انتظر حتى تنتهي', 'error'); return; }
+        const q = BusinessLogic.quoteRule78Settlement(id);
+        if (!q.ok) {
+            showToast(q.message || (q.reason === 'disabled'
+                ? 'قاعدة الـ78 معطّلة من الإعدادات' : 'تعذر حساب التسوية: ' + q.reason), 'error');
+            return;
+        }
+        rule78State = { id: id, quote: q };
+        document.getElementById('rule78Cards').innerHTML = [
+            rule78Card('💰 المدفوع فعليًا', rule78Money(q.paidAmount)),
+            rule78Card('🧾 المتبقي على العقد', rule78Money(q.remainingBalance)),
+            rule78Card('📅 المتبقي من الأقساط', rule78Money(q.remainingFromSchedule)),
+            rule78Card('📊 إجمالي الفائدة', rule78Money(q.totalInterest)),
+            rule78Card('🎯 خصم التسوية (من الفائدة فقط)', rule78Money(q.discount), 'discount'),
+            rule78Card('✅ المطلوب بعد الخصم', rule78Money(q.amountDue), 'due')
+        ].join('');
+        document.getElementById('rule78Formula').textContent = '🧮 سطر الحساب: ' + q.formula;
+        const warn = document.getElementById('rule78Warning');
+        warn.textContent = q.warning || '';
+        warn.style.display = q.warning ? 'block' : 'none';
+        const amt = document.getElementById('rule78Amount');
+        amt.value = q.amountDue.toFixed(2);
+        amt.readOnly = !q.irregular;
+        document.getElementById('rule78Date').value = todayLocalKey();
+        rule78FillAccounts(document.getElementById('rule78Account'), true);
+        rule78FillAccounts(document.getElementById('rule78CashAccount'), false);
+        rule78FillAccounts(document.getElementById('rule78BankAccount'), false);
+        document.getElementById('rule78CashAmount').value = '';
+        document.getElementById('rule78BankAmount').value = '';
+        document.getElementById('rule78Approve').checked = false;
+        document.getElementById('rule78Overlay').classList.add('show');
+    };
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+            const ov = document.getElementById('rule78Overlay');
+            if (ov && ov.classList.contains('show')) window.rule78CloseOverlay();
+        }
+    });
+    window.rule78ConfirmOverlay = async function () {
+        if (!rule78State || rule78Busy) return;
+        const q = rule78State.quote;
+        const id = rule78State.id;
+        const amount = parseFloat(document.getElementById('rule78Amount').value);
+        if (!(amount > 0)) { showToast('أدخل مبلغًا صحيحًا', 'error'); return; }
+        if (!q.irregular && Math.abs(amount - q.amountDue) > 0.01) {
+            showToast('المبلغ محسوب بقاعدة الـ78 ولا يمكن تغييره', 'error'); return;
+        }
+        if (!document.getElementById('rule78Approve').checked) {
+            showToast('يجب تأكيد التنفيذ بوضع علامة ✓ قبل المتابعة', 'error'); return;
+        }
+        const cash = parseFloat(document.getElementById('rule78CashAmount').value) || 0;
+        const bank = parseFloat(document.getElementById('rule78BankAmount').value) || 0;
+        const split = cash > 0 || bank > 0;
         rule78Busy = true;
         try {
-            const q = BusinessLogic.quoteRule78Settlement(id);
-            if (!q.ok) {
-                showToast(q.message || (q.reason === 'disabled'
-                    ? 'قاعدة الـ78 معطّلة من الإعدادات' : 'تعذر حساب التسوية: ' + q.reason), 'error');
-                return;
-            }
-            const money = v => Number(v || 0).toLocaleString('ar-EG-u-nu-latn', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ج';
-            const legal = '⚠️ تنبيه قانوني: قاعدة الـ78 تميل للبائع، وقد تخالف المادتين 30 و31 من قانون حماية المستهلك 181 لسنة 2018. راجع المستشار القانوني قبل الاعتماد.';
-            const lines = [
-                '📐 معاينة تسوية بقاعدة الـ78 — لا يتم حفظ أي شيء الآن',
-                '💰 المدفوع فعليًا: ' + money(q.paidAmount),
-                '🧾 المتبقي على العقد: ' + money(q.remainingBalance),
-                '📅 المتبقي من الأقساط: ' + money(q.remainingFromSchedule),
-                '📊 إجمالي الفائدة: ' + money(q.totalInterest),
-                '🎯 خصم التسوية (من الفائدة فقط): ' + money(q.discount),
-                '✅ المطلوب بعد الخصم: ' + money(q.amountDue),
-                '🧮 سطر الحساب: ' + q.formula
-            ];
-            if (q.warning) lines.push('⚠️ ' + q.warning);
-            lines.push(legal);
-            const result = await showPaymentModal(lines.join('\n'), q.amountDue.toFixed(2), '📐 متابعة التسوية', {
-                showDate: true, defaultDate: todayLocalKey()
-            });
-            if (!result || !(result.amount > 0)) return;
-            if (!q.irregular && Math.abs(result.amount - q.amountDue) > 0.01) {
-                showToast('المبلغ محسوب بقاعدة الـ78 ولا يمكن تغييره؛ ألغِ واستخدم تحصيلًا عاديًا.', 'error');
-                return;
-            }
-            const ok = await showConfirmModal(
-                'تأكيد صريح بتنفيذ تسوية العقد #' + (q.contractNo || id) + '\n' +
-                'المطلوب: ' + money(q.irregular ? q.remainingBalance - q.discount : q.amountDue) + '\n' +
-                'الخصم من الفائدة فقط: ' + money(q.discount) + '\n' +
-                'ستُغلق الأقساط المتبقية كـ«مسوّاة» لا «مدفوعة».\n\n' + legal,
-                '⚠️ تأكيد تسوية قاعدة الـ78');
-            if (!ok) return;
             const res = BusinessLogic.applyRule78Settlement(id, {
-                approval: true, quote: q, date: result.date || todayLocalKey(),
-                accountId: result.accountId || null,
-                cashAmount: result.cashAmount || 0, bankAmount: result.bankAmount || 0,
-                cashAccountId: result.cashAccountId || null, bankAccountId: result.bankAccountId || null,
-                manualAmount: q.irregular ? result.amount : null
+                approval: true, quote: q,
+                date: document.getElementById('rule78Date').value || todayLocalKey(),
+                accountId: split ? null : (parseInt(document.getElementById('rule78Account').value, 10) || null),
+                cashAmount: cash, bankAmount: bank,
+                cashAccountId: split ? (parseInt(document.getElementById('rule78CashAccount').value, 10) || null) : null,
+                bankAccountId: split ? (parseInt(document.getElementById('rule78BankAccount').value, 10) || null) : null,
+                manualAmount: q.irregular ? amount : null
             });
             if (!res.success) {
                 if (showPeriodLockIfAny(res)) return;
-                showToast('فشل التسوية: ' + res.reason, 'error');
-                return;
+                showToast('فشل التسوية: ' + res.reason, 'error'); return;
             }
-            showToast('✅ تمت التسوية بقاعدة الـ78 — المطلوب ' + money(res.amount) + ' — الخصم ' + money(res.discount));
+            window.rule78CloseOverlay();
+            showToast('✅ تمت التسوية — المطلوب ' + rule78Money(res.amount) + ' — الخصم ' + rule78Money(res.discount));
         } catch (err) {
             showError('حدث خطأ أثناء تسوية قاعدة الـ78', err.message);
-        } finally {
-            rule78Busy = false;
-        }
+        } finally { rule78Busy = false; }
     };
 
     // تراجع عن آخر دفعة مسجلة في العقد (مركزي: يحذف المجموعة كاملة ويعيد بناء الجدول)
