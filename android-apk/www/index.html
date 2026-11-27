@@ -24987,6 +24987,18 @@ const backup = {
     removeById(s.meta, 'id', result.sourceKey);
   }
 
+  function rollbackPosted(entry) {
+    if (!entry) return;
+    var s = stores();
+    rollbackEntry({
+      entry: entry, stores: s, sourceKey: entry.sourceKey,
+      lineIds: entry.lineIds || [],
+      glIds: s.gl.filter(function (r) {
+        return r && String(r.entryId) === String(entry.id);
+      }).map(function (r) { return r.id; })
+    });
+  }
+
   function auditCommitFailure(opts, error) {
     audit('journal_failed', sourceKeyOf(opts || {}), String((error && error.message) || error));
   }
@@ -25226,6 +25238,12 @@ const backup = {
       case 'partner_withdrawal':
         add('withdrawal', [line('212-PTR', amount, 0), line(cash, 0, amount)]);
         break;
+      case 'partner_profit':
+        add('profit', [line('311-CAP', amount, 0), line('212-PTR', 0, amount)]);
+        break;
+      case 'partner_loss':
+        add('loss', [line('212-PTR', amount, 0), line('311-CAP', 0, amount)]);
+        break;
       default:
         audit('journal_skipped', baseKey, 'unmapped_operation:' + type);
         return [];
@@ -25233,13 +25251,18 @@ const backup = {
     return plans;
   }
 
-  async function reverse(entryId, reason) {
-    var s = stores();
-    var original = null;
-    s.je.some(function (e) { if (e && String(e.id) === String(entryId)) { original = e; return true; } return false; });
+  function findEntry(entryId) {
+    var found = null;
+    stores().je.some(function (e) {
+      if (e && String(e.id) === String(entryId)) { found = e; return true; }
+      return false;
+    });
+    return found;
+  }
+
+  function reversalOptsFor(original, reason) {
     if (!original) throw new Error('entry_not_found');
-    var reversalKey = 'reversal:' + original.sourceKey;
-    if (s.meta.some(function (m) { return m && String(m.id) === reversalKey; })) throw new Error('duplicate_posting');
+    var s = stores();
     var lines = (original.lineIds || []).map(function (id) {
       var line = null;
       s.jl.some(function (l) { if (l && l.id === id) { line = l; return true; } return false; });
@@ -25248,12 +25271,65 @@ const backup = {
       return { accountCode: l.accountCode, debit: minorToAmount(l.credit), credit: minorToAmount(l.debit) };
     });
     if (!lines.length) throw new Error('entry_lines_missing');
-    return post({
+    return {
       date: new Date().toISOString(), branch: original.branch,
       memo: 'عكس قيد: ' + (original.entryNo || original.id) + (reason ? ' — ' + reason : ''),
       sourceType: 'reversal', sourceId: String(original.id), operationType: 'reverse',
-      sourceKey: reversalKey, reversalOf: String(original.id), lines: lines
+      sourceKey: 'reversal:' + original.sourceKey, reversalOf: String(original.id), lines: lines
+    };
+  }
+
+  function reverseSync(entryId, reason) {
+    return postSync(reversalOptsFor(findEntry(entryId), reason));
+  }
+
+  function entriesForSource(sourceType, sourceId, operationType) {
+    var base = String(sourceType || '') + '|' + String(sourceId || '') + '|' + String(operationType || 'create');
+    return stores().je.filter(function (e) {
+      return e && e.status === 'posted' && e.sourceType !== 'reversal'
+        && (String(e.sourceKey) === base || String(e.sourceKey).indexOf(base + '|') === 0);
     });
+  }
+
+  function reverseBySource(sourceType, sourceId, operationType, reason) {
+    var reversed = [];
+    entriesForSource(sourceType, sourceId, operationType).forEach(function (entry) {
+      try {
+        reversed.push(reverseSync(entry.id, reason));
+      } catch (e) {
+        if (!e || e.message !== 'duplicate_posting') {
+          audit('journal_reverse_failed', entry.id, String((e && e.message) || e));
+        }
+      }
+    });
+    return reversed;
+  }
+
+  function postCorrectionForTxn(txn, reason) {
+    if (!txn) return [];
+    var plans = journalPlansFor({}, txn);
+    var stamp = Date.now().toString(36) + '-' + (seq + 1).toString(36);
+    var created = [];
+    plans.forEach(function (plan) {
+      try {
+        created.push(postSync({
+          sourceType: plan.sourceType, sourceId: plan.sourceId,
+          operationType: plan.operationType,
+          sourceKey: plan.sourceKey + '|correct-' + stamp,
+          date: txn.date || new Date().toISOString(), branch: 'MAIN',
+          memo: 'قيد تصحيحي' + (reason ? ' — ' + reason : '') + ' [' + plan.tag + ']',
+          lines: plan.lines,
+          actor: txn.employeeId || (typeof window.__esActor === 'function' ? window.__esActor() : 'system')
+        }));
+      } catch (e) {
+        audit('journal_correction_failed', plan.sourceKey, String((e && e.message) || e));
+      }
+    });
+    return created;
+  }
+
+  async function reverse(entryId, reason) {
+    return post(reversalOptsFor(findEntry(entryId), reason));
   }
 
   function reconcile() {
@@ -25439,10 +25515,17 @@ const backup = {
 
   window.Accounting = {
     moduleVersion: '1a',
+    phase: '1c',
     decimalToMinor: decimalToMinor,
     minorToAmount: minorToAmount,
     post: post,
+    postSync: postSync,
     reverse: reverse,
+    reverseSync: reverseSync,
+    reverseBySource: reverseBySource,
+    journalPlansFor: journalPlansFor,
+    postCorrectionForTxn: postCorrectionForTxn,
+    auditSkip: audit,
     reconcile: reconcile,
     statement: statement,
     buildGLTrialBalance: buildGLTrialBalance,
@@ -25545,6 +25628,306 @@ const backup = {
         return txn;
       };
       bl.__gl1aPostWrapped = true;
+    } catch (e) { }
+  })();
+
+  /* ── المرحلة 1ج: المسارات التي تتجاوز postTransaction ─────────────── */
+  (function wrapDirectMutationPaths() {
+    try {
+      var bl = window.BusinessLogic;
+      if (!bl) return;
+
+      function rollbackNewEntries(knownIds) {
+        stores().je.filter(function (e) {
+          return e && knownIds.indexOf(String(e.id)) < 0;
+        }).slice().forEach(rollbackPosted);
+      }
+
+      function wrapMethod(name, handler, before) {
+        var flag = '__gl1c_' + name;
+        if (typeof bl[name] !== 'function' || bl[flag]) return;
+        var orig = bl[name].bind(bl);
+        bl[name] = function () {
+          var args = Array.prototype.slice.call(arguments);
+          var self = this;
+          var snap = typeof before === 'function' ? before.apply(self, args) : null;
+          var knownIds = stores().je.map(function (e) { return String(e.id); });
+          var out = orig.apply(self, args);
+          function done(res) {
+            var ok = !res || res.success !== false;
+            try {
+              if (ok) handler(res, args, snap, self);
+            } catch (e) {
+              audit('journal_hook_failed', name, String((e && e.message) || e));
+              ok = false;
+            }
+            if (!ok) rollbackNewEntries(knownIds);
+            // The wrapped methods save internally; this extra save guarantees
+            // the journal rows are persisted even for paths that do not.
+            try {
+              if (typeof saveData === 'function') saveData();
+            } catch (e) {
+              audit('journal_flush_failed', name, String((e && e.message) || e));
+            }
+            return res;
+          }
+          if (out && typeof out.then === 'function') return out.then(done);
+          return done(out);
+        };
+        bl[flag] = true;
+      }
+
+      function moneyMinor(value) {
+        try { return decimalToMinor(value); } catch (e) { return 0; }
+      }
+      function productMinor(unit, qty) {
+        var m = moneyMinor(unit);
+        var n = parseInt(qty, 10);
+        return (m > 0 && n > 0) ? m * n : 0;
+      }
+      function amt(minor) { return minorToAmount(minor); }
+      function findById(list, id) {
+        var found = null;
+        (Array.isArray(list) ? list : []).some(function (row) {
+          if (row && String(row.id) === String(id)) { found = row; return true; }
+          return false;
+        });
+        return found;
+      }
+      function txnSnapshot() {
+        try {
+          if (typeof transactions === 'undefined' || !Array.isArray(transactions)) return [];
+          return transactions.map(function (t) {
+            return {
+              id: t.id, amount: t.amount, type: t.type, accountId: t.accountId,
+              merchantId: t.merchantId, instId: t.instId, arabonId: t.arabonId,
+              partnerId: t.partnerId, toAccountId: t.toAccountId, fromAccountId: t.fromAccountId,
+              sourceType: t.sourceType, sourceId: t.sourceId, operationType: t.operationType,
+              date: t.date, notes: t.notes
+            };
+          });
+        } catch (e) { return []; }
+      }
+      function correctChangedTransactions(before, reason) {
+        var after = txnSnapshot();
+        after.forEach(function (txn) {
+          var old = findById(before, txn.id);
+          if (!old) return;
+          var changed = moneyMinor(old.amount) !== moneyMinor(txn.amount)
+            || String(old.accountId) !== String(txn.accountId);
+          if (!changed) return;
+          reverseBySource(txn.sourceType, txn.sourceId, txn.operationType, reason);
+          postCorrectionForTxn(txn, reason);
+        });
+      }
+
+      function ensurePartnerCode(partnerId) {
+        var code = '212-PTR-' + String(partnerId);
+        var s = stores();
+        var exists = s.coa.some(function (a) { return a && String(a.code) === code; });
+        if (!exists) {
+          s.coa.push({
+            id: 'coa-' + code.replace(/[^A-Za-z0-9_-]/g, '_'), code: code,
+            name: 'رأس مال شريك ' + partnerId, type: 'liability', nature: 'credit',
+            parentCode: '212-PTR', group: 'liability', isControl: false, active: true,
+            source: 'partner', sourceId: String(partnerId),
+            createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+          });
+        }
+        return code;
+      }
+
+      function recordMerchantSale(sourceId, totalMinor, cogsMinor, date, memo, keySuffix) {
+        if (totalMinor <= 0) return;
+        var base = 'merchant_sale|' + String(sourceId) + '|create';
+        var suffix = keySuffix ? '|' + keySuffix : '';
+        var total = amt(totalMinor);
+        postSync({
+          sourceType: 'merchant_sale', sourceId: String(sourceId), operationType: 'create',
+          sourceKey: base + '|receivable' + suffix, date: date, branch: 'MAIN', memo: memo + ' [ذمة]',
+          lines: [
+            { accountCode: '116-MAR', debit: total, credit: 0 },
+            { accountCode: '411-SAL', debit: 0, credit: total }
+          ]
+        });
+        if (cogsMinor > 0) {
+          var cost = amt(cogsMinor);
+          postSync({
+            sourceType: 'merchant_sale', sourceId: String(sourceId), operationType: 'create',
+            sourceKey: base + '|cogs' + suffix, date: date, branch: 'MAIN', memo: memo + ' [تكلفة]',
+            lines: [
+              { accountCode: '511-COGS', debit: cost, credit: 0 },
+              { accountCode: '114-INV', debit: 0, credit: cost }
+            ]
+          });
+        }
+      }
+
+      function recordMerchantPurchase(sourceId, totalMinor, date, memo, keySuffix) {
+        if (totalMinor <= 0) return;
+        var total = amt(totalMinor);
+        var suffix = keySuffix ? '|' + keySuffix : '';
+        postSync({
+          sourceType: 'merchant_purchase', sourceId: String(sourceId), operationType: 'create',
+          sourceKey: 'merchant_purchase|' + String(sourceId) + '|create|payable' + suffix,
+          date: date, branch: 'MAIN', memo: memo + ' [ذمة]',
+          lines: [
+            { accountCode: '114-INV', debit: total, credit: 0 },
+            { accountCode: '211-AP', debit: 0, credit: total }
+          ]
+        });
+      }
+
+      function merchantUnitCost(self, opts) {
+        if (opts && opts.unitCost) return opts.unitCost;
+        try {
+          var prod = findById(typeof products !== 'undefined' ? products : [], opts && opts.productId);
+          return prod ? self.stockUnitCost(prod) : 0;
+        } catch (e) { return 0; }
+      }
+
+      wrapMethod('sellToMerchant', function (res, args) {
+        var o = args[0] || {};
+        var sid = res.sourceId || o.sourceId || '';
+        recordMerchantSale(sid, moneyMinor(o.actualTotal),
+          productMinor(merchantUnitCost(this, o), o.qty), o.date || new Date().toISOString(),
+          'بيع تاجر آجل ' + sid);
+      });
+
+      wrapMethod('purchaseFromMerchant', function (res, args) {
+        var o = args[0] || {};
+        recordMerchantPurchase(res.sourceId || o.sourceId || o.transactionId || '',
+          productMinor(o.costPrice, o.qty), o.date || new Date().toISOString(),
+          'شراء من تاجر آجل ' + (res.sourceId || ''));
+      });
+
+      wrapMethod('editMerchantSaleAtomic', function (res, args, snap, self) {
+        var o = args[0] || {};
+        var sale = findById(typeof merchantSales !== 'undefined' ? merchantSales : [], o.saleId);
+        if (!sale || !sale.transactionId) return;
+        var reason = 'تعديل بيع تاجر #' + o.saleId;
+        reverseBySource('merchant_sale', sale.transactionId, 'create', reason);
+        var cost = (sale.unitCost != null ? sale.unitCost : merchantUnitCost(self, o));
+        recordMerchantSale(sale.transactionId, moneyMinor(res.total), productMinor(cost, res.qty),
+          sale.date || new Date().toISOString(), reason, 'correct-' + self.genId());
+      }, function () {
+        return findById(typeof merchantSales !== 'undefined' ? merchantSales : [], (arguments[0] || {}).saleId);
+      });
+
+      wrapMethod('editMerchantPurchaseAtomic', function (res, args, snap, self) {
+        var o = args[0] || {};
+        var purchase = findById(typeof merchantPurchases !== 'undefined' ? merchantPurchases : [], o.purchaseId);
+        if (!purchase || !purchase.transactionId) return;
+        var reason = 'تعديل شراء تاجر #' + o.purchaseId;
+        reverseBySource('merchant_purchase', purchase.transactionId, 'create', reason);
+        recordMerchantPurchase(purchase.transactionId, moneyMinor(res.total),
+          purchase.date || new Date().toISOString(), reason, 'correct-' + self.genId());
+      }, function () {
+        return findById(typeof merchantPurchases !== 'undefined' ? merchantPurchases : [], (arguments[0] || {}).purchaseId);
+      });
+
+      wrapMethod('deleteMerchantSaleAtomic', function (res, args, snap) {
+        if (!snap || !snap.transactionId) return;
+        reverseBySource('merchant_sale', snap.transactionId, 'create',
+          'حذف بيع تاجر #' + (args[0] || '') + (args[1] ? ' — ' + args[1] : ''));
+      }, function () {
+        return findById(typeof merchantSales !== 'undefined' ? merchantSales : [], arguments[0]);
+      });
+
+      wrapMethod('deleteMerchantPurchaseAtomic', function (res, args, snap) {
+        if (!snap || !snap.transactionId) return;
+        reverseBySource('merchant_purchase', snap.transactionId, 'create',
+          'حذف شراء تاجر #' + (args[0] || '') + (args[1] ? ' — ' + args[1] : ''));
+      }, function () {
+        return findById(typeof merchantPurchases !== 'undefined' ? merchantPurchases : [], arguments[0]);
+      });
+
+      wrapMethod('convertArabonToInstallment', function (res) {
+        audit('journal_skipped', 'arabon:' + (res.installmentId || ''),
+          'arabon_to_installment: إعادة هيكلة دين قائم بلا قيد مالي جديد');
+      });
+
+      wrapMethod('voidOperation', function (res, args) {
+        var reason = String(args[2] || 'إلغاء');
+        var txns = Array.isArray(args[3]) ? args[3] : (args[3] ? [args[3]] : []);
+        txns.forEach(function (t) {
+          if (!t) return;
+          reverseBySource(t.sourceType, t.sourceId, t.operationType, reason);
+        });
+      });
+
+      wrapMethod('admitPartner', function (res, args, snap) {
+        var rec = res.record || {};
+        var sid = String(res.admissionId || rec.id || '');
+        if (!sid) return;
+        var date = (snap && snap.date) || rec.date || new Date().toISOString();
+        var method = String((snap && snap.method) || 'cash_injection');
+        var entrant = ensurePartnerCode(res.newPartnerId || rec.newPartnerId);
+        var total = moneyMinor(res.amount != null ? res.amount : rec.amountPaid);
+        var transferred = moneyMinor(res.capitalTransferred != null ? res.capitalTransferred : rec.capitalTransferred);
+        if (method === 'cash_injection' && total > 0 && rec.accountId) {
+          postSync({
+            sourceType: 'partner_admission', sourceId: sid, operationType: 'direct',
+            sourceKey: 'partner_admission|' + sid + '|direct|cash', date: date, branch: 'MAIN',
+            memo: 'إيداع شريك جديد',
+            lines: [
+              { accountCode: 'ACC-' + String(rec.accountId), debit: amt(total), credit: 0 },
+              { accountCode: entrant, debit: 0, credit: amt(total) }
+            ]
+          });
+        } else if (method === 'stake_purchase' && transferred > 0 && rec.sellerId) {
+          var seller = ensurePartnerCode(rec.sellerId);
+          postSync({
+            sourceType: 'partner_admission', sourceId: sid, operationType: 'direct',
+            sourceKey: 'partner_admission|' + sid + '|direct|capital', date: date, branch: 'MAIN',
+            memo: 'نقل حصة رأس مال بين الشركاء',
+            lines: [
+              { accountCode: seller, debit: amt(transferred), credit: 0 },
+              { accountCode: entrant, debit: 0, credit: amt(transferred) }
+            ]
+          });
+        } else {
+          audit('journal_skipped', 'partner_admission|' + sid,
+            'admission_method_unmapped:' + method);
+        }
+      }, function () {
+        var o = arguments[0] || {};
+        return { method: o.method, date: o.date };
+      });
+
+      wrapMethod('reversePartnerAdmission', function (res, args) {
+        reverseBySource('partner_admission', args[0], 'direct', 'عكس دخول شريك');
+      });
+
+      wrapMethod('reversePartnerDistribution', function (res, args, snap) {
+        (Array.isArray(snap) ? snap : []).forEach(function (t) {
+          reverseBySource(t.sourceType, t.sourceId, t.operationType, 'عكس توزيع أرباح');
+        });
+      }, function () {
+        var id = String(arguments[0] || '');
+        try {
+          if (typeof transactions === 'undefined' || !Array.isArray(transactions)) return [];
+          return transactions.filter(function (t) {
+            return t && (String(t.distributionId || '') === id
+              || (t.sourceType === 'partner_profit_distribution' && String(t.sourceId) === id));
+          }).map(function (t) {
+            return { sourceType: t.sourceType, sourceId: t.sourceId, operationType: t.operationType };
+          });
+        } catch (e) { return []; }
+      });
+
+      wrapMethod('amortizeGoodwill', function () {
+        audit('journal_skipped', 'goodwill', 'amortize_goodwill: لا رمز أصل مؤقت — يُترك لمرحلة لاحقة');
+      });
+
+      // Direct in-place amount edits: reverse the posted leg, then post a
+      // documented correcting leg with a fresh source key.
+      ['editTransaction', 'editManualTransaction', 'editInstallment', 'editArabon',
+        'editMerchantPayment', 'editMerchantPaymentOut'].forEach(function (name) {
+        wrapMethod(name, function (res, args, snap) {
+          correctChangedTransactions(snap, 'تعديل مباشر: ' + name);
+        }, txnSnapshot);
+      });
     } catch (e) { }
   })();
 })();

@@ -41,9 +41,14 @@ let generalLedger = [];
 let glMeta = [];
 let accounts = [{ id: 1, name: 'نقدية', type: 'cash', balance: 100 }];
 let transactions = [];
+let products = [];
+let merchantSales = [];
+let merchantPurchases = [];
+let partners = [];
 let periodLockDate = null;
 let saveFailures = 0;
 let saveCalls = 0;
+let directFailure = false;
 let auditRows = [];
 let txSeq = 0;
 function saveData() {
@@ -56,8 +61,12 @@ function logAudit(action, area, ref, detail) {
 }
 function isDateLocked() { return false; }
 function __setSaveFailures(n) { saveFailures = n; }
+function __setDirectFailure(v) { directFailure = !!v; }
 function __transactions() { return transactions; }
 function __auditRows() { return auditRows; }
+function __products() { return products; }
+function __merchantSales() { return merchantSales; }
+function __partners() { return partners; }
 function __resetStores() {
   chartOfAccounts.length = 0;
   journalEntries.length = 0;
@@ -65,6 +74,10 @@ function __resetStores() {
   generalLedger.length = 0;
   glMeta.length = 0;
   transactions.length = 0;
+  products.length = 0;
+  merchantSales.length = 0;
+  merchantPurchases.length = 0;
+  partners.length = 0;
   auditRows.length = 0;
   window.__glReconciled = false;
 }
@@ -92,6 +105,83 @@ window.BusinessLogic = {
     };
     transactions.push(txn);
     return txn;
+  },
+  sellToMerchant: function (o) {
+    if (directFailure) return { success: false, reason: 'forced_failure' };
+    var sid = o.sourceId || ('MS-' + this.genId());
+    var sale = { id: 'S' + txSeq + 1, transactionId: sid, productId: o.productId,
+      unitCost: o.unitCost || 0, quantity: o.qty, sellPrice: parseFloat(o.actualTotal) / o.qty,
+      date: o.date || new Date().toISOString() };
+    merchantSales.push(sale);
+    var prod = products.find(function (p) { return p.id == o.productId; });
+    if (prod) prod.stock = (prod.stock || 0) - o.qty;
+    return { success: true, saleId: sale.id, transactionIds: [], sourceId: sid };
+  },
+  purchaseFromMerchant: function (o) {
+    var sid = o.sourceId || ('MP-' + this.genId());
+    var purchase = { id: 'P' + (txSeq + 1), transactionId: sid, productId: o.productId,
+      unitCost: o.costPrice, quantity: o.qty, date: o.date || new Date().toISOString() };
+    merchantPurchases.push(purchase);
+    return { success: true, purchaseId: purchase.id, transactionIds: [], sourceId: sid };
+  },
+  editMerchantSaleAtomic: function (o) {
+    var sale = merchantSales.find(function (s) { return s.id == o.saleId; });
+    if (!sale) return { success: false, reason: 'not_found' };
+    var oldTotal = sale.quantity * sale.sellPrice;
+    var qty = parseInt(o.quantity, 10);
+    var price = parseFloat(o.sellPrice);
+    sale.quantity = qty;
+    sale.sellPrice = price;
+    return { success: true, total: qty * price, oldTotal: oldTotal, qty: qty };
+  },
+  deleteMerchantSaleAtomic: function (id) {
+    var i = merchantSales.findIndex(function (s) { return s.id == id; });
+    if (i < 0) return { success: false, reason: 'not_found' };
+    merchantSales.splice(i, 1);
+    return { success: true };
+  },
+  editMerchantPurchaseAtomic: function (o) {
+    var purchase = merchantPurchases.find(function (p) { return p.id == o.purchaseId; });
+    if (!purchase) return { success: false, reason: 'not_found' };
+    var oldTotal = purchase.quantity * purchase.unitCost;
+    var qty = parseInt(o.quantity, 10);
+    var price = parseFloat(o.costPrice);
+    purchase.quantity = qty;
+    purchase.unitCost = price;
+    return { success: true, total: qty * price, oldTotal: oldTotal, qty: qty };
+  },
+  deleteMerchantPurchaseAtomic: function (id) {
+    var i = merchantPurchases.findIndex(function (p) { return p.id == id; });
+    if (i < 0) return { success: false, reason: 'not_found' };
+    merchantPurchases.splice(i, 1);
+    return { success: true };
+  },
+  admitPartner: function (o) {
+    var id = 'AD-' + this.genId();
+    var newId = o.existingPartnerId || ('P' + (partners.length + 1));
+    var rec = { id: id, date: o.date || new Date().toISOString(),
+      amountPaid: parseFloat(o.amount) || 0, accountId: o.accountId,
+      sellerId: o.sellerId, capitalTransferred: parseFloat(o.amount) || 0 };
+    partners.push({ id: newId, name: o.name || 'شريك', balance: 0, profitPercent: 0 });
+    return { success: true, admissionId: id, record: rec, amount: rec.amountPaid,
+      capitalTransferred: rec.capitalTransferred, newPartnerId: newId, journal: [] };
+  },
+  reversePartnerAdmission: function () { return { success: true }; },
+  convertArabonToInstallment: function () { return { success: true, installmentId: 'I-1' }; },
+  voidOperation: function (type, id, reason, txns) {
+    var list = Array.isArray(txns) ? txns : [txns];
+    transactions = transactions.filter(function (t) {
+      return !list.some(function (x) { return x && String(x.id) === String(t.id); });
+    });
+    return { success: true, entityType: type, entityId: id };
+  },
+  editManualTransaction: function (id, updates) {
+    var t = transactions.find(function (x) { return String(x.id) === String(id); });
+    if (!t) return { success: false, reason: 'not_found' };
+    ['type', 'amount', 'date', 'accountId', 'notes'].forEach(function (k) {
+      if (updates[k] !== undefined) t[k] = updates[k];
+    });
+    return { success: true };
   }
 };
 `, context);
@@ -304,6 +394,122 @@ function expectThrow(label, promise, expected) {
     && html.indexOf('function journalPlansFor') !== -1
     && /qty: q,\r?\n\s*date: txnDate/.test(html));
 
+  // ── المرحلة 1ج: المسارات المباشرة التي تتجاوز postTransaction ──────
+  context.__resetStores();
+  await context.saveData();
+  const bl = context.BusinessLogic;
+  const date1c = '2026-04-01T08:00:00.000Z';
+  const hasGL = function (code, side, minor) {
+    return A.stores().gl.some(function (r) {
+      return r.accountCode === code && r[side] === minor;
+    });
+  };
+
+  context.__products().push({ id: 11, name: 'هاتف', stock: 10, costPrice: 40 });
+  const merchantSale = bl.sellToMerchant({ merchantId: 2, productId: 11,
+    qty: 2, actualTotal: 300, unitCost: 40, date: date1c });
+  check('merchant sale posts receivable + revenue + COGS', !!merchantSale.success
+    && A.stores().je.length === 2
+    && hasGL('116-MAR', 'debit', 30000) && hasGL('411-SAL', 'credit', 30000)
+    && hasGL('511-COGS', 'debit', 8000) && hasGL('114-INV', 'credit', 8000));
+  check('merchant sale journals balanced', A.reconcile().ok);
+  await context.saveData();
+
+  bl.editMerchantSaleAtomic({ saleId: merchantSale.saleId, quantity: 3, sellPrice: 90 });
+  check('merchant sale edit reverses then corrects', A.stores().je.length === 6
+    && hasGL('116-MAR', 'credit', 30000) && hasGL('116-MAR', 'debit', 27000)
+    && hasGL('411-SAL', 'debit', 30000) && hasGL('411-SAL', 'credit', 27000),
+    JSON.stringify({ je: A.stores().je.length,
+      keys: A.stores().je.map(function (e) { return e.sourceKey; }),
+      mar: A.stores().gl.filter(function (r) { return r.accountCode === '116-MAR'; }) }));
+  check('merchant sale edit stays balanced', A.reconcile().ok);
+  await context.saveData();
+
+  bl.deleteMerchantSaleAtomic(merchantSale.saleId, 'إلغاء بيع تاجر');
+  check('merchant sale deletion reverses posted entries', A.stores().je.length === 8
+    && A.stores().je.filter(function (e) { return e.sourceType === 'reversal'; }).length === 4,
+    JSON.stringify({ je: A.stores().je.length,
+      reversals: A.stores().je.filter(function (e) { return e.sourceType === 'reversal'; }).length,
+      keys: A.stores().je.map(function (e) { return e.sourceKey; }) }));
+  check('merchant sale deletion stays balanced', A.reconcile().ok);
+  await context.saveData();
+
+  const jeBeforeFailedDirect = A.stores().je.length;
+  context.__setDirectFailure(true);
+  bl.sellToMerchant({ merchantId: 2, productId: 11, qty: 1,
+    actualTotal: 100, unitCost: 40, date: date1c });
+  context.__setDirectFailure(false);
+  check('failed direct operation writes no journal', A.stores().je.length === jeBeforeFailedDirect
+    && A.reconcile().ok);
+  await context.saveData();
+
+  context.__resetStores();
+  await context.saveData();
+  const merchantPurchase = bl.purchaseFromMerchant({ merchantId: 2, productId: 11,
+    qty: 3, costPrice: 25, date: date1c });
+  check('merchant purchase posts inventory + payable', !!merchantPurchase.success
+    && A.stores().je.length === 1
+    && hasGL('114-INV', 'debit', 7500) && hasGL('211-AP', 'credit', 7500));
+  bl.purchaseFromMerchant({ merchantId: 2, productId: 11, qty: 3, costPrice: 25,
+    sourceId: merchantPurchase.sourceId, date: date1c });
+  check('merchant purchase duplicate rejected', A.stores().je.length === 1);
+  check('merchant purchase journals balanced', A.reconcile().ok);
+  await context.saveData();
+
+  context.__resetStores();
+  await context.saveData();
+  const admission = bl.admitPartner({ method: 'cash_injection', amount: '1000.00',
+    accountId: 7, name: 'شريك جديد', date: date1c });
+  const partnerCodes = A.stores().gl.map(function (r) { return String(r.accountCode); });
+  check('partner admission posts cash + partner capital', !!admission.success
+    && A.stores().je.length === 1
+    && hasGL('ACC-7', 'debit', 100000)
+    && partnerCodes.some(function (c) { return /^212-PTR-/.test(c); })
+    && A.stores().gl.some(function (r) { return /^212-PTR-/.test(r.accountCode) && r.credit === 100000; }));
+  bl.reversePartnerAdmission(admission.admissionId);
+  check('partner admission reversal balanced', A.stores().je.length === 2 && A.reconcile().ok);
+  await context.saveData();
+
+  context.__resetStores();
+  await context.saveData();
+  const voidTxn = pt({ type: 'expense', amount: '15.00', accountId: 7,
+    sourceType: 'expense', sourceId: 'V-1', operationType: 'create', date: date1c });
+  await context.saveData();
+  bl.voidOperation('expense', voidTxn.id, 'إلغاء مصروف', [voidTxn]);
+  check('void reverses original journal', A.stores().je.length === 2
+    && A.stores().je.some(function (e) { return e.reversalOf === A.stores().je[0].id; })
+    && hasGL('521-EXP', 'credit', 1500));
+  check('void stays balanced', A.reconcile().ok);
+  await context.saveData();
+
+  context.__resetStores();
+  await context.saveData();
+  const editTxn = pt({ type: 'income', amount: '20.00', accountId: 7,
+    sourceType: 'income', sourceId: 'E-1', operationType: 'create', date: date1c });
+  await context.saveData();
+  bl.editManualTransaction(editTxn.id, { amount: '25.00' });
+  check('direct edit reverses old leg and posts correction', A.stores().je.length === 3
+    && hasGL('412-OTH', 'debit', 2000) && hasGL('ACC-7', 'credit', 2000)
+    && hasGL('ACC-7', 'debit', 2500) && hasGL('412-OTH', 'credit', 2500),
+    JSON.stringify({ je: A.stores().je.length,
+      keys: A.stores().je.map(function (e) { return e.sourceKey; }),
+      audit: context.__auditRows().filter(function (a) { return /journal_/.test(a.action); }) }));
+  check('direct edit stays balanced', A.reconcile().ok);
+  const tb1c = A.buildGLTrialBalance();
+  check('trial balance after 1c rebuilds from GL', !!tb1c
+    && tb1c.source === 'GL' && tb1c.totals.balanced === true
+    && Number(tb1c.totals.difference) === 0);
+  await context.saveData();
+
+  bl.convertArabonToInstallment({ arabonId: 'A-1' });
+  check('arabon conversion audit instead of invented entry', context.__auditRows()
+    .some(function (a) { return a.action === 'journal_skipped' && /arabon_to_installment/.test(a.detail); }));
+
+  check('bundle 1c direct hooks', html.indexOf('function wrapDirectMutationPaths') !== -1
+    && html.indexOf("wrapMethod('sellToMerchant'") !== -1
+    && html.indexOf("wrapMethod('voidOperation'") !== -1
+    && html.indexOf('function reverseBySource') !== -1);
+
   context.__resetStores();
   const added = await A.migrate();
   check('migration is additive with backup marker', added >= 10
@@ -317,7 +523,7 @@ function expectThrow(label, promise, expected) {
   check('bundle native backup hook', html.indexOf('__gl1aAutoWrapped') !== -1);
   check('app_fixed.html untouched by harness', !moduleCode.includes('app_fixed.html ='));
 
-  console.log('\n' + passed + '/' + (passed + failed) + ' accounting 1a/1b checks passed');
+  console.log('\n' + passed + '/' + (passed + failed) + ' accounting 1a/1b/1c checks passed');
   process.exit(failed ? 1 : 0);
 })().catch(function (error) {
   console.error(error && error.stack || error);
