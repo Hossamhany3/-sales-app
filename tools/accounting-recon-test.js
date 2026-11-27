@@ -128,6 +128,11 @@ async function fullGL() {
   check('legacy diagnostics attached read-only', !!okReport.legacyRegisteredOpenings
     && Array.isArray(okReport.legacyDiagnostics) && context.__legacyCalls === 1);
 
+  context.__glReconciled = false;
+  const restarted = A.reconcileLegacy(fixture);
+  check('restart-safe GL consistency flag', restarted.glBalanced === true
+    && restarted.balanced === true && restarted.unexplained === 0);
+
   const stored = context.__runAccountingReconciliation(fixture);
   check('global runner stores report', stored === context.__accountingReconciliation
     && stored.migrationAllowed === true);
@@ -186,9 +191,30 @@ async function fullGL() {
     && broken.issues.some(function (i) { return i.code === 'GL_JOURNAL_MISMATCH'; })
     && A.reconcile().ok === false);
 
+  context.__resetGL();
+  const backfill = await A.backfillLegacyGL(fixture);
+  check('protected backfill posts only documented plans', backfill.added === 3
+    && backfill.plans === 3 && backfill.reconcile.ok === true
+    && backfill.after.migrationAllowed === true && backfill.after.issues.length === 0,
+    JSON.stringify(backfill.after));
+  const replay = await A.backfillLegacyGL(fixture);
+  check('backfill replay adds no duplicates', replay.added === 0 && replay.skipped.length === 3
+    && replay.after.migrationAllowed === true);
+  let blocked = false;
+  try {
+    await A.backfillLegacyGL({
+      openingCapital: 0, accounts: [], stockMovements: [],
+      transactions: [{ id: 'x2', type: 'mystery', amount: 5, accountId: 7,
+        sourceType: 'mystery', sourceId: 'M2', operationType: 'create' }]
+    });
+  } catch (e) { blocked = String(e.message || e).indexOf('backfill_blocked:') === 0; }
+  check('backfill refuses unmapped sources', blocked);
+
   check('bundle 1d reconciliation markers', html.indexOf('function buildReconciliationReport') !== -1
     && html.indexOf('reconcileLegacy: buildReconciliationReport') !== -1
-    && html.indexOf('window.__runAccountingReconciliation') !== -1);
+    && html.indexOf('window.__runAccountingReconciliation') !== -1
+    && html.indexOf('function backfillLegacyGL') !== -1
+    && html.indexOf('window.__backfillAccountingGL') !== -1);
 
   console.log('\n' + passed + '/' + (passed + failed) + ' accounting 1d reconciliation checks passed');
   process.exit(failed ? 1 : 0);

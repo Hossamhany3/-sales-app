@@ -5663,12 +5663,17 @@ function patchAccountingStores(input) {
 
   // ── المرحلة 1د: تقرير مطابقة للقراءة فقط — لا يكتب مخازن ولا يرحّل ──
   function buildReconciliationReport(input) {
+    // Recompute the GL consistency flag on every run: after an app restart the
+    // flag starts false even when the persisted stores are perfectly balanced.
+    try { reconcile(); } catch (e) { }
     var inp = input || {};
     var issues = [];
     var expected = {};
     var actual = {};
     var sources = {};
     var skipped = [];
+    var postingPlans = [];
+    var planByKey = {};
     var unexplainedMinor = 0;
 
     function issue(code, detail, ref, deltaMinor) {
@@ -5693,7 +5698,7 @@ function patchAccountingStores(input) {
       } catch (e) { }
       return [];
     }
-    function addExpected(key, source, sourceId, rows, rowsInMinor) {
+    function addExpected(key, source, sourceId, rows, rowsInMinor, date) {
       if (!key || !Array.isArray(rows) || !rows.length) return;
       var row = expected[key] || {
         key: key, source: source, sourceId: String(sourceId || ''),
@@ -5705,6 +5710,14 @@ function patchAccountingStores(input) {
         row.debitMinor += d; row.creditMinor += c; row.lineCount += 1;
       });
       expected[key] = row;
+      if (!planByKey[key]) {
+        planByKey[key] = true;
+        postingPlans.push({
+          key: key, source: source, sourceId: String(sourceId || ''),
+          rows: rows, rowsInMinor: !!rowsInMinor,
+          date: date || new Date().toISOString()
+        });
+      }
     }
 
     var capital = 0;
@@ -5742,7 +5755,7 @@ function patchAccountingStores(input) {
       else addExpected('opening|openingCapital|settings|capital', 'opening:openingCapital', 'openingCapital', [
         { accountCode: legacyAccountCode(cash.id), debit: capital, credit: 0 },
         { accountCode: '311-CAP', debit: 0, credit: capital }
-      ]);
+      ], false, cash.createdAt);
     } else if (seedMinor > 0) {
       accountList.forEach(function (a) {
         var bal = minorOf(a && a.balance);
@@ -5752,7 +5765,7 @@ function patchAccountingStores(input) {
           'opening:legacy-account', a.id, [
             { accountCode: legacyAccountCode(a.id), debit: debit, credit: credit },
             { accountCode: '311-CAP', debit: credit, credit: debit }
-          ], true);
+          ], true, a.createdAt);
       });
     }
 
@@ -5793,7 +5806,7 @@ function patchAccountingStores(input) {
       addExpected('opening|opening_stock|' + sid + '|stock', 'opening:opening_stock', sid, [
         { accountCode: '114-INV', debit: value, credit: 0 },
         { accountCode: '311-CAP', debit: 0, credit: value }
-      ], true);
+      ], true, m.date);
     });
 
     txnList.forEach(function (t) {
@@ -5831,7 +5844,7 @@ function patchAccountingStores(input) {
       }
       plans.forEach(function (p) {
         addExpected(p.sourceKey, 'legacy-transaction:' + String(t.sourceType || t.type || ''),
-          t.sourceId || t.id, p.lines);
+          t.sourceId || t.id, p.lines, false, t.date);
       });
     });
     var unmappedCount = skipped.filter(function (s) { return s.informational === false; }).length;
@@ -5847,7 +5860,7 @@ function patchAccountingStores(input) {
       addExpected('opening|partner|' + String(p.id || '') + '|balance', 'opening:partner', p.id, [
         { accountCode: '311-CAP', debit: debit, credit: credit },
         { accountCode: '212-PTR', debit: credit, credit: debit }
-      ], true);
+      ], true, p.createdAt);
     });
 
     legacyArray('merchantSales', inp.merchantSales).forEach(function (sale) {
@@ -5859,11 +5872,11 @@ function patchAccountingStores(input) {
       if (total) addExpected('merchant_sale|' + sid + '|create|receivable', 'legacy-merchant-sale', sid, [
         { accountCode: '116-MAR', debit: total, credit: 0 },
         { accountCode: '411-SAL', debit: 0, credit: total }
-      ], true);
+      ], true, sale.date);
       if (cost) addExpected('merchant_sale|' + sid + '|create|cogs', 'legacy-merchant-sale', sid, [
         { accountCode: '511-COGS', debit: cost, credit: 0 },
         { accountCode: '114-INV', debit: 0, credit: cost }
-      ], true);
+      ], true, sale.date);
     });
     legacyArray('merchantPurchases', inp.merchantPurchases).forEach(function (purchase) {
       if (!purchase) return;
@@ -5874,7 +5887,7 @@ function patchAccountingStores(input) {
       addExpected('merchant_purchase|' + sid + '|create|payable', 'legacy-merchant-purchase', sid, [
         { accountCode: '114-INV', debit: total, credit: 0 },
         { accountCode: '211-AP', debit: 0, credit: total }
-      ], true);
+      ], true, purchase.date);
     });
 
     var s = stores();
@@ -5945,12 +5958,73 @@ function patchAccountingStores(input) {
       source: 'reconciliation', readOnly: true,
       sources: Object.keys(sources).sort().map(function (k) { return sources[k]; }),
       expected: expected, actual: actual, skipped: skipped, issues: issues,
+      postingPlans: postingPlans,
       unexplained: unexplained, glBalanced: glBalanced,
       balanced: !stop, stop: stop, migrationAllowed: !stop,
       legacyRegisteredOpenings: legacyOpenings, legacyDiagnostics: legacyDiagnostics,
       note: stop ? 'فرق غير مفسَّر أو قيد ناقص — يُوقف الترحيل'
         : 'مطابقة كاملة بين GL والقيود والسجلات القديمة'
     };
+  }
+
+  // ── المرحلة 1د: ترحيل محمي للمصادر الموثقة فقط بعد فحص القراءة فقط ──
+  // يُنشئ قيود GL من خطة المطابقة نفسها؛ لا يلمس السجلات القديمة ولا يحذفها.
+  async function backfillLegacyGL(input) {
+    var before = buildReconciliationReport(input);
+    var blocking = before.issues.filter(function (i) { return i.code !== 'MISSING_GL'; });
+    if (blocking.length) {
+      throw new Error('backfill_blocked:' + blocking.slice(0, 5).map(function (i) {
+        return i.code + '@' + i.ref;
+      }).join(','));
+    }
+    var s = stores();
+    var existing = {};
+    s.meta.forEach(function (m) { if (m && m.id) existing[String(m.id)] = true; });
+
+    var added = 0, skipped = [], failed = [];
+    before.postingPlans.forEach(function (plan) {
+      if (existing[plan.key]) { skipped.push(plan.key); return; }
+      var lines = plan.rows.map(function (l) {
+        return {
+          accountCode: String((l && l.accountCode) || ''),
+          debit: plan.rowsInMinor ? minorToAmount(l.debit) : l.debit,
+          credit: plan.rowsInMinor ? minorToAmount(l.credit) : l.credit
+        };
+      });
+      try {
+        postSync({
+          sourceType: plan.source, sourceId: plan.sourceId,
+          operationType: 'legacy', sourceKey: plan.key,
+          date: plan.date, branch: 'MAIN', lines: lines
+        });
+        existing[plan.key] = true;
+        added += 1;
+      } catch (e) {
+        failed.push({ key: plan.key, error: String((e && e.message) || e) });
+      }
+    });
+    if (failed.length) {
+      throw new Error('backfill_failed:' + JSON.stringify(failed.slice(0, 3)));
+    }
+    if (typeof saveData === 'function') await saveData();
+
+    var check = reconcile();
+    var after = buildReconciliationReport(input);
+    var result = {
+      source: 'backfill', readOnly: false,
+      added: added, skipped: skipped, plans: before.postingPlans.length,
+      before: { stop: before.stop, unexplained: before.unexplained, issues: before.issues.length },
+      after: { stop: after.stop, unexplained: after.unexplained, migrationAllowed: after.migrationAllowed,
+        issues: after.issues.map(function (i) { return i.code + '@' + i.ref; }) },
+      reconcile: check
+    };
+    window.__accountingBackfillReport = result;
+    audit('accounting_backfill', added, 'plans=' + before.postingPlans.length
+      + ' | stopped=' + after.stop + ' | unexplained=' + after.unexplained);
+    if (after.stop || !check.ok) {
+      throw new Error('backfill_reconciliation_failed:' + JSON.stringify(result.after));
+    }
+    return result;
   }
 
   window.Accounting = {
@@ -5968,12 +6042,14 @@ function patchAccountingStores(input) {
     auditSkip: audit,
     reconcile: reconcile,
     reconcileLegacy: buildReconciliationReport,
+    backfillLegacyGL: backfillLegacyGL,
     statement: statement,
     buildGLTrialBalance: buildGLTrialBalance,
     migrate: migrate,
     stores: stores
   };
   window.__runAccountingMigration = migrate;
+  window.__backfillAccountingGL = backfillLegacyGL;
   window.__runAccountingReconciliation = function (input) {
     var report = buildReconciliationReport(input);
     window.__accountingReconciliation = report;
@@ -6639,6 +6715,10 @@ const checks = [
     && html.indexOf('reconcileLegacy: buildReconciliationReport') !== -1
     && html.indexOf('window.__runAccountingReconciliation') !== -1
     && html.indexOf('migrationAllowed: !stop') !== -1],
+  ['accounting 1d protected backfill', html.indexOf('function backfillLegacyGL') !== -1
+    && html.indexOf('window.__backfillAccountingGL') !== -1
+    && html.indexOf('backfill_blocked:') !== -1
+    && html.indexOf('postingPlans: postingPlans') !== -1],
 ];
 
 console.log('index.html written: ' + target);

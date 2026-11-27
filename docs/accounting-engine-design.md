@@ -252,7 +252,7 @@
 - **البيانات:** حذف المفاتيح الخمسة الجديدة + وعلامتي الترحيل، وتفريغ مخازن IDB الخمسة؛ العلامات القديمة تُترك كما هي. لا تُمسّ البيانات القديمة أصلًا.
 - **الحزمة:** إلغاء استدعاء `patchAccountingStores` في `prepare.js` وإعادة التوليد. **يُبقى `DB_VERSION = 8`** في الحزمة الراجعة (أو يُرفع إلى 9) لتجنّب `VersionError`؛ المخازن الفارغة غير مؤذية.
 - **المزامنة:** العمليات ذات الأسماء الجديدة يتجاهلها الإصدار القديم بأمان؛ يمكن تصفية `syncOutbox` من هذه الأسماء فقط بدون إلغاء الاقتران.
-- **APK:** `SalesManager-v1.32.51.apk` هو هدف التراجع، مع `adb install -r` للحفاظ على البيانات.
+- **APK:** `SalesManager-v1.32.51-baseline.apk` هو هدف التراجع (hash `75CC0F27…039`)؛ النسخة المبنية بعد 1د كتبت فوق `SalesManager-v1.32.51.apk`. استخدم `adb install -r` مع حزمة تُبقي `DB_VERSION = 8` أو ترفعه إلى `9`.
 
 ---
 
@@ -297,7 +297,7 @@
 
 ## 11. حالة التنفيذ — المراحل 1أ و1ب و1ج و1د (مكتملة)
 
-نُفّذت المراحل دون ترحيل إنتاج ودون بناء APK:
+نُفّذت المراحل 1أ–1ج دون ترحيل إنتاج، ثم بُني الإصدار التطويري ورُكّب على الجهاز في 1د بعد نسخة احتياطية كاملة:
 
 | العنصر | الحالة |
 |---|---|
@@ -310,8 +310,9 @@
 | متانة أغلفة 1ج | القيود تُضاف قبل عودة العملية، ويُعاد حفظ المخازن صراحةً بعدها؛ أي فشل في العملية يُتراجع فيه عن القيود الجديدة بالمعرفات، ومنع التكرار يمنع عكسًا مزدوجًا عند تداخل التعديل مع `voidOperation` |
 | النسخ الأصلي | `app_fixed.html` لم يُعدَّل: `F819BFE1588D20265CC7FCA2C9E14DE183C7B80D090D1C1140787C15B8AD95FE` |
 | الاختبارات | `tools/accounting-gl-test.js`: **66/66** (منها 19 فحصًا للمرحلتين 1ب و1ج)؛ أُضيف إلى `tools/release.js` |
-| البوابة | `node tools/release.js --checks-only` → **12/12 steps OK**؛ `phase1-test 19/19`؛ `accounting.test 93/93 + 7/7`؛ `es-trial 84/84`؛ `es-tb 16/16`؛ `ui-responsive 26/26` |
-| مطابقة 1د (للقراءة فقط) | `window.Accounting.reconcileLegacy(input)` / `window.__runAccountingReconciliation(input)`؛ `tools/accounting-recon-test.js` **12/12**؛ `tools/accounting-recon-real.js` **8/8** على نسخة الجهاز المحلية؛ لا يكتب أي مخزن ولا يُفعّل الترحيل |
+| البوابة | `node tools/release.js --checks-only` → **12/12 steps OK**؛ البناء الكامل `node tools/release.js` → **15 steps OK**؛ `device-smoke` **16/16**؛ `phase1-test 19/19`؛ `accounting.test 93/93 + 7/7`؛ `es-trial 84/84`؛ `es-tb 16/16`؛ `ui-responsive 26/26` |
+| مطابقة 1د (للقراءة فقط) | `window.Accounting.reconcileLegacy(input)` / `window.__runAccountingReconciliation(input)`؛ `tools/accounting-recon-test.js` **16/16**؛ `tools/accounting-recon-real.js` **8/8** على نسخة الجهاز المحلية؛ لا يكتب أي مخزن ولا يُفعّل الترحيل |
+| ترحيل 1د المحمي | `window.__backfillAccountingGL()` أنشأ **53** JE / **106** JL / **106** GL من المصادر الموثقة نفسها؛ ثم `window.__runAccountingMigration()` أضاف **14** صف COA ووضع علامة النسخة؛ بعد إعادة تشغيل التطبيق بقيت المطابقة ناجحة |
 
 ### 11.1 المرحلة 1د — قواعد الافتتاح والمطابقة
 
@@ -328,10 +329,20 @@
 
 **قواعد التوقف (كلها تُوقف الترحيل):** `ACC_DOUBLE_OPENING`، `OPENING_ACCOUNT_MISSING`، `UNMAPPED_LEGACY_OPERATION`، `AMOUNT_PRECISION`، `ORPHAN_GL`، `GL_JOURNAL_MISMATCH`، `MISSING_GL`، `AMOUNT_MISMATCH`، `UNEXPECTED_GL_SOURCE`، أو `glBalanced=false`. شرط الإذن الوحيد: `issues.length === 0 && unexplained === 0 && glBalanced === true && migrationAllowed === true`.
 
-**نتيجة نسخة الجهاز المحلية (`tools/device-backup-before-es.json`):** `openingCapital=0`، أرصدة افتتاحية `128000` و`155000`، **51** مفتاح مصدر موثّق، **11** مرآة مخزون افتتاحي و**2** مرآة رصيد حساب، صفر عمليات غير معروفة، صفر مصادر مجهولة، صفر ازدوج افتتاح. الرقم `490400.93` غير موجود في أي ملف أو مراجعة داخل المستودع. التقرير يوقف الترحيل (`migrationAllowed=false`) لأن هذه النسخة لا تحتوي GL؛ هذا متوقع قبل التشغيل على الجهاز.
+**نتيجة نسخة الجهاز المحلية (`tools/device-backup-before-es.json`):** `openingCapital=0`، أرصدة افتتاحية `128000` و`155000`، **51** مفتاح مصدر موثّق، **11** مرآة مخزون افتتاحي و**2** مرآة رصيد حساب، صفر عمليات غير معروفة، صفر مصادر مجهولة، صفر ازدوج افتتاح. الرقم `490400.93` غير موجود في أي ملف أو مراجعة داخل المستودع. التقرير يوقف الترحيل على هذه النسخة لأنها بلا GL؛ هذا متوقع قبل التشغيل على الجهاز.
 
-**إجراء الجهاز بعد إعادة الاتصال:** فتح التطبيق → تشغيل `window.__runAccountingReconciliation()` في WebView → قراءة `issue codes` و`unexplained` → إيقاف فوري عند أي فرق → فقط عند `migrationAllowed=true` يُسمح بـ `window.__runAccountingMigration()` ثم إعادة الفحص و`device-smoke.js`. لا تُجرى أي كتابة أو ترحيل داخل المرحلة 1د.
+**نتيجة الجهاز المتصل (`AU3N025709001436`، `1.32.51`):**
+- نسخة احتياطية كاملة لـ `localStorage` قبل التركيب: `tools/device-backup-before-phase1d.json` (600,608 بايت)؛ بعد الترحيل: `tools/device-backup-after-phase1d.json`.
+- قبل الـ backfill: `53` مصدر موثّق، `0` سطر GL، `unexplained=1743840.12` و`migrationAllowed=false` (كلها `MISSING_GL`).
+- بعد `window.__backfillAccountingGL()`: `53` قيد، `106` سطر قيد، `106` سطر GL، `unexplained=0`، `migrationAllowed=true`، ميزان GL `636380.06 / 636380.06` وفرق `0`.
+- بعد `window.__runAccountingMigration()`: `14` صف COA وعلامة `__accounting_migration_snapshot_v1__`؛ إعادة تشغيل التطبيق أبقت `stop=false` و`glBalanced=true` و`unexplained=0`.
+- الميزان القديم لم يتغير: `490400.93 / 490400.93`، الفرق `0`، `unexplained=0`، السيولة `136095.06`، رأس المال الافتتاحي `283000`، المخزون `54240`، العملاء `75150.87`.
+- مقارنة `localStorage` قبل/بعد: `accounts`، `transactions`، `products`، `stockMovements`، `installments`، `arabonSales`، `merchantSales`، `merchantPurchases`، `partners` و`openingCapital` **مطابقة تماماً**. تغيّرت فقط مفاتيح متوقعة: مخازن GL الجديدة، `auditLog`، `syncCursor`/`syncLastAt`، `backups`، `employeeSession` وعلامة الترحيل.
 
-**ما لم يحدث بعد (مقصود بحسب الخطة):** لا مطابقة على الجهاز المتصل، ولا تحويل ميزان الواجهة إلى GL (1هـ)، ولا بناء APK أو ترحيل على الجهاز.
+**إجراء الجهاز المُتبع:** فتح التطبيق → `window.__runAccountingReconciliation()` → إيقاف فوري عند أي `issue` أو `unexplained` → عند `migrationAllowed=true` فقط: `window.__backfillAccountingGL()` ثم `__runAccountingReconciliation()` مجدداً ثم `window.__runAccountingMigration()` وإعادة الفحص بعد restarting → `device-smoke.js`.
 
-**الخطوة التالية:** المرحلة `1هـ` — تحويل ميزان الواجهة إلى `buildGLTrialBalance()` بعد نجاح مطابقة الجهاز.
+**التراجع على الجهاز:** إعادة تثبيت `SalesManager-v1.32.51-baseline.apk` (hash `75CC0F27686070AE10CD764124B0B41010464D320D140CC38370D2495EAE0039`) مع الانتباه إلى أن قاعدة الجهاز الآن v8؛ يجب أن يبقى `DB_VERSION = 8` في حزمة التراجع أو يُرفع إلى `9`. بيانات GL مضافة فقط ويمكن إزالتها من مفاتيح `journalEntries/journalLines/generalLedger/glMeta/chartOfAccounts` مع علامة الترحيل دون لمس السجلات القديمة.
+
+**ما لم يحدث بعد (مقصود بحسب الخطة):** لا تحويل ميزان الواجهة إلى GL (1هـ)، ولم تُتحقق صلاحيات سيرفر المزامنة (R9)، ولم تُطبَّق لاحقة `sourceId` (R13).
+
+**الخطوة التالية:** المرحلة `1هـ` — تحويل ميزان الواجهة إلى `buildGLTrialBalance()` مع الحفاظ على الفحص الجهازي 16/16.
