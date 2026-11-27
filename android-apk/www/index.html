@@ -3576,12 +3576,15 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         products = products.map(p => ({ ...p, stock: p.stock !== undefined ? p.stock : 0, archived: p.archived || false }));
         // ترحيل: أرشفة الأصناف اللي رصيدها صفر
 
-        ensureContractNumbers();
-        migrateTransactionNotes();
-        migrateNewFields();
-        migrateLegacyMerchantTransactionIds();
-        convertReducingContractsToFlat();
-        repairInstallments();
+        /* phase2-save-safety: legacy rewrites frozen by default */
+        if (window.__phase2AllowLegacyRepairs === true) {
+            ensureContractNumbers();
+            migrateTransactionNotes();
+            migrateNewFields();
+            migrateLegacyMerchantTransactionIds();
+            convertReducingContractsToFlat();
+            repairInstallments();
+        }
     }
 
     // تحويل عقود العائد المتناقص القديمة إلى النظام المقطوع (عند التحميل)
@@ -8243,9 +8246,12 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
     initializeData().then(() => {
         try { purgeExpiredRecycleBin(); } catch (e) { /* تجاهل */ }
         try { renderRecycleBinCount(); } catch (e) { /* تجاهل */ }
-        try { if (typeof repairSplitLegAccounts === 'function') repairSplitLegAccounts(); } catch (e) { console.warn('split leg repair failed', e); }
-        try { repairAccountOpeningBalances(); } catch (e) { console.warn('account opening repair failed', e); }
-        try { repairArabonArchives(); } catch (e) { console.warn('arabon archive repair failed', e); }
+        /* phase2-save-safety: generated boot repairs gated */
+        if (window.__phase2AllowLegacyRepairs === true) {
+            try { if (typeof repairSplitLegAccounts === 'function') repairSplitLegAccounts(); } catch (e) { console.warn('split leg repair failed', e); }
+            try { repairAccountOpeningBalances(); } catch (e) { console.warn('account opening repair failed', e); }
+            try { repairArabonArchives(); } catch (e) { console.warn('arabon archive repair failed', e); }
+        }
         try { var __ap = document.querySelector('.page.active-page'); if (__ap && typeof renderPageById === 'function') renderPageById(__ap.id); } catch (e) { console.warn('initial render failed', e); }
     });
     setTimeout(() => { checkRecurringExpenses(); }, 800);
@@ -9277,8 +9283,10 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
 
     async function saveData() {
         // IDB أولاً: أي فشل يعني عدم تحديث مرآة localStorage (لا تعارض مصادر البيانات)
+        // phase2: القيمة false تعني فشل الالتزام؛ لا تُكتب المرآة ولا يُبلغ عن نجاح.
         try {
-            await saveAllToIDB();
+            const __phase2IdbOk = await saveAllToIDB();
+            if (__phase2IdbOk !== true) throw new Error('idb_save_failed');
         } catch (e) {
             showToast('❌ فشل حفظ قاعدة البيانات — لم تُحفظ العملية', 'error');
             throw e;
@@ -11614,6 +11622,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
                 expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
                 snapshot: snapshot || snapshotAll()
             };
+            entry.integrity = { alg: 'FNV-1a', value: window.__phase2Checksum(entry.snapshot) };
             recycleBin.unshift(entry);
             if (recycleBin.length > 200) recycleBin.length = 200;
             try { lsSet('recycleBin', JSON.stringify(recycleBin)); } catch (e) { /* تجاهل */ }
@@ -11625,6 +11634,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         if (!requireAdmin()) return false;
         const entry = (recycleBin || []).find(x => x.id === id);
         if (!entry) { showToast('العنصر غير موجود في سلة المحذوفات', 'error'); return false; }
+        if (entry.integrity && entry.integrity.value && window.__phase2Checksum(entry.snapshot) !== entry.integrity.value) { showToast('النسخة تالفة — أُلغيت الاستعادة', 'error'); return false; }
         const ok = await showConfirmModal('استعادة «' + entry.label + '»؟ سيُستعاد كامل حالة البيانات كما كانت قبل الحذف.', '♻️ استعادة');
         if (!ok) return false;
         if (!restoreAllSnap(entry.snapshot)) { showToast('تعذر الاستعادة', 'error'); return false; }
@@ -11664,6 +11674,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
 
     window.createBackup = function (label) {
         const entry = { id: 'bk_' + Date.now(), ts: new Date().toISOString(), label: label || ('نسخة ' + new Date().toLocaleString('ar-EG-u-nu-latn')), snapshot: snapshotAll() };
+        entry.integrity = { alg: 'FNV-1a', value: window.__phase2Checksum(entry.snapshot) };
         backups.unshift(entry);
         if (backups.length > 5) backups.length = 5;
         try { lsSet('backups', JSON.stringify(backups)); } catch (e) { console.warn(e); }
@@ -11677,6 +11688,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         if (!requireAdmin()) return false;
         const entry = (backups || []).find(x => x.id === id);
         if (!entry) { showToast('النسخة غير موجودة', 'error'); return false; }
+        if (entry.integrity && entry.integrity.value && window.__phase2Checksum(entry.snapshot) !== entry.integrity.value) { showToast('النسخة تالفة — أُلغيت الاستعادة', 'error'); return false; }
         const ok = await showConfirmModal('استعادة النسخة «' + entry.label + '»؟ سيُستبدل كامل حالة البيانات.', '♻️ استعادة نسخة');
         if (!ok) return false;
         if (!restoreAllSnap(entry.snapshot)) { showToast('تعذر الاستعادة', 'error'); return false; }
@@ -14153,6 +14165,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
 
             let sellTotal = p.sellPrice;
             let sellQty = 1;
+            window.__phase2SaleKey = 'SC-' + p.id + '-' + Date.now();
             let accOpts = '<option value="">💵 الخزينة</option>' + accounts.filter(a => !a.archived || a.id == p.accountId).map(a => '<option value="' + a.id + '" ' + (a.id == p.accountId ? 'selected' : '') + '>' + (a.type === 'bank' ? '🏦' : a.type === 'vodafone' ? '📱' : '💵') + ' ' + a.name + '</option>').join('');
 
             document.getElementById('modalIcon').textContent = '💵';
@@ -14191,6 +14204,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             let oldResolve = _modalResolve;
             let newResolve = null;
             _modalResolve = (value) => {
+                if (saved) return;
                 if (value === null) { newResolve(false); oldResolve?.(null); return; }
                 if (!requirePermission('sell', 'البيع النقدي')) return;
                 let qty = parseInt(qtyInput.value) || 0;
@@ -14203,6 +14217,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
                     accountId: accId ? parseInt(accId) : null,
                     employeeId: empId || null,
                     notes: 'بيع نقدي | ' + p.name,
+                    idempotencyKey: window.__phase2SaleKey,
                     date: new Date().toISOString()
                 });
                 if (!result.success) { showToast('فشل البيع: ' + result.reason, 'error'); return; }
@@ -21211,6 +21226,7 @@ const backup = {
                 products, merchants, transactions, installments, msgTemplates,
                 merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, chartOfAccounts, journalEntries, journalLines, generalLedger, glMeta, stocktakeSessions, voidLog
             };
+            await attachBackupIntegrity(backup);
             const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
             if (navigator.share && navigator.canShare) {
                 const file = new File([blob], 'نسخة_احتياطية_' + new Date().toISOString().split('T')[0] + '.json', { type: 'application/json' });
@@ -21534,6 +21550,7 @@ const backup = {
                 products, merchants, transactions, installments, msgTemplates,
                 merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, chartOfAccounts, journalEntries, journalLines, generalLedger, glMeta, stocktakeSessions, voidLog
             };
+            await attachBackupIntegrity(backup);
             const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
             const metadata = {
                 name: 'sales_app_sync.json',
@@ -21596,6 +21613,8 @@ const backup = {
     // لا تكتب فوق بيانات سليمة بنسخة فارغة/ناقصة، وتأخذ نسخة أمان قبل الاستبدال.
     async function applyBackupData(data) {
         if (!data || typeof data !== 'object') throw new Error('الملف غير صالح');
+        const __phase2Integrity = await verifyBackupIntegrity(data);
+        if (!__phase2Integrity.ok) throw new Error('فشل التحقق من سلامة النسخة الاحتياطية — أُلغيت الاستعادة');
         const requiredArrays = ['products', 'merchants', 'transactions', 'installments'];
         for (const k of requiredArrays) {
             if (!Array.isArray(data[k])) throw new Error('الملف غير صالح — الحقل ' + k + ' مفقود أو تالف');
@@ -22260,6 +22279,16 @@ const backup = {
 
   function ls(key, def) { try { var v = localStorage.getItem(key); return v == null ? def : v; } catch (e) { return def; } }
   function lsSet(key, val) { try { localStorage.setItem(key, String(val)); } catch (e) {} }
+  var SYNC_FAIL_KEY = 'syncFailures';
+  function recordSyncFailure(reason, sent, accepted) {
+    try {
+      var list = JSON.parse(ls(SYNC_FAIL_KEY, '[]'));
+      if (!Array.isArray(list)) list = [];
+      list.push({ at: nowIso(), reason: String(reason), sent: sent, accepted: accepted });
+      if (list.length > 100) list = list.slice(-100);
+      lsSet(SYNC_FAIL_KEY, JSON.stringify(list));
+    } catch (e) { /* logging must never lose the outbox */ }
+  }
   function nowIso() { return new Date().toISOString(); }
 
   function defaultDeviceName() {
@@ -22480,7 +22509,18 @@ const backup = {
     var pending = outbox(), guard = 0;
     while (pending.length && guard++ < 80) {
       var batch = pending.slice(0, 100).map(function (op) { return { opId: op.opId, store: op.store, entityId: op.entityId, kind: op.kind, ts: op.ts, payload: op.payload }; });
-      await api('/api/ops', 'POST', { ops: batch });
+      var res = await api('/api/ops', 'POST', { ops: batch });
+      var accepted = res && typeof res.accepted === 'number' ? res.accepted : -1;
+      if (accepted !== batch.length) {
+        recordSyncFailure('partial_accept', batch.length, accepted);
+        var all = outbox();
+        var bumped = all.slice(0, batch.length).map(function (o) {
+          o.__phase2Attempts = (Number(o.__phase2Attempts) || 0) + 1; return o;
+        });
+        saveOutbox(bumped.concat(all.slice(batch.length)));
+        renderStatus("إرسال جزئي — سيُعاد المحاولة", true);
+        break;
+      }
       pending = outbox().slice(batch.length); saveOutbox(pending); renderStatus();
     }
   }
@@ -22510,7 +22550,7 @@ const backup = {
       await pushOutbox(); await pullAll(); lsSet('syncLastAt', nowIso());
       if (opts.snapshot || Date.now() - Number(ls(SNAPSHOT_KEY, '0') || 0) > 10 * 60 * 1000) await pushSnapshot(!!opts.snapshot);
       renderStatus();
-    } catch (e) { renderStatus('تعذّرت: ' + (e.message || e), true); if (!opts.silent) console.warn('syncNow', e); }
+    } catch (e) { recordSyncFailure('sync_error', 0, -1); renderStatus('تعذّرت: ' + (e.message || e), true); if (!opts.silent) console.warn('syncNow', e); }
     finally { syncing = false; }
   }
 
@@ -26631,6 +26671,201 @@ function repairSplitLegAccounts() {
     }
   } catch (e) { console.warn('r13 wrapper failed', e); }
   window.__r13Ready = true;
+})();
+</script>
+<script>
+/* phase2-save-gate: no success message before durable save; native KV failures surface */
+(function () {
+  'use strict';
+  var FAIL_KEY = '__phase2SaveFailures';
+  var MAX_FAILURES = 100;
+  var pending = 0;
+  var toastQueue = [];
+  var graceTimer = null;
+  var dbFailMark = 0;
+  var installedToast = null;
+
+  function recordFailure(reason, detail) {
+    try {
+      var list = JSON.parse(localStorage.getItem(FAIL_KEY) || '[]');
+      if (!Array.isArray(list)) list = [];
+      list.push({ at: new Date().toISOString(), reason: String(reason), detail: String(detail == null ? '' : detail).slice(0, 200) });
+      if (list.length > MAX_FAILURES) list = list.slice(-MAX_FAILURES);
+      localStorage.setItem(FAIL_KEY, JSON.stringify(list));
+    } catch (e) { /* never block startup */ }
+  }
+  window.__phase2SaveFailures = recordFailure;
+
+  function flushToasts() {
+    var q = toastQueue;
+    toastQueue = [];
+    for (var i = 0; i < q.length; i += 1) {
+      try { installedToast(q[i][0], q[i][1]); } catch (e) { }
+    }
+  }
+  function dropToasts() { toastQueue = []; }
+
+  // 1) Detect native SQLite KV write failures without modifying bridge.js.
+  try {
+    var ab = window.AndroidBridge;
+    if (ab) {
+      ['dbSet', 'dbRemove', 'dbClear'].forEach(function (name) {
+        if (typeof ab[name] !== 'function') return;
+        var orig = ab[name];
+        ab[name] = function () {
+          var r;
+          try { r = orig.apply(ab, arguments); }
+          catch (e) { dbFailMark += 1; throw e; }
+          if (r === false) dbFailMark += 1;
+          return r;
+        };
+      });
+      if (typeof ab.dbSetBatch === 'function') {
+        var origBatch = ab.dbSetBatch;
+        ab.dbSetBatch = function () {
+          var r;
+          try { r = origBatch.apply(ab, arguments); }
+          catch (e) { dbFailMark += 1; throw e; }
+          try {
+            var o = typeof r === 'string' ? JSON.parse(r) : r;
+            if (o && o.ok === false) dbFailMark += 1;
+          } catch (e) { dbFailMark += 1; }
+          return r;
+        };
+      }
+    }
+  } catch (e) { /* detection must not break boot */ }
+  window.__phase2DbFailMark = function () { return dbFailMark; };
+
+  // Synchronous checksum for in-app local snapshots (no async crypto needed).
+  window.__phase2Checksum = function (value) {
+    var s = JSON.stringify(value), h = 0x811c9dc5;
+    for (var i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = (h * 0x01000193) >>> 0; }
+    return h.toString(16);
+  };
+
+  // Phase 2ج: durable short-window idempotency ledger for high-value mutations.
+  var IDEM_KEY = '__phase2IdemLedger', IDEM_WINDOW = 10 * 60 * 1000;
+  function idemLoad() {
+    try { var v = JSON.parse(localStorage.getItem(IDEM_KEY) || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+    catch (e) { return {}; }
+  }
+  function idemSave(map) {
+    try { localStorage.setItem(IDEM_KEY, JSON.stringify(map)); } catch (e) { recordFailure('idempotency_write_failed', e && e.message); }
+  }
+  window.__phase2IdemBegin = function (key) {
+    var map = idemLoad(), now = Date.now(), e = map[key];
+    if (e && now - Number(e.at || 0) < IDEM_WINDOW) {
+      if (e.status === 'done' || e.status === 'in_progress') return false;
+    }
+    map[key] = { status: 'in_progress', at: now };
+    idemSave(map);
+    return true;
+  };
+  window.__phase2IdemComplete = function (key, result) {
+    var map = idemLoad();
+    map[key] = { status: 'done', at: Date.now(), result: result || null };
+    idemSave(map);
+  };
+  window.__phase2IdemFail = function (key, reason) {
+    var map = idemLoad();
+    map[key] = { status: 'failed', at: Date.now(), reason: String(reason || '').slice(0, 120) };
+    idemSave(map);
+  };
+
+  // 2) Hold success/info toasts until the in-flight save settles.
+  var baseToast = window.showToast;
+  if (typeof baseToast === 'function' && !window.__phase2ToastGateInstalled) {
+    installedToast = function () { return baseToast.apply(this, arguments); };
+    window.showToast = function (message, type) {
+      var t = type || 'success';
+      if (t === 'error' || t === 'warning') return baseToast.apply(this, arguments);
+      toastQueue.push([message, t]);
+      if (pending === 0) {
+        if (graceTimer != null) clearTimeout(graceTimer);
+        graceTimer = setTimeout(function () {
+          graceTimer = null;
+          if (pending === 0) flushToasts();
+        }, 0);
+      }
+      return undefined;
+    };
+    window.__phase2ToastGateInstalled = true;
+  }
+
+  // 3) Save gate: reject on failure, discard queued success, record durably.
+  var baseSave = window.saveData;
+  if (typeof baseSave === 'function' && !window.__phase2SaveGateInstalled) {
+    window.saveData = function () {
+      pending += 1;
+      var markBefore = dbFailMark;
+      var out;
+      try { out = baseSave.apply(this, arguments); }
+      catch (e) {
+        pending -= 1;
+        dropToasts();
+        recordFailure('save_threw', e && e.message);
+        throw e;
+      }
+      return Promise.resolve(out).then(function (value) {
+        pending -= 1;
+        if (dbFailMark > markBefore) {
+          dropToasts();
+          recordFailure('native_kv_write_failed', 'dbFailMark ' + markBefore + ' -> ' + dbFailMark);
+          try { baseToast('❌ فشل حفظ البيانات — لم تُحفظ العملية', 'error'); } catch (e) { }
+          throw new Error('native_kv_write_failed');
+        }
+        if (pending === 0) flushToasts();
+        return value;
+      }, function (e) {
+        pending -= 1;
+        dropToasts();
+        recordFailure('save_rejected', e && e.message);
+        throw e;
+      });
+    };
+    window.__phase2SaveGateInstalled = true;
+  }
+
+  // 4) Idempotency wrappers. A repeated intent (double click, resend,
+  //    restart) returns the prior refusal instead of a second mutation.
+  function idemKeyFor(name, opts) {
+    if (opts && opts.idempotencyKey) return name + '|' + String(opts.idempotencyKey);
+    var o = opts || {}, stable = {};
+    ['installmentId', 'amount', 'accountId', 'cashAmount', 'bankAmount',
+      'cashAccountId', 'bankAccountId', 'productId', 'merchantId', 'arabonId',
+      'slotIndex', 'receiptNo', 'toAccountId', 'fromAccountId', 'notes'
+    ].forEach(function (k) { if (o[k] !== undefined) stable[k] = o[k]; });
+    return name + '|' + window.__phase2Checksum(stable);
+  }
+  var IDEM_METHODS = [
+    'sellCash', 'recordInstallmentPayment', 'recordSlotPayment',
+    'recordArabonPayment', 'recordMerchantPaymentIn', 'recordMerchantPaymentOut'
+  ];
+  var LEDGERED_METHODS = { sellCash: true };
+  var bl = window.BusinessLogic;
+  if (bl && !bl.__phase2IdemWrapped) {
+    IDEM_METHODS.forEach(function (name) {
+      if (typeof bl[name] !== 'function') return;
+      var orig = bl[name];
+      bl[name] = function (opts) {
+        if (!LEDGERED_METHODS[name] && !(opts && opts.idempotencyKey)) return orig.apply(this, arguments);
+        var key = idemKeyFor(name, opts);
+        if (!window.__phase2IdemBegin(key)) {
+          try { baseToast('⚠️ العملية مُسجّلة مسبقاً — لم تُكرّر', 'warning'); } catch (e) { }
+          return { success: false, reason: 'duplicate_operation', idempotent: true };
+        }
+        var res;
+        try { res = orig.apply(this, arguments); }
+        catch (e) { window.__phase2IdemFail(key, e && e.message); throw e; }
+        if (res && res.success) window.__phase2IdemComplete(key, { transactionId: res.transactionId, sourceId: res.sourceId });
+        else window.__phase2IdemFail(key, res && res.reason);
+        return res;
+      };
+    });
+    bl.__phase2IdemWrapped = true;
+  }
+  window.__phase2SaveGateReady = true;
 })();
 </script>
 </body>

@@ -114,7 +114,9 @@ public final class SyncManager {
             String role = nz(db.get("syncRole"), "member");
             int cursor = parseInt(db.get("syncCursor"), 0);
 
-            cursor = pushOutbox(db, baseUrl, token, cursor);
+            // phase2: push and pull cursors are separate. The push response
+            // carries a workspace-wide MAX(seq), not a per-device applied cursor.
+            pushOutbox(db, baseUrl, token);
             cursor = pullAll(db, baseUrl, token, deviceId, role, cursor);
             db.set("syncCursor", String.valueOf(cursor));
             db.set("syncLastAt", nowIso());
@@ -124,7 +126,7 @@ public final class SyncManager {
         }
     }
 
-    private static int pushOutbox(StoreDb db, String base, String token, int cursor) throws Exception {
+    private static void pushOutbox(StoreDb db, String base, String token) throws Exception {
         JSONArray outbox = parseArray(db.get(OUTBOX_KEY));
         int guard = 0;
         while (outbox.length() > 0 && guard++ < 80) {
@@ -146,13 +148,41 @@ public final class SyncManager {
             JSONObject body = new JSONObject();
             body.put("ops", batch);
             JSONObject res = httpJson(base + "/api/ops", "POST", token, body);
+            // phase2: only remove operations the server explicitly accepted.
+            // The worker deduplicates by opId, so keeping a batch for retry is safe.
+            int accepted = res.has("accepted") && !res.isNull("accepted") ? res.optInt("accepted", -1) : -1;
+            if (accepted != n) {
+                recordSyncFailure(db, "partial_accept", n, accepted);
+                for (int i = 0; i < n && i < outbox.length(); i++) {
+                    JSONObject op = outbox.optJSONObject(i);
+                    if (op != null) op.put("__phase2Attempts", op.optInt("__phase2Attempts", 0) + 1);
+                }
+                db.set(OUTBOX_KEY, outbox.toString());
+                break;
+            }
             JSONArray remaining = new JSONArray();
             for (int i = n; i < outbox.length(); i++) remaining.put(outbox.opt(i));
             outbox = remaining;
             db.set(OUTBOX_KEY, outbox.toString());
-            if (res.has("cursor")) cursor = res.optInt("cursor", cursor);
         }
-        return cursor;
+    }
+
+    private static void recordSyncFailure(StoreDb db, String reason, int sent, int accepted) {
+        try {
+            JSONArray list = parseArray(db.get("syncFailures"));
+            JSONObject item = new JSONObject();
+            item.put("at", nowIso());
+            item.put("reason", String.valueOf(reason));
+            item.put("sent", sent);
+            item.put("accepted", accepted);
+            list.put(item);
+            if (list.length() > 100) {
+                JSONArray trimmed = new JSONArray();
+                for (int i = list.length() - 100; i < list.length(); i++) trimmed.put(list.opt(i));
+                list = trimmed;
+            }
+            db.set("syncFailures", list.toString());
+        } catch (Throwable ignored) { }
     }
 
     private static int pullAll(StoreDb db, String base, String token, String deviceId, String role, int cursor) throws Exception {

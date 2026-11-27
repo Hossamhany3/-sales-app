@@ -4451,8 +4451,10 @@ function patchPhaseOneSecurity(input) {
   s = repOnce(s, `    async function saveData() {
         lsSet('products', JSON.stringify(products));`, `    async function saveData() {
         // IDB أولاً: أي فشل يعني عدم تحديث مرآة localStorage (لا تعارض مصادر البيانات)
+        // phase2: القيمة false تعني فشل الالتزام؛ لا تُكتب المرآة ولا يُبلغ عن نجاح.
         try {
-            await saveAllToIDB();
+            const __phase2IdbOk = await saveAllToIDB();
+            if (__phase2IdbOk !== true) throw new Error('idb_save_failed');
         } catch (e) {
             showToast('❌ فشل حفظ قاعدة البيانات — لم تُحفظ العملية', 'error');
             throw e;
@@ -4733,6 +4735,58 @@ if (html === before) console.warn('WARNING: no change applied');
   const syncReplacement = '/* ==================== المزامنة بين الأجهزة (سجل عمليات) ==================== */\n(function () {\n  \'use strict\';\n  var DEFAULT_URL = \'https://sales-manager-sync.hossamhany2842002.workers.dev\';\n  var OUTBOX_KEY = \'syncOutbox\';\n  var MAX_OUTBOX = 8000;\n  var SNAPSHOT_KEY = \'__lastSnapshotPushAt\';\n\n  function ls(key, def) { try { var v = localStorage.getItem(key); return v == null ? def : v; } catch (e) { return def; } }\n  function lsSet(key, val) { try { localStorage.setItem(key, String(val)); } catch (e) {} }\n  function nowIso() { return new Date().toISOString(); }\n\n  function defaultDeviceName() {\n    try { if (window.AndroidBridge && window.AndroidBridge.getPlatform && window.AndroidBridge.getPlatform() === \'android\') return \'هاتف أندرويد\'; } catch (e) {}\n    return \'جهاز\';\n  }\n\n  var cfg = {\n    enabled: ls(\'syncEnabled\', \'0\') === \'1\',\n    url: String(ls(\'syncUrl\', DEFAULT_URL)).replace(/\\/+$/, \'\'),\n    token: ls(\'syncToken\', \'\'),\n    deviceId: ls(\'syncDeviceId\', \'\'),\n    workspaceId: ls(\'syncWorkspaceId\', \'\'),\n    deviceName: ls(\'syncDeviceName\', \'\') || defaultDeviceName(),\n    cursor: parseInt(ls(\'syncCursor\', \'0\'), 10) || 0,\n    role: ls(\'syncRole\', \'member\')\n  };\n\n  var STORES = {\n    products: function () { return products; },\n    merchants: function () { return merchants; },\n    transactions: function () { return transactions; },\n    installments: function () { return installments; },\n    msgTemplates: function () { return msgTemplates; },\n    merchantSales: function () { return merchantSales; },\n    merchantPayments: function () { return merchantPayments; },\n    merchantPurchases: function () { return merchantPurchases; },\n    merchantPaymentsOut: function () { return merchantPaymentsOut; },\n    partners: function () { return partners; },\n    accounts: function () { return accounts; },\n    stockMovements: function () { return stockMovements; },\n    arabonSales: function () { return arabonSales; },\n    employees: function () { return employees; },\n    recurringExpenses: function () { return recurringExpenses; },\n    auditLog: function () { return auditLog; },\n    expenseCategories: function () { return expenseCategories; },\n    incomeCategories: function () { return incomeCategories; }\n  };\n\n  var APPEND_ONLY = {\n    transactions: 1, merchantSales: 1, merchantPayments: 1, merchantPurchases: 1,\n    merchantPaymentsOut: 1, stockMovements: 1, arabonSales: 1\n  };\n\n  var snapshot = null, snapshotReady = false, applying = false, syncing = false, syncTimer = null;\n\n  function idOf(item) { return item && item.id != null ? String(item.id) : null; }\n  function isAdminOp(op) { return !!(op && (op.deviceRole === \'admin\' || op.isAdmin)); }\n\n  function takeSnapshot() {\n    var snap = {};\n    for (var name in STORES) {\n      if (!Object.prototype.hasOwnProperty.call(STORES, name)) continue;\n      var arr = STORES[name]();\n      var map = {};\n      if (Array.isArray(arr)) { for (var i = 0; i < arr.length; i++) { var key = idOf(arr[i]); if (key) map[key] = JSON.stringify(arr[i]); } }\n      else if (arr && typeof arr === \'object\') { map[\'__object__\'] = JSON.stringify(arr); }\n      snap[name] = map;\n    }\n    return snap;\n  }\n\n  function takeSnapshotAsync() {\n    var names = [];\n    for (var n in STORES) { if (Object.prototype.hasOwnProperty.call(STORES, n)) names.push(n); }\n    var snap = {};\n    var i = 0;\n    return new Promise(function (resolve) {\n      function step() {\n        var start = Date.now();\n        while (i < names.length && (Date.now() - start) < 12) {\n          var name = names[i++];\n          var arr = STORES[name]();\n          var map = {};\n          if (Array.isArray(arr)) { for (var j = 0; j < arr.length; j++) { var key = idOf(arr[j]); if (key) map[key] = JSON.stringify(arr[j]); } }\n          else if (arr && typeof arr === \'object\') { map[\'__object__\'] = JSON.stringify(arr); }\n          snap[name] = map;\n        }\n        if (i < names.length) { setTimeout(step, 0); }\n        else resolve(snap);\n      }\n      step();\n    });\n  }\n\n  function outbox() { try { var v = JSON.parse(ls(OUTBOX_KEY, \'[]\')); return Array.isArray(v) ? v : []; } catch (e) { return []; } }\n  function saveOutbox(list) { try { lsSet(OUTBOX_KEY, JSON.stringify(list.slice(-MAX_OUTBOX))); } catch (e) {} }\n  function outboxCount() { return outbox().length; }\n  function newOpId() { return (cfg.deviceId ? cfg.deviceId.slice(0, 8) : \'dev\') + \'-\' + Date.now().toString(36) + \'-\' + Math.random().toString(36).slice(2, 10); }\n\n  function collectChanges() {\n    var ts = nowIso(), ops = [];\n    for (var name in STORES) {\n      if (!Object.prototype.hasOwnProperty.call(STORES, name)) continue;\n      var arr = STORES[name]();\n      var before = (snapshot && snapshot[name]) || {};\n      var seen = {};\n      if (Array.isArray(arr)) {\n        for (var i = 0; i < arr.length; i++) {\n          var rec = arr[i]; if (!rec || rec.id == null) continue;\n          var key = String(rec.id); seen[key] = 1;\n          var jsonStr = JSON.stringify(rec);\n          if (before[key] === jsonStr) continue;\n          rec.__ts = ts; rec.__dev = cfg.deviceId; rec.__role = cfg.role || \'member\';\n          ops.push({ store: name, entityId: key, kind: \'upsert\', ts: ts, payload: JSON.parse(JSON.stringify(rec)) });\n        }\n        for (var oldId in before) { if (!Object.prototype.hasOwnProperty.call(before, oldId)) continue; if (!seen[oldId]) ops.push({ store: name, entityId: oldId, kind: \'delete\', ts: ts, payload: null }); }\n      } else if (arr && typeof arr === \'object\') {\n        var j = JSON.stringify(arr);\n        if (before[\'__object__\'] !== j) { arr.__role = cfg.role || \'member\'; ops.push({ store: name, entityId: \'__object__\', kind: \'upsert\', ts: ts, payload: JSON.parse(JSON.stringify(arr)) }); }\n      }\n    }\n    snapshot = takeSnapshot();\n    if (!ops.length) return 0;\n    var list = outbox();\n    ops.forEach(function (op) { op.opId = newOpId(); op.deviceRole = cfg.role || \'member\'; list.push(op); });\n    saveOutbox(list);\n    return ops.length;\n  }\n\n  function applyRemote(ops) {\n    var changed = false;\n    (ops || []).forEach(function (op) {\n      if (!op || !op.store || op.deviceId === cfg.deviceId) return;\n      var getter = STORES[op.store]; if (!getter) return;\n      var arr = getter(); var admin = isAdminOp(op);\n      if (op.entityId === \'__object__\' && arr && typeof arr === \'object\' && !Array.isArray(arr) && op.kind === \'upsert\' && op.payload) {\n        var incomingObj = JSON.parse(JSON.stringify(op.payload));\n        var curTs = arr.__ts || \'\';\n        if (!admin && arr.__role === \'admin\') return;\n        if (!admin && curTs && op.ts && String(curTs) > String(op.ts)) return;\n        for (var k in incomingObj) { if (Object.prototype.hasOwnProperty.call(incomingObj, k)) arr[k] = incomingObj[k]; }\n        arr.__ts = op.ts || nowIso(); arr.__dev = op.deviceId; arr.__role = admin ? \'admin\' : \'member\'; changed = true; return;\n      }\n      if (!Array.isArray(arr)) return;\n      var idx = -1; for (var i = 0; i < arr.length; i++) { if (arr[i] && String(arr[i].id) === String(op.entityId)) { idx = i; break; } }\n      if (op.kind === \'delete\') {\n        if (idx < 0) return;\n        if (APPEND_ONLY[op.store] && !admin) return;\n        var cur0 = arr[idx];\n        if (!admin && cur0.__role === \'admin\') return;\n        if (!admin && cur0.__ts && op.ts && String(cur0.__ts) > String(op.ts)) return;\n        arr.splice(idx, 1); changed = true; return;\n      }\n      var incoming = op.payload ? JSON.parse(JSON.stringify(op.payload)) : null; if (!incoming) return;\n      incoming.__ts = op.ts || nowIso(); incoming.__dev = op.deviceId; incoming.__role = admin ? \'admin\' : \'member\';\n      if (idx >= 0) {\n        var cur = arr[idx];\n        if (APPEND_ONLY[op.store] && !admin) return;\n        if (!admin && cur.__role === \'admin\') return;\n        if (!admin && cur.__ts && op.ts && String(cur.__ts) > String(op.ts)) return;\n        arr[idx] = incoming;\n      } else { arr.push(incoming); }\n      changed = true;\n    });\n    return changed;\n  }\n\n  function refreshCurrentPage() { var page = document.querySelector(\'.page.active-page\'); if (!page) return; if (typeof window.renderPageById === \'function\') { try { window.renderPageById(page.id); } catch (e) {} } }\n\n  function api(path, method, body, anonymous) {\n    var headers = { \'content-type\': \'application/json\' };\n    if (!anonymous && cfg.token) headers.authorization = \'Bearer \' + cfg.token;\n    return fetch(cfg.url + path, { method: method || \'GET\', headers: headers, body: body ? JSON.stringify(body) : undefined }).then(function (res) {\n      return res.json().catch(function () { return {}; }).then(function (data) {\n        if (!res.ok) { var err = new Error(data && data.error ? data.error : (\'HTTP \' + res.status)); err.status = res.status; err.data = data; throw err; }\n        return data;\n      });\n    });\n  }\n\n  function persistCursor() { lsSet(\'syncCursor\', cfg.cursor); }\n\n  async function pullAll() {\n    var guard = 0, anyChanged = false;\n    while (guard++ < 80) {\n      var page = await api(\'/api/ops?since=\' + cfg.cursor + \'&limit=500\', \'GET\');\n      var ops = (page && page.ops) || [];\n      if (!ops.length) { if (page && page.cursor) { cfg.cursor = page.cursor; persistCursor(); } break; }\n      if (applyRemote(ops)) anyChanged = true;\n      cfg.cursor = page.cursor || cfg.cursor; persistCursor();\n      if (ops.length < 500) break;\n    }\n    if (anyChanged) { try { if (typeof periodLockDate !== "undefined" && periodLockDate && typeof logAudit === "function") { logAudit("security", "تجاوز قفل الفترة", "مزامنة", "تم تطبيق عمليات واردة من أجهزة أخرى أثناء قفل الفترة حتى " + periodLockDate); } } catch (e) {} applying = true; try { await window.saveData(); } catch (e) {} applying = false; snapshot = takeSnapshot(); refreshCurrentPage(); }\n    return anyChanged;\n  }\n\n  async function pushOutbox() {\n    var pending = outbox(), guard = 0;\n    while (pending.length && guard++ < 80) {\n      var batch = pending.slice(0, 100).map(function (op) { return { opId: op.opId, store: op.store, entityId: op.entityId, kind: op.kind, ts: op.ts, payload: op.payload }; });\n      await api(\'/api/ops\', \'POST\', { ops: batch });\n      pending = outbox().slice(batch.length); saveOutbox(pending); renderStatus();\n    }\n  }\n\n  function buildFullSnapshotPayload() {\n    var p = {};\n    for (var name in STORES) { if (!Object.prototype.hasOwnProperty.call(STORES, name)) continue; p[name] = JSON.parse(JSON.stringify(STORES[name]())); }\n    p.openingCapital = typeof openingCapital !== \'undefined\' ? openingCapital : 0;\n    p.periodLockDate = ls(\'periodLockDate\', null);\n    p.__meta = { at: nowIso(), deviceId: cfg.deviceId, role: cfg.role };\n    return p;\n  }\n\n  async function pushSnapshot(force) {\n    if (!cfg.enabled || !cfg.token) return;\n    var last = Number(ls(SNAPSHOT_KEY, \'0\') || 0);\n    if (!force && Date.now() - last < 5 * 60 * 1000) return;\n    try { await api(\'/api/snapshot\', \'POST\', { ts: nowIso(), kind: \'full\', payload: buildFullSnapshotPayload() }); lsSet(SNAPSHOT_KEY, String(Date.now())); } catch (e) {}\n  }\n\n  async function syncNow(opts) {\n    opts = opts || {};\n    if (!cfg.enabled || !cfg.token) { if (!opts.silent) showToast(\'اربط هذا الجهاز أولاً: الإعدادات ← المزامنة بين الأجهزة\', \'error\'); return; }\n    if (syncing) return;\n    syncing = true; renderStatus(\'جارٍ المزامنة...\');\n    try {\n      await pushOutbox(); await pullAll(); lsSet(\'syncLastAt\', nowIso());\n      if (opts.snapshot || Date.now() - Number(ls(SNAPSHOT_KEY, \'0\') || 0) > 10 * 60 * 1000) await pushSnapshot(!!opts.snapshot);\n      renderStatus();\n    } catch (e) { renderStatus(\'تعذّرت: \' + (e.message || e), true); if (!opts.silent) console.warn(\'syncNow\', e); }\n    finally { syncing = false; }\n  }\n\n  function scheduleSync(delay) { if (!cfg.enabled || !cfg.token) return; clearTimeout(syncTimer); syncTimer = setTimeout(function () { syncNow({ silent: true }).catch(function () {}); }, delay == null ? 1500 : delay); }\n\n  async function seedAll() {\n    var ts = nowIso(), list = outbox();\n    for (var name in STORES) {\n      if (!Object.prototype.hasOwnProperty.call(STORES, name)) continue;\n      var arr = STORES[name]();\n      if (Array.isArray(arr)) { for (var i = 0; i < arr.length; i++) { var rec = arr[i]; if (!rec || rec.id == null) continue; var payload = JSON.parse(JSON.stringify(rec)); payload.__ts = ts; payload.__dev = cfg.deviceId; payload.__role = cfg.role || \'member\'; list.push({ opId: newOpId(), store: name, entityId: String(rec.id), kind: \'upsert\', ts: ts, payload: payload, deviceRole: cfg.role || \'member\' }); } }\n      else if (arr && typeof arr === \'object\') { list.push({ opId: newOpId(), store: name, entityId: \'__object__\', kind: \'upsert\', ts: ts, payload: JSON.parse(JSON.stringify(arr)), deviceRole: cfg.role || \'member\' }); }\n    }\n    saveOutbox(list); snapshot = takeSnapshot();\n  }\n\n  async function pair() {\n    var nameEl = document.getElementById(\'syncDeviceNameInput\'); var codeEl = document.getElementById(\'syncCodeInput\');\n    var name = (nameEl && nameEl.value.trim()) || cfg.deviceName; var code = (codeEl && codeEl.value.replace(/\\D/g, \'\')) || \'\';\n    if (code && code.length !== 6) { showToast(\'كود الاقتران يجب أن يكون 6 أرقام\', \'error\'); return; }\n    renderStatus(\'جارٍ الربط...\');\n    try {\n      var platform = \'web\'; try { if (window.AndroidBridge && window.AndroidBridge.getPlatform && window.AndroidBridge.getPlatform() === \'android\') platform = \'android\'; } catch (e) {}\n      var res = await api(\'/api/pair\', \'POST\', { deviceName: name, platform: platform, code: code }, true);\n      cfg.token = res.token || \'\'; cfg.deviceId = res.deviceId || \'\'; cfg.workspaceId = res.workspaceId || \'\'; cfg.deviceName = name; cfg.cursor = 0; cfg.enabled = true; cfg.role = res.role || \'member\';\n      lsSet(\'syncToken\', cfg.token); lsSet(\'syncDeviceId\', cfg.deviceId); lsSet(\'syncWorkspaceId\', cfg.workspaceId); lsSet(\'syncDeviceName\', name); lsSet(\'syncCursor\', \'0\'); lsSet(\'syncEnabled\', \'1\'); lsSet(\'syncRole\', cfg.role);\n      snapshot = takeSnapshot();\n      if (res.pairCode) { await seedAll(); await syncNow({ snapshot: true }); showToast(\'✅ تم إنشاء مساحة مزامنة — كود إضافة جهاز آخر: \' + res.pairCode, \'success\'); }\n      else { await syncNow({ snapshot: true }); showToast(\'✅ تم ربط هذا الجهاز بالمزامنة\', \'success\'); }\n      renderCard();\n    } catch (e) {\n      var msg = e.status === 404 ? \'كود غير صحيح\' : e.status === 410 ? \'الكود منتهي — اطلب كوداً جديداً\' : e.status === 429 ? (\'محاولات كثيرة — حاول بعد \' + Math.max(1, Math.ceil(((e.data && e.data.retryAfter) || 60) / 60)) + \' دقيقة\') : (e.message || e);\n      renderStatus(\'فشل الربط: \' + msg, true); showToast(\'تعذّر الربط: \' + msg, \'error\');\n    }\n  }\n\n  async function newCode() { if (!cfg.token) return; try { var res = await api(\'/api/pair/code\', \'POST\', {}); showToast(\'🔑 كود إضافة جهاز آخر: \' + res.pairCode + \' (صالح 24 ساعة)\', \'success\'); var info = document.getElementById(\'syncInfo\'); if (info) info.textContent = \'كود الجهاز الجديد: \' + res.pairCode; } catch (e) { showToast(\'تعذّر إنشاء الكود: \' + (e.message || e), \'error\'); } }\n  function unpair() { cfg.enabled = false; cfg.token = \'\'; cfg.deviceId = \'\'; cfg.workspaceId = \'\'; cfg.cursor = 0; cfg.role = \'member\'; lsSet(\'syncEnabled\', \'0\'); lsSet(\'syncToken\', \'\'); lsSet(\'syncDeviceId\', \'\'); lsSet(\'syncWorkspaceId\', \'\'); lsSet(\'syncCursor\', \'0\'); lsSet(\'syncRole\', \'member\'); saveOutbox([]); snapshot = takeSnapshot(); renderCard(); showToast(\'تم فصل الجهاز عن المزامنة (بياناتك المحلية لم تُمسّ)\'); }\n  function openDashboard() { if (!cfg.enabled || !cfg.token) { showToast(\'اربط الجهاز أولاً\', \'error\'); return; } var base = cfg.url.replace(/\\/+$/, \'\'); var url = base + \'/dashboard?token=\' + encodeURIComponent(cfg.token) + \'&base=\' + encodeURIComponent(base); try { if (window.AndroidBridge && window.AndroidBridge.openExternal) { window.AndroidBridge.openExternal(url); return; } } catch (e) {} window.open(url, \'_blank\'); }\n\n  function cardHtml() {\n    return \'\' +\n      \'<div class="card" id="syncCard">\' +\n      \'  <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;"><span style="font-size:1.3rem;">☁️</span><strong style="flex:1;">المزامنة والنسخ السحابي</strong><span id="syncStatusBadge" style="font-size:0.75rem;font-weight:700;padding:3px 8px;border-radius:20px;background:var(--background);color:var(--text-muted);">غير مربوطة</span></div>\' +\n      \'  <p style="color:var(--text-muted);font-size:0.8rem;margin:0 0 10px;">يرفع أي تغيير تلقائيًا للسحابة ويزامن الأجهزة الأخرى. يعمل أيضًا بشكل دوري في الخلفية عند إغلاق التطبيق (Android).</p>\' +\n      \'  <div id="syncPairBox">\' +\n      \'    <input type="text" id="syncDeviceNameInput" placeholder="اسم هذا الجهاز (مثال: كاشير 1)" maxlength="40" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.88rem;box-sizing:border-box;background:var(--card-bg);color:var(--text-main);margin-bottom:8px;">\' +\n      \'    <input type="text" id="syncCodeInput" inputmode="numeric" maxlength="6" placeholder="كود الاقتران (اتركه فارغاً لإنشاء مساحة جديدة)" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.88rem;box-sizing:border-box;background:var(--card-bg);color:var(--text-main);text-align:center;letter-spacing:3px;margin-bottom:8px;">\' +\n      \'    <button type="button" class="btn btn-success" style="width:100%;" onclick="window.__syncPair()">🔗 ربط / إنشاء مساحة مزامنة</button>\' +\n      \'  </div>\' +\n      \'  <div id="syncPairedBox" style="display:none;">\' +\n      \'    <div style="font-size:0.82rem;">الجهاز مربوط: <strong id="syncWho"></strong></div>\' +\n      \'    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">\' +\n      \'      <button type="button" class="btn-sm btn-outline" style="width:auto;" onclick="window.__syncNow()">🔄 مزامنة الآن</button>\' +\n      \'      <button type="button" class="btn-sm btn-outline" style="width:auto;" onclick="window.__syncNewCode()">🔑 كود جهاز جديد</button>\' +\n      \'      <button type="button" class="btn-sm btn-outline" style="width:auto;" onclick="window.__syncOpenDashboard()">🖥️ لوحة التحكم</button>\' +\n      \'      <button type="button" class="btn-sm" style="width:auto;background:var(--danger);color:#fff;" onclick="window.__syncUnpair()">⏏️ فصل الجهاز</button>\' +\n      \'    </div>\' +\n      \'    <div id="syncInfo" style="font-size:0.78rem;color:var(--text-muted);margin-top:8px;"></div>\' +\n      \'  </div></div>\';\n  }\n\n  function renderStatus(extra, isError) {\n    var badge = document.getElementById(\'syncStatusBadge\'); var info = document.getElementById(\'syncInfo\'); if (!badge) return;\n    var pending = outboxCount();\n    if (!cfg.token) { badge.textContent = \'غير مربوطة\'; badge.style.background = \'var(--background)\'; badge.style.color = \'var(--text-muted)\'; return; }\n    if (extra) { badge.textContent = extra; badge.style.background = isError ? \'var(--danger-light, #fee2e2)\' : \'var(--background)\'; badge.style.color = isError ? \'var(--danger)\' : \'var(--text-muted)\'; }\n    else { badge.textContent = pending ? (\'معلّق: \' + pending) : \'متصلة\'; badge.style.background = pending ? \'rgba(245,158,11,0.15)\' : \'var(--success-light, #dcfce7)\'; badge.style.color = pending ? \'#b45309\' : \'var(--success)\'; }\n    if (info) { var last = ls(\'syncLastAt\', \'\'); info.textContent = (last ? \'آخر مزامنة: \' + new Date(last).toLocaleString(\'ar-EG-u-nu-latn\') : \'لم تتم مزامنة بعد\') + (pending ? \' • \' + pending + \' تغيير بانتظار الرفع\' : \'\') + (cfg.role === \'admin\' ? \' • مدير\' : \'\'); }\n  }\n\n  function renderCard() {\n    var pairBox = document.getElementById(\'syncPairBox\'); var pairedBox = document.getElementById(\'syncPairedBox\'); var who = document.getElementById(\'syncWho\'); var nameInput = document.getElementById(\'syncDeviceNameInput\');\n    if (!pairBox || !pairedBox) return;\n    var paired = !!cfg.token; pairBox.style.display = paired ? \'none\' : \'\'; pairedBox.style.display = paired ? \'\' : \'none\';\n    if (nameInput && !nameInput.value) nameInput.value = cfg.deviceName;\n    if (who) who.textContent = cfg.deviceName + (cfg.workspaceId ? \' • مساحة \' + cfg.workspaceId.slice(0, 8) : \'\') + (cfg.role === \'admin\' ? \' • مدير\' : \'\');\n    renderStatus();\n  }\n\n  function mountCard() {\n    var settings = document.getElementById(\'settings\'); if (!settings || document.getElementById(\'syncCard\')) return !!document.getElementById(\'syncCard\');\n    var heads = settings.querySelectorAll(\'h2\'); var target = null; for (var i = 0; i < heads.length; i++) { if ((heads[i].textContent || \'\').indexOf(\'النسخ الاحتياطي\') !== -1) { target = heads[i]; break; } }\n    var holder = document.createElement(\'div\'); holder.innerHTML = cardHtml(); var card = holder.firstElementChild; if (!card) return false;\n    if (target && target.parentNode === settings) settings.insertBefore(card, target); else settings.insertBefore(card, settings.firstChild);\n    renderCard(); return true;\n  }\n\n  function patchSaveData() {\n    if (typeof window.saveData !== \'function\' || window.__syncSavePatched) return !!window.__syncSavePatched;\n    window.__syncSavePatched = true; var original = window.saveData;\n    window.saveData = function () {\n      var result = original.apply(this, arguments);\n      var after = function (value) { if (cfg.enabled && cfg.token) { try { if (applying) { snapshot = takeSnapshot(); snapshotReady = true; } else if (snapshotReady) { collectChanges(); renderStatus(); } } catch (e) { console.warn(\'sync diff:\', e); } if (snapshotReady) scheduleSync(); } return value; };\n      if (result && typeof result.then === \'function\') return result.then(after); return after(result);\n    }; return true;\n  }\n\n  window.__syncPair = pair; window.__syncNow = function () { syncNow({ snapshot: true }); }; window.__syncNewCode = newCode; window.__syncUnpair = unpair; window.__syncOpenDashboard = openDashboard;\n  window.__syncBackgroundTick = function () { if (cfg.enabled && cfg.token) return syncNow({ silent: true, snapshot: false }); };\n  window.__syncPushSnapshot = function () { return pushSnapshot(true); };\n  window.__syncGetConfig = function () { return { enabled: cfg.enabled, url: cfg.url, token: cfg.token, deviceId: cfg.deviceId, workspaceId: cfg.workspaceId, role: cfg.role, cursor: cfg.cursor, outbox: outboxCount() }; };\n\n  function boot() {\n    if (!patchSaveData()) { setTimeout(boot, 500); return; }\n    mountCard();\n    var startSync = function () {\n      if (!cfg.enabled || !cfg.token) return;\n      setTimeout(function () { if (snapshotReady) syncNow({ silent: true }).catch(function () {}); }, 3000);\n      setInterval(function () { if (cfg.enabled && cfg.token && snapshotReady) syncNow({ silent: true }).catch(function () {}); }, 45000);\n      setInterval(function () { if (cfg.enabled && cfg.token && snapshotReady) pushSnapshot(false).catch(function () {}); }, 10 * 60 * 1000);\n    };\n    var finishBoot = function (snap) { snapshot = snap || takeSnapshot(); snapshotReady = true; startSync(); renderStatus(); };\n    if (typeof takeSnapshotAsync === \'function\') {\n      setTimeout(function () { takeSnapshotAsync().then(finishBoot).catch(function () { finishBoot(null); }); }, 1200);\n    } else {\n      setTimeout(function () { finishBoot(takeSnapshot()); }, 1200);\n    }\n    window.addEventListener(\'online\', function () { if (cfg.enabled && cfg.token && snapshotReady) syncNow({ silent: true }).catch(function () {}); });\n    document.addEventListener(\'visibilitychange\', function () { if (!document.hidden && cfg.enabled && cfg.token && snapshotReady) syncNow({ silent: true }).catch(function () {}); });\n  }\n  if (document.readyState === \'loading\') document.addEventListener(\'DOMContentLoaded\', function () { setTimeout(boot, 300); }); else setTimeout(boot, 300);\n})();';
   html = html.slice(0, si) + syncReplacement + html.slice(se + 5);
 })();
+
+/* ------------------------------------------------------------------ */
+/* Phase 2هـ: acknowledge-based outbox retention. The deployed worker  */
+/* deduplicates by op_id; a partial accept is retried, never discarded. */
+/* ------------------------------------------------------------------ */
+function patchPhaseTwoOutboxAck(input) {
+  let out = input;
+  const helperAnchor = "  function lsSet(key, val) { try { localStorage.setItem(key, String(val)); } catch (e) {} }\n";
+  if (out.indexOf(helperAnchor) < 0) throw new Error('phase2 outbox helper anchor missing');
+  out = out.replace(helperAnchor, helperAnchor + [
+    "  var SYNC_FAIL_KEY = 'syncFailures';",
+    '  function recordSyncFailure(reason, sent, accepted) {',
+    '    try {',
+    "      var list = JSON.parse(ls(SYNC_FAIL_KEY, '[]'));",
+    '      if (!Array.isArray(list)) list = [];',
+    '      list.push({ at: nowIso(), reason: String(reason), sent: sent, accepted: accepted });',
+    '      if (list.length > 100) list = list.slice(-100);',
+    '      lsSet(SYNC_FAIL_KEY, JSON.stringify(list));',
+    '    } catch (e) { /* logging must never lose the outbox */ }',
+    '  }',
+    ''
+  ].join('\n'));
+
+  const pushFrom = [
+    "      await api('/api/ops', 'POST', { ops: batch });",
+    '      pending = outbox().slice(batch.length); saveOutbox(pending); renderStatus();'
+  ].join('\n');
+  const pushTo = [
+    "      var res = await api('/api/ops', 'POST', { ops: batch });",
+    "      var accepted = res && typeof res.accepted === 'number' ? res.accepted : -1;",
+    '      if (accepted !== batch.length) {',
+    "        recordSyncFailure('partial_accept', batch.length, accepted);",
+    '        var all = outbox();',
+    '        var bumped = all.slice(0, batch.length).map(function (o) {',
+    "          o.__phase2Attempts = (Number(o.__phase2Attempts) || 0) + 1; return o;",
+    '        });',
+    '        saveOutbox(bumped.concat(all.slice(batch.length)));',
+    '        renderStatus("إرسال جزئي — سيُعاد المحاولة", true);',
+    '        break;',
+    '      }',
+    '      pending = outbox().slice(batch.length); saveOutbox(pending); renderStatus();'
+  ].join('\n');
+  if (out.indexOf(pushFrom) < 0) throw new Error('phase2 outbox push anchor missing');
+  out = out.replace(pushFrom, pushTo);
+
+  const catchFrom = "    } catch (e) { renderStatus('تعذّرت: ' + (e.message || e), true); if (!opts.silent) console.warn('syncNow', e); }";
+  const catchTo = "    } catch (e) { recordSyncFailure('sync_error', 0, -1); renderStatus('تعذّرت: ' + (e.message || e), true); if (!opts.silent) console.warn('syncNow', e); }";
+  if (out.indexOf(catchFrom) < 0) throw new Error('phase2 sync catch anchor missing');
+  out = out.replace(catchFrom, catchTo);
+  return out;
+}
+html = patchPhaseTwoOutboxAck(html);
 
 // Accelerated partial repayment and early final settlement (generated bundle only).
 html = patchInstallmentEarlySettlement(html);
@@ -6685,11 +6739,55 @@ function patchGLTrialBalanceUI(input) {
   return input.slice(0, at) + uiModule + '\n' + input.slice(at);
 }
 
+/* ------------------------------------------------------------------ */
+/* Phase 2أ: freeze legacy startup rewrites. Production data is never  */
+/* migrated automatically; an explicit test-only flag is required.     */
+/* ------------------------------------------------------------------ */
+function patchPhaseTwoSaveSafety(input) {
+  const eol = input.indexOf('\r\n') >= 0 ? '\r\n' : '\n';
+  const from = [
+    '        ensureContractNumbers();',
+    '        migrateTransactionNotes();',
+    '        migrateNewFields();',
+    '        migrateLegacyMerchantTransactionIds();',
+    '        convertReducingContractsToFlat();',
+    '        repairInstallments();'
+  ].join(eol);
+  const to = [
+    '        /* phase2-save-safety: legacy rewrites frozen by default */',
+    '        if (window.__phase2AllowLegacyRepairs === true) {',
+    '            ensureContractNumbers();',
+    '            migrateTransactionNotes();',
+    '            migrateNewFields();',
+    '            migrateLegacyMerchantTransactionIds();',
+    '            convertReducingContractsToFlat();',
+    '            repairInstallments();',
+    '        }'
+  ].join(eol);
+  // Generated boot block has mixed EOLs: CRLF from the base injection, LF from patchArabonArchive.
+  const bootRe = / {8}try \{ if \(typeof repairSplitLegAccounts === 'function'\) repairSplitLegAccounts\(\); \} catch \(e\) \{ console\.warn\('split leg repair failed', e\); \}\r?\n {8}try \{ repairAccountOpeningBalances\(\); \} catch \(e\) \{ console\.warn\('account opening repair failed', e\); \}\r?\n {8}try \{ repairArabonArchives\(\); \} catch \(e\) \{ console\.warn\('arabon archive repair failed', e\); \}/;
+  const bootTo = [
+    '        /* phase2-save-safety: generated boot repairs gated */',
+    '        if (window.__phase2AllowLegacyRepairs === true) {',
+    "            try { if (typeof repairSplitLegAccounts === 'function') repairSplitLegAccounts(); } catch (e) { console.warn('split leg repair failed', e); }",
+    "            try { repairAccountOpeningBalances(); } catch (e) { console.warn('account opening repair failed', e); }",
+    "            try { repairArabonArchives(); } catch (e) { console.warn('arabon archive repair failed', e); }",
+    '        }'
+  ].join('\n');
+  let out = input;
+  if (out.indexOf(from) < 0) throw new Error('phase2 startup migration anchor missing');
+  out = out.replace(from, to);
+  if (!bootRe.test(out)) throw new Error('phase2 generated boot repair anchor missing');
+  out = out.replace(bootRe, bootTo);
+  return out;
+}
+
 html = patchArabonArchive(html);
 html = patchAuditExtras(html);
 html = patchRoles(html);
 html = patchAccountsToolbar(html);
 html = patchPhaseOneSecurity(html);
+html = patchPhaseTwoSaveSafety(html);
 html = injectPhaseOneRuntime(html);
 html = patchAccountingStores(html);
 html = patchGLTrialBalanceUI(html);
@@ -6828,6 +6926,296 @@ function patchR13DeviceSuffix(sourceHtml) {
 }
 html = patchR13DeviceSuffix(html);
 
+/* ------------------------------------------------------------------ */
+/* Phase 2ب: success is shown only after the save promise settles;      */
+/* native KV write failures are surfaced, never swallowed.              */
+/* ------------------------------------------------------------------ */
+function injectPhaseTwoSaveGate(input) {
+  const script = [
+    '<script>',
+    '/* phase2-save-gate: no success message before durable save; native KV failures surface */',
+    '(function () {',
+    "  'use strict';",
+    "  var FAIL_KEY = '__phase2SaveFailures';",
+    '  var MAX_FAILURES = 100;',
+    '  var pending = 0;',
+    '  var toastQueue = [];',
+    '  var graceTimer = null;',
+    '  var dbFailMark = 0;',
+    '  var installedToast = null;',
+    '',
+    '  function recordFailure(reason, detail) {',
+    '    try {',
+    "      var list = JSON.parse(localStorage.getItem(FAIL_KEY) || '[]');",
+    '      if (!Array.isArray(list)) list = [];',
+    '      list.push({ at: new Date().toISOString(), reason: String(reason), detail: String(detail == null ? \'\' : detail).slice(0, 200) });',
+    '      if (list.length > MAX_FAILURES) list = list.slice(-MAX_FAILURES);',
+    '      localStorage.setItem(FAIL_KEY, JSON.stringify(list));',
+    '    } catch (e) { /* never block startup */ }',
+    '  }',
+    '  window.__phase2SaveFailures = recordFailure;',
+    '',
+    '  function flushToasts() {',
+    '    var q = toastQueue;',
+    '    toastQueue = [];',
+    '    for (var i = 0; i < q.length; i += 1) {',
+    '      try { installedToast(q[i][0], q[i][1]); } catch (e) { }',
+    '    }',
+    '  }',
+    '  function dropToasts() { toastQueue = []; }',
+    '',
+    '  // 1) Detect native SQLite KV write failures without modifying bridge.js.',
+    '  try {',
+    '    var ab = window.AndroidBridge;',
+    '    if (ab) {',
+    "      ['dbSet', 'dbRemove', 'dbClear'].forEach(function (name) {",
+    "        if (typeof ab[name] !== 'function') return;",
+    '        var orig = ab[name];',
+    '        ab[name] = function () {',
+    '          var r;',
+    '          try { r = orig.apply(ab, arguments); }',
+    '          catch (e) { dbFailMark += 1; throw e; }',
+    '          if (r === false) dbFailMark += 1;',
+    '          return r;',
+    '        };',
+    '      });',
+    "      if (typeof ab.dbSetBatch === 'function') {",
+    '        var origBatch = ab.dbSetBatch;',
+    '        ab.dbSetBatch = function () {',
+    '          var r;',
+    '          try { r = origBatch.apply(ab, arguments); }',
+    '          catch (e) { dbFailMark += 1; throw e; }',
+    '          try {',
+    "            var o = typeof r === 'string' ? JSON.parse(r) : r;",
+    '            if (o && o.ok === false) dbFailMark += 1;',
+    '          } catch (e) { dbFailMark += 1; }',
+    '          return r;',
+    '        };',
+    '      }',
+    '    }',
+    '  } catch (e) { /* detection must not break boot */ }',
+    '  window.__phase2DbFailMark = function () { return dbFailMark; };',
+    '',
+    '  // Synchronous checksum for in-app local snapshots (no async crypto needed).',
+    '  window.__phase2Checksum = function (value) {',
+    '    var s = JSON.stringify(value), h = 0x811c9dc5;',
+    '    for (var i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = (h * 0x01000193) >>> 0; }',
+    '    return h.toString(16);',
+    '  };',
+    '',
+    '  // Phase 2ج: durable short-window idempotency ledger for high-value mutations.',
+    '  var IDEM_KEY = \'__phase2IdemLedger\', IDEM_WINDOW = 10 * 60 * 1000;',
+    '  function idemLoad() {',
+    '    try { var v = JSON.parse(localStorage.getItem(IDEM_KEY) || \'{}\'); return v && typeof v === \'object\' && !Array.isArray(v) ? v : {}; }',
+    '    catch (e) { return {}; }',
+    '  }',
+    '  function idemSave(map) {',
+    '    try { localStorage.setItem(IDEM_KEY, JSON.stringify(map)); } catch (e) { recordFailure(\'idempotency_write_failed\', e && e.message); }',
+    '  }',
+    '  window.__phase2IdemBegin = function (key) {',
+    '    var map = idemLoad(), now = Date.now(), e = map[key];',
+    '    if (e && now - Number(e.at || 0) < IDEM_WINDOW) {',
+    '      if (e.status === \'done\' || e.status === \'in_progress\') return false;',
+    '    }',
+    '    map[key] = { status: \'in_progress\', at: now };',
+    '    idemSave(map);',
+    '    return true;',
+    '  };',
+    '  window.__phase2IdemComplete = function (key, result) {',
+    '    var map = idemLoad();',
+    '    map[key] = { status: \'done\', at: Date.now(), result: result || null };',
+    '    idemSave(map);',
+    '  };',
+    '  window.__phase2IdemFail = function (key, reason) {',
+    '    var map = idemLoad();',
+    '    map[key] = { status: \'failed\', at: Date.now(), reason: String(reason || \'\').slice(0, 120) };',
+    '    idemSave(map);',
+    '  };',
+    '',
+    '  // 2) Hold success/info toasts until the in-flight save settles.',
+    '  var baseToast = window.showToast;',
+    "  if (typeof baseToast === 'function' && !window.__phase2ToastGateInstalled) {",
+    '    installedToast = function () { return baseToast.apply(this, arguments); };',
+    '    window.showToast = function (message, type) {',
+    "      var t = type || 'success';",
+    "      if (t === 'error' || t === 'warning') return baseToast.apply(this, arguments);",
+    '      toastQueue.push([message, t]);',
+    '      if (pending === 0) {',
+    '        if (graceTimer != null) clearTimeout(graceTimer);',
+    '        graceTimer = setTimeout(function () {',
+    '          graceTimer = null;',
+    '          if (pending === 0) flushToasts();',
+    '        }, 0);',
+    '      }',
+    '      return undefined;',
+    '    };',
+    '    window.__phase2ToastGateInstalled = true;',
+    '  }',
+    '',
+    '  // 3) Save gate: reject on failure, discard queued success, record durably.',
+    '  var baseSave = window.saveData;',
+    "  if (typeof baseSave === 'function' && !window.__phase2SaveGateInstalled) {",
+    '    window.saveData = function () {',
+    '      pending += 1;',
+    '      var markBefore = dbFailMark;',
+    '      var out;',
+    '      try { out = baseSave.apply(this, arguments); }',
+    '      catch (e) {',
+    '        pending -= 1;',
+    '        dropToasts();',
+    "        recordFailure('save_threw', e && e.message);",
+    '        throw e;',
+    '      }',
+    '      return Promise.resolve(out).then(function (value) {',
+    '        pending -= 1;',
+    '        if (dbFailMark > markBefore) {',
+    '          dropToasts();',
+    "          recordFailure('native_kv_write_failed', 'dbFailMark ' + markBefore + ' -> ' + dbFailMark);",
+    "          try { baseToast('❌ فشل حفظ البيانات — لم تُحفظ العملية', 'error'); } catch (e) { }",
+    "          throw new Error('native_kv_write_failed');",
+    '        }',
+    '        if (pending === 0) flushToasts();',
+    '        return value;',
+    '      }, function (e) {',
+    '        pending -= 1;',
+    '        dropToasts();',
+    "        recordFailure('save_rejected', e && e.message);",
+    '        throw e;',
+    '      });',
+    '    };',
+    '    window.__phase2SaveGateInstalled = true;',
+    '  }',
+    '',
+    '  // 4) Idempotency wrappers. A repeated intent (double click, resend,',
+    '  //    restart) returns the prior refusal instead of a second mutation.',
+    '  function idemKeyFor(name, opts) {',
+    '    if (opts && opts.idempotencyKey) return name + \'|\' + String(opts.idempotencyKey);',
+    '    var o = opts || {}, stable = {};',
+    "    ['installmentId', 'amount', 'accountId', 'cashAmount', 'bankAmount',",
+    "      'cashAccountId', 'bankAccountId', 'productId', 'merchantId', 'arabonId',",
+    "      'slotIndex', 'receiptNo', 'toAccountId', 'fromAccountId', 'notes'",
+    "    ].forEach(function (k) { if (o[k] !== undefined) stable[k] = o[k]; });",
+    '    return name + \'|\' + window.__phase2Checksum(stable);',
+    '  }',
+    '  var IDEM_METHODS = [',
+    '    \'sellCash\', \'recordInstallmentPayment\', \'recordSlotPayment\',',
+    '    \'recordArabonPayment\', \'recordMerchantPaymentIn\', \'recordMerchantPaymentOut\'',
+    '  ];',
+    '  var LEDGERED_METHODS = { sellCash: true };',
+    '  var bl = window.BusinessLogic;',
+    '  if (bl && !bl.__phase2IdemWrapped) {',
+    '    IDEM_METHODS.forEach(function (name) {',
+    '      if (typeof bl[name] !== \'function\') return;',
+    '      var orig = bl[name];',
+    '      bl[name] = function (opts) {',
+    '        if (!LEDGERED_METHODS[name] && !(opts && opts.idempotencyKey)) return orig.apply(this, arguments);',
+    '        var key = idemKeyFor(name, opts);',
+    '        if (!window.__phase2IdemBegin(key)) {',
+    '          try { baseToast(\'⚠️ العملية مُسجّلة مسبقاً — لم تُكرّر\', \'warning\'); } catch (e) { }',
+    '          return { success: false, reason: \'duplicate_operation\', idempotent: true };',
+    '        }',
+    '        var res;',
+    '        try { res = orig.apply(this, arguments); }',
+    '        catch (e) { window.__phase2IdemFail(key, e && e.message); throw e; }',
+    '        if (res && res.success) window.__phase2IdemComplete(key, { transactionId: res.transactionId, sourceId: res.sourceId });',
+    '        else window.__phase2IdemFail(key, res && res.reason);',
+    '        return res;',
+    '      };',
+    '    });',
+    '    bl.__phase2IdemWrapped = true;',
+    '  }',
+    '  window.__phase2SaveGateReady = true;',
+    '})();',
+    '</script>',
+    ''
+  ].join('\n');
+  const endIdx = input.lastIndexOf('</body>');
+  if (endIdx < 0) throw new Error('body end not found for phase2 save gate');
+  return input.slice(0, endIdx) + script + input.slice(endIdx);
+}
+html = injectPhaseTwoSaveGate(html);
+
+/* ------------------------------------------------------------------ */
+/* Phase 2د: every export carries integrity; every restore verifies it  */
+/* before touching current data. Legacy backups without a hash remain   */
+/* restorable (verifyBackupIntegrity returns legacy:true).               */
+/* ------------------------------------------------------------------ */
+function patchPhaseTwoBackupIntegrity(input) {
+  let out = input;
+  function once(from, to, label) {
+    const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\n/g, '\\r?\\n');
+    const re = new RegExp(escaped);
+    if (!re.test(out)) throw new Error('phase2 backup anchor missing: ' + label);
+    out = out.replace(re, function () { return to; });
+  }
+
+  once(
+    '                snapshot: snapshot || snapshotAll()\n            };\n            recycleBin.unshift(entry);',
+    '                snapshot: snapshot || snapshotAll()\n            };\n            entry.integrity = { alg: \'FNV-1a\', value: window.__phase2Checksum(entry.snapshot) };\n            recycleBin.unshift(entry);',
+    'recycle create');
+  once(
+    "        if (!entry) { showToast('العنصر غير موجود في سلة المحذوفات', 'error'); return false; }",
+    "        if (!entry) { showToast('العنصر غير موجود في سلة المحذوفات', 'error'); return false; }\n        if (entry.integrity && entry.integrity.value && window.__phase2Checksum(entry.snapshot) !== entry.integrity.value) { showToast('النسخة تالفة — أُلغيت الاستعادة', 'error'); return false; }",
+    'recycle restore');
+  once(
+    "        const entry = { id: 'bk_' + Date.now(), ts: new Date().toISOString(), label: label || ('نسخة ' + new Date().toLocaleString('ar-EG-u-nu-latn')), snapshot: snapshotAll() };\n        backups.unshift(entry);",
+    "        const entry = { id: 'bk_' + Date.now(), ts: new Date().toISOString(), label: label || ('نسخة ' + new Date().toLocaleString('ar-EG-u-nu-latn')), snapshot: snapshotAll() };\n        entry.integrity = { alg: 'FNV-1a', value: window.__phase2Checksum(entry.snapshot) };\n        backups.unshift(entry);",
+    'backup create');
+  once(
+    "        if (!entry) { showToast('النسخة غير موجودة', 'error'); return false; }",
+    "        if (!entry) { showToast('النسخة غير موجودة', 'error'); return false; }\n        if (entry.integrity && entry.integrity.value && window.__phase2Checksum(entry.snapshot) !== entry.integrity.value) { showToast('النسخة تالفة — أُلغيت الاستعادة', 'error'); return false; }",
+    'backup restore');
+
+  // Web Share and Drive plaintext exports must carry the same SHA-256 as manual/encrypted exports.
+  once(
+    '            };\n            const blob = new Blob([JSON.stringify(backup, null, 2)], { type: \'application/json\' });\n            if (navigator.share && navigator.canShare) {',
+    '            };\n            await attachBackupIntegrity(backup);\n            const blob = new Blob([JSON.stringify(backup, null, 2)], { type: \'application/json\' });\n            if (navigator.share && navigator.canShare) {',
+    'share export');
+  once(
+    '            };\n            const blob = new Blob([JSON.stringify(backup, null, 2)], { type: \'application/json\' });\n            const metadata = {',
+    '            };\n            await attachBackupIntegrity(backup);\n            const blob = new Blob([JSON.stringify(backup, null, 2)], { type: \'application/json\' });\n            const metadata = {',
+    'drive export');
+
+  // Central verification covers file import, Drive SAF restore and auto-backup restore.
+  once(
+    "        if (!data || typeof data !== 'object') throw new Error('الملف غير صالح');\n        const requiredArrays = ['products', 'merchants', 'transactions', 'installments'];",
+    "        if (!data || typeof data !== 'object') throw new Error('الملف غير صالح');\n        const __phase2Integrity = await verifyBackupIntegrity(data);\n        if (!__phase2Integrity.ok) throw new Error('فشل التحقق من سلامة النسخة الاحتياطية — أُلغيت الاستعادة');\n        const requiredArrays = ['products', 'merchants', 'transactions', 'installments'];",
+    'applyBackupData');
+  return out;
+}
+html = patchPhaseTwoBackupIntegrity(html);
+
+/* ------------------------------------------------------------------ */
+/* Phase 2ج: a sale modal gets one stable key, so a double click cannot  */
+/* create two sales; the ledger survives restart and shared retries.     */
+/* ------------------------------------------------------------------ */
+function patchPhaseTwoIdempotencyUI(input) {
+  let out = input;
+  function once(from, to, label) {
+    const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\n/g, '\\r?\\n');
+    const re = new RegExp(escaped);
+    if (!re.test(out)) throw new Error('phase2 idempotency anchor missing: ' + label);
+    out = out.replace(re, function () { return to; });
+  }
+  once(
+    '            let sellTotal = p.sellPrice;\n            let sellQty = 1;',
+    '            let sellTotal = p.sellPrice;\n            let sellQty = 1;\n            window.__phase2SaleKey = \'SC-\' + p.id + \'-\' + Date.now();',
+    'sale key'
+  );
+  once(
+    "                    notes: 'بيع نقدي | ' + p.name,\n                    date: new Date().toISOString()",
+    "                    notes: 'بيع نقدي | ' + p.name,\n                    idempotencyKey: window.__phase2SaleKey,\n                    date: new Date().toISOString()",
+    'sale call'
+  );
+  once(
+    '                if (value === null) { newResolve(false); oldResolve?.(null); return; }',
+    '                if (saved) return;\n                if (value === null) { newResolve(false); oldResolve?.(null); return; }',
+    'sale double click'
+  );
+  return out;
+}
+html = patchPhaseTwoIdempotencyUI(html);
+
 fs.mkdirSync(path.dirname(target), { recursive: true });
 fs.writeFileSync(target, html, 'utf8');
 
@@ -6849,6 +7237,7 @@ fs.writeFileSync(target, html, 'utf8');
 
 const bridgeSrc = fs.readFileSync(path.join(apkDir, 'www', 'bridge.js'), 'utf8');
 const mainSrc = fs.readFileSync(path.join(apkDir, 'src', 'com', 'salesapp', 'manager', 'MainActivity.java'), 'utf8');
+const syncSrc = fs.readFileSync(path.join(apkDir, 'src', 'com', 'salesapp', 'manager', 'SyncManager.java'), 'utf8');
 const storeDbSrc = fs.readFileSync(path.join(apkDir, 'src', 'com', 'salesapp', 'manager', 'StoreDb.java'), 'utf8');
 const shimCall = bridgeSrc.indexOf('installDbStorageShim();');
 const patchStorageFn = bridgeSrc.indexOf('function patchStorage');
@@ -7047,6 +7436,32 @@ const checks = [
     && html.indexOf('window.__r13WithTag') !== -1
     && html.indexOf('bl.__r13PostWrapped') !== -1
     && html.indexOf('window.__r13Base(sid)') !== -1],
+  ['phase 2a fail-closed IDB save', html.indexOf('const __phase2IdbOk = await saveAllToIDB();') !== -1
+    && html.indexOf("if (__phase2IdbOk !== true) throw new Error('idb_save_failed');") !== -1],
+  ['phase 2a legacy rewrites frozen', html.indexOf('/* phase2-save-safety: legacy rewrites frozen by default */') !== -1
+    && html.indexOf('if (window.__phase2AllowLegacyRepairs === true)') !== -1],
+  ['phase 2a generated boot repairs gated', html.indexOf('/* phase2-save-safety: generated boot repairs gated */') !== -1
+    && (html.match(/if \(window\.__phase2AllowLegacyRepairs === true\)/g) || []).length >= 2],
+  ['phase 2ب save gate ready', html.indexOf('/* phase2-save-gate:') !== -1
+    && html.indexOf('window.__phase2SaveGateReady = true;') !== -1
+    && html.indexOf('window.__phase2DbFailMark') !== -1
+    && html.indexOf("recordFailure('native_kv_write_failed'") !== -1],
+  ['phase 2هـ ack-based outbox', html.indexOf("recordSyncFailure('partial_accept', batch.length, accepted)") !== -1
+    && html.indexOf("var res = await api('/api/ops', 'POST', { ops: batch });") !== -1
+    && html.indexOf("recordSyncFailure('sync_error', 0, -1)") !== -1
+    && html.indexOf('__phase2Attempts') !== -1],
+  ['phase 2هـ native pull cursor isolated', !syncSrc.includes('cursor = res.optInt("cursor", cursor)')
+    && syncSrc.includes('pushOutbox(db, baseUrl, token);')
+    && syncSrc.includes('recordSyncFailure(db, "partial_accept", n, accepted)')],
+  ['phase 2د backup integrity', html.indexOf("entry.integrity = { alg: 'FNV-1a'") !== -1
+    && html.indexOf('window.__phase2Checksum') !== -1
+    && html.indexOf('const __phase2Integrity = await verifyBackupIntegrity(data);') !== -1
+    && (html.match(/await attachBackupIntegrity\(backup\);/g) || []).length >= 4],
+  ['phase 2ج idempotency ledger', html.indexOf('window.__phase2IdemBegin') !== -1
+    && html.indexOf('__phase2IdemLedger') !== -1
+    && html.indexOf("reason: 'duplicate_operation'") !== -1
+    && html.indexOf('window.__phase2SaleKey') !== -1
+    && html.indexOf("if (saved) return;") !== -1],
 ];
 
 console.log('index.html written: ' + target);
