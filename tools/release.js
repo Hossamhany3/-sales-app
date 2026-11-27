@@ -34,6 +34,7 @@ n('tools/check-bundle.js');
 n('tools/check-source-scripts.js');
 n('tools/phase1-test.js');
 n('tools/accounting-gl-test.js');
+n('tools/r13-test.js');
 n('tools/accounting-recon-test.js');
 n('tools/accounting-recon-real.js');
 n('tools/es-trial-test.js');

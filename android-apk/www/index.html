@@ -4057,7 +4057,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             const seen = {};
             transactions.forEach(t => {
                 if (t.merchantId != merchantId || !t.sourceType || !t.sourceId) return;
-                const key = t.sourceType + '|' + String(t.sourceId).replace(/_[cb]$/, '') + '|' + (t.operationType || '');
+                const key = t.sourceType + '|' + window.__r13Base(t.sourceId) + '|' + (t.operationType || '');
                 if (seen[key] !== undefined) issues.push({ code: 'MERCH_DUP_TX', label: 'قيد مكرر على نفس المصدر', detail: String(t.sourceId) });
                 seen[key] = t.id;
             });
@@ -4228,7 +4228,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             transactions = transactions.filter(t => {
                 if (t.sourceType === sourceType) {
                     const sid = String(t.sourceId);
-                    if (sid === sourceId || sid === sourceId + '_c' || sid === sourceId + '_b') return false;
+                    if (window.__r13Base(sid) === window.__r13Base(sourceId)) return false;
                 }
                 if (String(t.id) === sourceId) return false;
                 return true;
@@ -4241,7 +4241,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             sourceId = String(sourceId);
             return transactions.filter(t =>
                 (t.sourceType === sourceType &&
-                 (String(t.sourceId) === sourceId || String(t.sourceId) === sourceId + '_c' || String(t.sourceId) === sourceId + '_b')) ||
+                 (window.__r13Base(t.sourceId) === window.__r13Base(sourceId))) ||
                 (String(t.id) === sourceId)
             );
         },
@@ -7849,13 +7849,13 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             if (transactionId) original = transactions.find(t => t.id == transactionId);
             if (!original && sourceId) {
                 original = transactions.find(t => t.sourceType === 'purchase'
-                    && String(t.sourceId).replace(/_[cb]$/, '') === String(sourceId));
+                    && window.__r13Base(t.sourceId) === String(sourceId));
             }
             if (!original) return { success: false, reason: 'purchase_not_found' };
             if (original.type !== 'purchase') return { success: false, reason: 'unsupported_purchase_type' };
-            let baseSourceId = String(original.sourceId || original.id).replace(/_[cb]$/, '');
+            let baseSourceId = window.__r13Base(original.sourceId || original.id);
             let linkedTxns = transactions.filter(t => t.sourceType === 'purchase'
-                && String(t.sourceId).replace(/_[cb]$/, '') === baseSourceId);
+                && window.__r13Base(t.sourceId) === baseSourceId);
             let totalAmount = linkedTxns.reduce((s, t) => s + this.toNum(t.amount), 0);
             let mv = stockMovements.find(s => s.sourceType === 'purchase'
                 && String(s.sourceId) === baseSourceId && s.type === 'in');
@@ -10296,7 +10296,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
                     if (!orderGroups[t.orderNo]) orderGroups[t.orderNo] = { count: 0, bad: 0 };
                     orderGroups[t.orderNo].count++;
                     const prefix = String(t.orderNo) + '-';
-                    if (String(t.sourceId) !== prefix + String(t.employeeId)) orderGroups[t.orderNo].bad++;
+                    if (window.__r13Strip(t.sourceId) !== prefix + String(t.employeeId)) orderGroups[t.orderNo].bad++;
                 }
             });
             Object.keys(orderGroups).forEach(orderNo => {
@@ -12251,7 +12251,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             return t.amount - BusinessLogic.recordUnitCost(t) * qty;
         }
         if (t.type === 'merchant_sale') {
-            let baseSource = t.sourceId ? String(t.sourceId).replace(/_[cb]$/, '') : t.sourceId;
+            let baseSource = t.sourceId ? window.__r13Base(t.sourceId) : t.sourceId;
             let ms = merchantSales.find(s => s.transactionId == baseSource || s.transactionId == t.id);
             if (!ms) return 0;
             let cost = BusinessLogic.recordUnitCost(ms) * (ms.quantity || 1);
@@ -15067,10 +15067,10 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             let isSale = (t.type === 'sell_cash' || t.type === 'sell');
             let isPurchase = (t.type === 'purchase' && t.sourceType === 'purchase');
             if (!isSale && !isPurchase) { showToast('المرتجع متاح لحركات البيع النقدي والشراء من تاجر فقط', 'error'); return; }
-            let baseSource = String(t.sourceId || t.id).replace(/_[cb]$/, '');
+            let baseSource = window.__r13Base(t.sourceId || t.id);
             let returnType = isSale ? 'sale_return' : 'purchase_return';
             let mvType = isSale ? 'out' : 'in';
-            let mv = stockMovements.find(s => String(s.sourceId).replace(/_[cb]$/, '') === baseSource && s.type === mvType);
+            let mv = stockMovements.find(s => window.__r13Base(s.sourceId) === baseSource && s.type === mvType);
             if (!mv) { showToast('لا توجد حركة مخزون مرتبطة بهذه العملية', 'error'); return; }
             let totalQty = BusinessLogic.toNum(mv.qty) || 1;
             let returnedQty = transactions.filter(x => x.sourceType === returnType && String(x.originalSourceId) === baseSource)
@@ -15115,7 +15115,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         let a = accounts.find(x => x.id == t.accountId);
         let inst = installments.find(i => i.id == t.instId);
         let arabon = arabonSales.find(x => x.id == t.arabonId);
-        let saleBase = t.sourceId ? String(t.sourceId).replace(/_[cb]$/, '') : t.id;
+        let saleBase = t.sourceId ? window.__r13Base(t.sourceId) : t.id;
         let sale = merchantSales.find(s => s.transactionId == saleBase || s.transactionId == t.id);
         let toAcc = t.toAccountId ? accounts.find(x => x.id == t.toAccountId) : null;
         let fromAcc = t.fromAccountId ? accounts.find(x => x.id == t.fromAccountId) : null;
@@ -22253,7 +22253,7 @@ const backup = {
 /* ==================== المزامنة بين الأجهزة (سجل عمليات) ==================== */
 (function () {
   'use strict';
-  var DEFAULT_URL = 'https://sales-manager-sync-yssc74-preview.freebuff.site';
+  var DEFAULT_URL = 'https://sales-manager-sync.hossamhany2842002.workers.dev';
   var OUTBOX_KEY = 'syncOutbox';
   var MAX_OUTBOX = 8000;
   var SNAPSHOT_KEY = '__lastSnapshotPushAt';
@@ -26565,18 +26565,73 @@ function repairSplitLegAccounts() {
   var bankAccs = (typeof accounts !== 'undefined' ? accounts : []).filter(function (a) { return a && !a.archived && (a.type === 'bank' || a.type === 'vodafone'); });
   (typeof transactions !== 'undefined' ? transactions : []).forEach(function (t) {
     var sid = String((t && t.sourceId) || '');
-    if (!/_[cb]$/.test(sid)) return;
+    var r13BaseSid = window.__r13Base(sid);
+    if (!/_[cb]$/.test(r13BaseSid)) return;
     var a = null;
     (typeof accounts !== 'undefined' ? accounts : []).some(function (x) { if (x && x.id == t.accountId) { a = x; return true; } return false; });
     if (!a) return;
-    if (sid.slice(-2) === '_c' && (a.type === 'bank' || a.type === 'vodafone') && defId != null) { t.accountId = defId; changed += 1; }
-    else if (sid.slice(-2) === '_b' && a.type === 'cash' && bankAccs.length === 1) { t.accountId = bankAccs[0].id; changed += 1; }
+    if (r13BaseSid.slice(-2) === '_c' && (a.type === 'bank' || a.type === 'vodafone') && defId != null) { t.accountId = defId; changed += 1; }
+    else if (r13BaseSid.slice(-2) === '_b' && a.type === 'cash' && bankAccs.length === 1) { t.accountId = bankAccs[0].id; changed += 1; }
   });
   if (changed && typeof saveData === 'function') saveData();
   try { localStorage.setItem(KEY, '1'); } catch (e) { }
   window.__splitLegRepairCount = changed;
   return changed;
 }
+</script>
+
+<script>
+/* accounting-r13: device sourceId suffix, injected by prepare.js; app_fixed.html untouched */
+(function () {
+  'use strict';
+  function r13Tag() {
+    var raw = '';
+    try { raw = localStorage.getItem('syncDeviceId') || ''; } catch (e) { }
+    var hex = String(raw).replace(/[^0-9a-f]/gi, '').slice(0, 8).toLowerCase();
+    if (hex) return hex;
+    try {
+      var saved = localStorage.getItem('__r13DeviceTag');
+      if (saved && /^[0-9a-f]{1,8}$/i.test(saved)) return saved.toLowerCase();
+      var bytes = new Uint8Array(4);
+      var cryptoObj = window.crypto || window.msCrypto;
+      if (cryptoObj && cryptoObj.getRandomValues) cryptoObj.getRandomValues(bytes);
+      else { for (var i = 0; i < 4; i += 1) bytes[i] = Math.floor(Math.random() * 256); }
+      var tag = Array.prototype.map.call(bytes, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+      localStorage.setItem('__r13DeviceTag', tag);
+      return tag;
+    } catch (e) { return ''; }
+  }
+  function r13Strip(id) {
+    return String(id == null ? '' : id).replace(/~d[0-9a-f]{1,8}/gi, '');
+  }
+  function r13Base(id) {
+    return r13Strip(id).replace(/_[cb]$/, '');
+  }
+  function r13WithTag(id) {
+    var base = r13Strip(id);
+    if (!base) return base;
+    var tag = r13Tag();
+    return tag ? base + '~d' + tag : base;
+  }
+  window.__r13Tag = r13Tag;
+  window.__r13Strip = r13Strip;
+  window.__r13Base = r13Base;
+  window.__r13WithTag = r13WithTag;
+  try {
+    var bl = window.BusinessLogic;
+    if (bl && typeof bl.postTransaction === 'function' && !bl.__r13PostWrapped) {
+      var originalPost = bl.postTransaction;
+      bl.postTransaction = function (o) {
+        if (o && typeof o === 'object' && o.sourceId != null && typeof o.sourceId !== 'object') {
+          o.sourceId = r13WithTag(o.sourceId);
+        }
+        return originalPost.apply(this, arguments);
+      };
+      bl.__r13PostWrapped = true;
+    }
+  } catch (e) { console.warn('r13 wrapper failed', e); }
+  window.__r13Ready = true;
+})();
 </script>
 </body>
 </html>
