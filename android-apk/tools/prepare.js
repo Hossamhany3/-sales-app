@@ -4392,6 +4392,14 @@ function patchPhaseOneSecurity(input) {
         applyPermissions();
         try { logAudit('login:logout', 'موظف', '', 'تسجيل خروج — وضع المشاهد'); } catch (e) { }
         try { if (window.esSyncOwnerButton) window.esSyncOwnerButton(); } catch (e) { }
+        // الرجوع لشاشة الدخول الحديثة بدل زر عائم أو شاشة قفل قديمة.
+        // العلم يمنع تكرار الاستدعاء لأن __lockNow يستدعي logoutEmployee داخلياً.
+        try {
+          if (!window.__esLoggingOut && typeof window.__lockNow === 'function') {
+            window.__esLoggingOut = true;
+            try { window.__lockNow(); } finally { window.__esLoggingOut = false; }
+          }
+        } catch (e) { }
         showToast('🚪 تم تسجيل الخروج — أنت الآن في وضع المشاهد (قراءة فقط)');
     };`, 'phase1 logoutEmployee');
 
@@ -4413,6 +4421,31 @@ function patchPhaseOneSecurity(input) {
             applyAutoLock();
             return;
         }`, 'phase1 unlockApp');
+
+  // شاشة الدخول الحديثة (empStartupGate) هي المدخل الوحيد: شاشة القفل القديمة لا تظهر أبداً،
+  // والقفل التلقائي يعيد فتح شاشة الدخول بدلاً من حقل الرمز القديم.
+  s = repOnce(s, `    function checkAppLock() {
+        const lockScreen = document.getElementById('lockScreen');
+        const appContainer = document.getElementById('appContainer');
+        if (!lockScreen || !appContainer) return;
+        if (!appPassword) {
+            lockScreen.classList.add('hidden');
+            appContainer.style.display = 'block';
+            return;
+        }
+        lockScreen.classList.remove('hidden');
+        appContainer.style.display = 'none';
+        document.getElementById('lockInput').value = '';
+        document.getElementById('lockError').textContent = '';
+        document.getElementById('lockInput').focus();
+    }`, `    function checkAppLock() {
+        const lockScreen = document.getElementById('lockScreen');
+        const appContainer = document.getElementById('appContainer');
+        // لا شاشة قفل قديمة: القفل يفتح شاشة الدخول الموحّدة.
+        if (lockScreen) { lockScreen.classList.add('hidden'); lockScreen.style.display = 'none'; }
+        if (appContainer) appContainer.style.display = 'none';
+        try { if (typeof window.__lockNow === 'function') window.__lockNow(); } catch (e) { }
+    }`, 'phase1 unified checkAppLock');
 
   // 2) الحفظ: IndexedDB أولاً داخل معاملة ذرية؛ localStorage مرآة تُكتب بعد نجاحه فقط.
   s = repOnce(s, `    async function saveData() {
@@ -4523,21 +4556,43 @@ function injectPhaseOneRuntime(input) {
     '  function esSyncOwnerButton() {',
     '    try {',
     "      var btn = document.getElementById('esOwnerUnlockBtn');",
-    "      var admin = (typeof isAdminSession === 'function') ? isAdminSession() : true;",
-    '      if (!btn) {',
-    '        btn = document.createElement(\'button\');',
-    "        btn.id = 'esOwnerUnlockBtn';",
-    "        btn.type = 'button';",
-    "        btn.textContent = '🔐 وضع المدير';",
-    "        btn.setAttribute('aria-label', 'فتح وضع المدير');",
-    "        btn.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:9998;padding:10px 14px;border-radius:12px;border:1px solid var(--border,#ddd);background:var(--primary,#2d7d9a);color:#fff;font-size:0.9rem;box-shadow:0 4px 14px rgba(0,0,0,.2);';",
-    '        btn.onclick = function () { window.esUnlockOwner(); };',
-    '        (document.body || document.documentElement).appendChild(btn);',
-    '      }',
-    "      btn.style.display = admin ? 'none' : 'block';",
+    "      if (btn) btn.style.display = 'none';",
     '    } catch (e) { /* لا يوقف التطبيق */ }',
     '  }',
     '  window.esSyncOwnerButton = esSyncOwnerButton;',
+    '',
+    '  function esCloseGate() {',
+    '    try {',
+    "      var gate = document.getElementById('empStartupGate');",
+    "      if (gate) gate.style.display = 'none';",
+    "      var err = document.getElementById('empStartupErr');",
+    "      if (err) { err.textContent = ''; err.style.display = 'none'; }",
+    "      var app = document.getElementById('appContainer');",
+    "      if (app) app.style.display = 'block';",
+    '    } catch (e) { }',
+    '  }',
+    '  window.esCloseGate = esCloseGate;',
+    '',
+    '  function esUnifyLogin() {',
+    '    try {',
+    "      var lock = document.getElementById('lockScreen');",
+    "      if (lock) { lock.classList.add('hidden'); lock.style.display = 'none'; }",
+    "      var adminBtn = document.getElementById('empStartupAdmin');",
+    '      if (!adminBtn) return false;',
+    "      adminBtn.style.display = '';",
+    "      adminBtn.textContent = '🔐 وضع المدير';",
+    '      adminBtn.onclick = async function () {',
+    '        var ok = await window.esUnlockOwner();',
+    '        if (ok) { window.__empGateUnlocked = true; esCloseGate(); }',
+    '        return ok;',
+    '      };',
+    "      var hint = document.getElementById('empStartupHint');",
+    "      if (hint) hint.textContent = 'PIN أو بصمة للموظف — أو رمز المالك لوضع المدير.';",
+    '      esSyncOwnerButton();',
+    '      return true;',
+    '    } catch (e) { return false; }',
+    '  }',
+    '  window.esUnifyLogin = esUnifyLogin;',
     '',
     '  window.esUnlockOwner = async function () {',
     '    try {',
@@ -4607,8 +4662,23 @@ function injectPhaseOneRuntime(input) {
     '    } catch (e) { }',
     '  })();',
     '',
-    "  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', esSyncOwnerButton);",
-    '  else esSyncOwnerButton();',
+    '',
+    '  try {',
+    "    var css = document.createElement('style');",
+    "    css.id = 'esUnifiedLoginCss';",
+    "    css.textContent = '#lockScreen{display:none!important}#esOwnerUnlockBtn{display:none!important}';",
+    '    (document.head || document.documentElement).appendChild(css);',
+    '  } catch (e) { }',
+    '',
+    '  function esBootUnify() {',
+    '    if (esUnifyLogin()) return;',
+    '    var tries = 0;',
+    '    var timer = setInterval(function () {',
+    '      if (esUnifyLogin() || ++tries >= 30) clearInterval(timer);',
+    '    }, 200);',
+    '  }',
+    "  if (document.readyState === 'complete') setTimeout(esBootUnify, 0);",
+    "  else window.addEventListener('load', function () { setTimeout(esBootUnify, 0); });",
     '})();',
     '</script>',
     ''
@@ -4899,6 +4969,12 @@ const checks = [
     && html.indexOf("return !!(currentSession && currentSession.role === 'admin');") !== -1
     && html.indexOf('أنت الآن في وضع المشاهد (قراءة فقط)') !== -1
     && html.indexOf('window.esUnlockOwner') !== -1],
+  ['phase1 unified login screen', html.indexOf('function esUnifyLogin()') !== -1
+    && html.indexOf("document.getElementById('empStartupAdmin')") !== -1
+    && html.indexOf("lockScreen.style.display = 'none'") !== -1
+    && html.indexOf('window.__lockNow()') !== -1
+    && html.indexOf('esUnifiedLoginCss') !== -1
+    && html.indexOf('__esLoggingOut') !== -1],
   ['phase1 idb-first save', html.indexOf('await saveAllToIDB();') !== -1
     && html.indexOf("console.warn('saveAllToIDB فشل'") === -1
     && html.indexOf('لم تُحفظ العملية') !== -1],

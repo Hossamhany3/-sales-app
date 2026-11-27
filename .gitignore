@@ -12,6 +12,7 @@ android-apk/build/
 android-apk/dist/
 SalesManager-v1.32.*.apk
 !SalesManager-v1.32.50.apk
+!SalesManager-v1.32.51.apk
 
 # حالة قاعدة بيانات المزامنة المحلية (بيانات تشغيل لا مصدر)
 sync-server/data.db
