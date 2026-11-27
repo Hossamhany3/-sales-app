@@ -3456,7 +3456,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             auditLog.push({
                 id: Date.now() + Math.floor(Math.random() * 1000),
                 ts: new Date().toISOString(),
-                actor: ((typeof currentSession !== 'undefined' && currentSession && (currentSession.name || currentSession.employeeName)) || 'المدير'),
+                actor: ((typeof currentSession !== 'undefined' && currentSession && (currentSession.name || currentSession.employeeName)) || 'مشاهد'),
                 action: action || '',
                 entity: entity || '',
                 ref: ref != null ? String(ref) : '',
@@ -6259,6 +6259,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             installments.push(newInst);
 
             // لا قيد مالي جديد: التحويل إعادة هيكلة لدين قائم
+            try { logAudit('arabon_to_installment', 'عقود', String(newInst.id), 'تحويل عربون إلى تقسيط بدون قيد مالي جديد — إعادة هيكلة دين'); } catch (e) { }
             a.remainingAmount = 0;
             a.remainingBalance = totalFinanced;
             a.interestRate = rate;
@@ -8256,6 +8257,8 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             document.getElementById('appContainer').style.display = 'block';
             lockInputAttempts = 0;
             localStorage.removeItem('lockUntil');
+            try { localStorage.setItem('esOwnerUnlocked', '1'); } catch (e) { }
+            currentSession = { name: 'المدير', role: 'admin', isOwner: true, ts: new Date().toISOString() };
             applyAutoLock();
             return;
         }
@@ -8359,7 +8362,8 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
     } catch (e) { currentSession = null; }
 
     function isAdminSession() {
-        return !currentSession || currentSession.role === 'admin';
+        try { if (localStorage.getItem('esOwnerUnlocked') === '1') return true; } catch (e) { }
+        return !!(currentSession && currentSession.role === 'admin');
     }
     function requireAdmin() {
         if (!isAdminSession()) {
@@ -8526,9 +8530,11 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
     window.logoutEmployee = function() {
         currentSession = null;
         localStorage.removeItem('employeeSession');
+        try { localStorage.removeItem('esOwnerUnlocked'); } catch (e) { }
         applyPermissions();
-        logAudit('login:logout', 'موظف', '', 'تسجيل خروج');
-        showToast('🚪 تم تسجيل الخروج — أنت الآن في وضع المدير الكامل');
+        try { logAudit('login:logout', 'موظف', '', 'تسجيل خروج — وضع المشاهد'); } catch (e) { }
+        try { if (window.esSyncOwnerButton) window.esSyncOwnerButton(); } catch (e) { }
+        showToast('🚪 تم تسجيل الخروج — أنت الآن في وضع المشاهد (قراءة فقط)');
     };
     function applyPermissions() {
         const isEmployee = !isAdminSession();
@@ -8546,7 +8552,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             const roleName = roleNow === 'admin' ? 'مدير كامل' : roleNow === 'viewer' ? 'مشاهد (قراءة فقط)' : 'محصّل';
             statusEl.innerHTML = isAdminSession()
                 ? '👑 الوضع الحالي: <strong>مدير كامل</strong> — كل الصلاحيات متاحة.'
-                : '🧑‍💼 الوضع الحالي: <strong>' + esc(currentSession.name) + '</strong> (' + roleName + ') — الصلاحيات محددة حسب الدور.';
+                : '🧑‍💼 الوضع الحالي: <strong>' + esc((currentSession && currentSession.name) || 'مشاهد') + '</strong> (' + roleName + ') — الصلاحيات محددة حسب الدور.';
         }
         if (loginBtn) loginBtn.style.display = isEmployee ? 'none' : '';
         if (logoutBtn) logoutBtn.style.display = isEmployee ? '' : 'none';
@@ -9232,6 +9238,13 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
     }
 
     async function saveData() {
+        // IDB أولاً: أي فشل يعني عدم تحديث مرآة localStorage (لا تعارض مصادر البيانات)
+        try {
+            await saveAllToIDB();
+        } catch (e) {
+            showToast('❌ فشل حفظ قاعدة البيانات — لم تُحفظ العملية', 'error');
+            throw e;
+        }
         lsSet('products', JSON.stringify(products));
         lsSet('merchants', JSON.stringify(merchants));
         lsSet('transactions', JSON.stringify(transactions));
@@ -9259,7 +9272,6 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         // recycleBin/backups تُكتب عند نقاط تعديلها فقط (سلة المحذوفات/النسخ)،
         // وليس في كل حفظ — كانت أكبر سبب لبطء استقبال الأوامر.
         lsSet('periodLockDate', periodLockDate || '');
-        try { await saveAllToIDB(); } catch (e) { console.warn('saveAllToIDB فشل', e); }
         checkStorageBudget(updateStorageInfo());
         const dashEl = document.getElementById('dashboard');
         if (dashEl && dashEl.classList.contains('active-page')) renderDashboard();
@@ -13755,6 +13767,11 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
                     showToast('مجموع الكاش والبنك (' + (openingCash + openingBank).toFixed(2) + ') يجب أن يساوي قيمة المخزون (' + openingTotal.toFixed(2) + ' ج)', 'error');
                     return;
                 }
+            }
+            var imeiValue = String(p.imei || '').trim();
+            if (imeiValue) {
+                let dup = products.find(x => x && x.id != id && String(x.imei || '').trim() === imeiValue);
+                if (dup) { showToast('❌ IMEI مكرر للصنف: ' + (dup.name || dup.id), 'error'); return; }
             }
             if (id) {
                 let idx = products.findIndex(x => x.id == id);
@@ -22241,6 +22258,8 @@ const backup = {
     merchantPaymentsOut: 1, stockMovements: 1, arabonSales: 1,
     settlementEvents: 1, settlementLedger: 1
   };
+  // بيانات الأساس: لا تُستبدل بسجل أقدم قادماً من جهاز آخر.
+  var MASTER_PROTECTED = { products: 1, merchants: 1, installments: 1, accounts: 1, employees: 1 };
 
   var snapshot = null, snapshotReady = false, applying = false, syncing = false, syncTimer = null;
 
@@ -22349,6 +22368,7 @@ const backup = {
         if (APPEND_ONLY[op.store] && !admin) return;
         if (!admin && cur.__role === 'admin') return;
         if (!admin && cur.__ts && op.ts && String(cur.__ts) > String(op.ts)) return;
+        if (MASTER_PROTECTED[op.store] && cur.updatedAt && (!incoming.updatedAt || String(incoming.updatedAt) < String(cur.updatedAt))) return;
         arr[idx] = incoming;
       } else { arr.push(incoming); }
       changed = true;
@@ -22372,16 +22392,33 @@ const backup = {
   function persistCursor() { lsSet('syncCursor', cfg.cursor); }
 
   async function pullAll() {
-    var guard = 0, anyChanged = false;
+    var guard = 0, anyChanged = false, deferredLogged = false;
     while (guard++ < 80) {
       var page = await api('/api/ops?since=' + cfg.cursor + '&limit=500', 'GET');
       var ops = (page && page.ops) || [];
       if (!ops.length) { if (page && page.cursor) { cfg.cursor = page.cursor; persistCursor(); } break; }
-      if (applyRemote(ops)) anyChanged = true;
-      cfg.cursor = page.cursor || cfg.cursor; persistCursor();
+      var lockedUntil = (typeof periodLockDate !== 'undefined') ? String(periodLockDate || '') : '';
+      var pendingOps = lockedUntil ? (ops || []).filter(function (o) {
+        var d = String((o && o.ts) || '').slice(0, 10);
+        return !!d && d <= lockedUntil;
+      }) : [];
+      var applicable = pendingOps.length ? (ops || []).filter(function (o) { return pendingOps.indexOf(o) === -1; }) : ops;
+      if (pendingOps.length) {
+        if (typeof window.esQueueLockedOps === 'function') window.esQueueLockedOps(pendingOps);
+        if (!deferredLogged) {
+          try { if (typeof logAudit === 'function') logAudit('security', 'مزامنة مؤجلة', 'مزامنة',
+            'عمليات واردة في الفترة المقفلة حتى ' + lockedUntil + ' وُضعت في طابور المراجعة'); } catch (e) { }
+          deferredLogged = true;
+        }
+        anyChanged = true;
+        break; // لا نُقدّم المؤشر فوق عمليات لم تُطبَّق
+      }
+      if (applyRemote(applicable)) anyChanged = true;
+      cfg.cursor = page.cursor || cfg.cursor;
+      persistCursor();
       if (ops.length < 500) break;
     }
-    if (anyChanged) { try { if (typeof periodLockDate !== "undefined" && periodLockDate && typeof logAudit === "function") { logAudit("security", "تجاوز قفل الفترة", "مزامنة", "تم تطبيق عمليات واردة من أجهزة أخرى أثناء قفل الفترة حتى " + periodLockDate); } } catch (e) {} applying = true; try { await window.saveData(); } catch (e) {} applying = false; snapshot = takeSnapshot(); refreshCurrentPage(); }
+    if (anyChanged) { try { if (typeof periodLockDate !== "undefined" && periodLockDate && typeof logAudit === "function") { logAudit("security", "تجاوز قفل الفترة", "مزامنة", "عمليات واردة أثناء قفل الفترة حتى " + periodLockDate + " — المسموح منها طُبّق والمحظور وُضع في طابور المراجعة"); } } catch (e) {} applying = true; try { await window.saveData(); } catch (e) {} applying = false; snapshot = takeSnapshot(); refreshCurrentPage(); }
     return anyChanged;
   }
 
@@ -23482,7 +23519,7 @@ const backup = {
   function esKey(v) { if (v == null || v === '') return ''; var x = String(v); if (/^\d{4}-\d{2}-\d{2}$/.test(x)) return x; var d = new Date(x); return isNaN(d.getTime()) ? x.slice(0, 10) : localDateKey(d); }
   function esToday() { try { return todayLocalKey(); } catch (e) { return new Date().toISOString().slice(0, 10); } }
   function esUid(p) { return p + '-' + Date.now() + '-' + Math.floor(Math.random() * 100000); }
-  function esActor() { try { return (currentSession && (currentSession.name || currentSession.employeeName)) || 'المدير'; } catch (e) { return 'المدير'; } }
+  function esActor() { try { return (currentSession && (currentSession.name || currentSession.employeeName)) || 'مشاهد'; } catch (e) { return 'مشاهد'; } }
   // أدوار ثلاثية: مدير / محصّل / مشاهد. الجلسة الفارغة-manager كما كانت.
   function esRole() {
     try {
@@ -24208,7 +24245,7 @@ const backup = {
       (ev.reason ? row('سبب التعديل', esc(ev.reason)) : '') +
       row('المبلغ المحصل', money(esNum(ev.amount) || q.final) + ' ج', true) +
       row('حالة العقد', '🏁 CLOSED_EARLY') +
-      row('المستخدم', esc(ev.actor || 'المدير')) +
+      row('المستخدم', esc(ev.actor || 'مشاهد')) +
       '<div class="es-action-cards">' +
         '<button class="primary" data-op="' + ev.opId + '" onclick="esPrintReceipt(this.dataset.op)">🖨️ طباعة</button>' +
         '<button class="ghost" data-op="' + ev.opId + '" onclick="esAskReverse(this.dataset.op)">↩️ عكس تسوية العقد</button>' +
@@ -24585,6 +24622,103 @@ const backup = {
 
   window.__esReady = true;
   window.__esStores = function () { return { events: settlementEvents, ledger: settlementLedger }; };
+})();
+</script>
+<script>
+(function () {
+  'use strict';
+  var ES_OWNER_KEY = 'esOwnerUnlocked';
+  var ES_LOCKED_OPS_KEY = 'esSyncLockedOps';
+
+  function esSyncOwnerButton() {
+    try {
+      var btn = document.getElementById('esOwnerUnlockBtn');
+      var admin = (typeof isAdminSession === 'function') ? isAdminSession() : true;
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.id = 'esOwnerUnlockBtn';
+        btn.type = 'button';
+        btn.textContent = '🔐 وضع المدير';
+        btn.setAttribute('aria-label', 'فتح وضع المدير');
+        btn.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:9998;padding:10px 14px;border-radius:12px;border:1px solid var(--border,#ddd);background:var(--primary,#2d7d9a);color:#fff;font-size:0.9rem;box-shadow:0 4px 14px rgba(0,0,0,.2);';
+        btn.onclick = function () { window.esUnlockOwner(); };
+        (document.body || document.documentElement).appendChild(btn);
+      }
+      btn.style.display = admin ? 'none' : 'block';
+    } catch (e) { /* لا يوقف التطبيق */ }
+  }
+  window.esSyncOwnerButton = esSyncOwnerButton;
+
+  window.esUnlockOwner = async function () {
+    try {
+      var stored = '';
+      try { stored = localStorage.getItem('appPassword') || ''; } catch (e) { }
+      if (!stored) {
+        var pin1 = window.prompt('عيّن رمز الدخول لوضع المدير (4 أحرف على الأقل):');
+        if (pin1 === null) return false;
+        if (String(pin1).length < 4) { showToast('الرمز يجب أن يكون 4 أحرف على الأقل', 'error'); return false; }
+        var pin2 = window.prompt('أعد إدخال الرمز للتأكيد:');
+        if (pin2 === null || pin2 !== pin1) { showToast('تأكيد الرمز غير مطابق', 'error'); return false; }
+        stored = await hashPassword(String(pin1));
+        try { localStorage.setItem('appPassword', stored); } catch (e) { }
+        appPassword = stored;
+      } else {
+        var pin = window.prompt('أدخل رمز الدخول لوضع المدير:');
+        if (pin === null) return false;
+        var r = await verifyPin(pin, stored);
+        if (!r.ok) { showToast('❌ رمز الدخول غير صحيح', 'error'); return false; }
+        if (r.upgraded) { appPassword = r.upgraded; try { localStorage.setItem('appPassword', appPassword); } catch (e) { } }
+      }
+      try { localStorage.setItem(ES_OWNER_KEY, '1'); } catch (e) { }
+      currentSession = { name: 'المدير', role: 'admin', isOwner: true, ts: new Date().toISOString() };
+      try { if (typeof applyPermissions === 'function') applyPermissions(); } catch (e) { }
+      try { logAudit('admin_unlock', 'صلاحيات', 'وضع المدير', 'فتح وضع المدير برمز الدخول'); } catch (e) { }
+      esSyncOwnerButton();
+      showToast('✅ وضع المدير مفعّل');
+      return true;
+    } catch (e) {
+      showToast('تعذّر فتح وضع المدير', 'error');
+      return false;
+    }
+  };
+
+  window.esLockedOps = function () {
+    try { return JSON.parse(localStorage.getItem(ES_LOCKED_OPS_KEY) || '[]'); } catch (e) { return []; }
+  };
+  window.esQueueLockedOps = function (ops) {
+    try {
+      var q = window.esLockedOps();
+      var seen = {};
+      q.forEach(function (o) { if (o && o.opId) seen[String(o.opId)] = true; });
+      (ops || []).forEach(function (o) {
+        if (!o || !o.opId || seen[String(o.opId)]) return;
+        q.push({ opId: String(o.opId), store: String(o.store || ''), entityId: String(o.entityId || ''), kind: String(o.kind || ''), ts: String(o.ts || ''), queuedAt: new Date().toISOString() });
+        seen[String(o.opId)] = true;
+      });
+      localStorage.setItem(ES_LOCKED_OPS_KEY, JSON.stringify(q.slice(-5000)));
+      return q.length;
+    } catch (e) { return 0; }
+  };
+
+  // أي فشل صامت في إنشاء قيد يصبح أثراً تدقيقياً مرئياً.
+  (function wrapPostTransaction() {
+    try {
+      if (!window.BusinessLogic || typeof window.BusinessLogic.postTransaction !== 'function') return;
+      var orig = window.BusinessLogic.postTransaction.bind(window.BusinessLogic);
+      window.BusinessLogic.postTransaction = function (o) {
+        var r = orig(o);
+        if (!r) {
+          try {
+            if (typeof logAudit === 'function') logAudit('post_failed', 'محاسبة', (o && o.sourceType) || '', 'فشل إنشاء قيد: ' + ((o && o.notes) || (o && o.sourceType) || 'عملية غير محددة'));
+          } catch (e) { }
+        }
+        return r;
+      };
+    } catch (e) { }
+  })();
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', esSyncOwnerButton);
+  else esSyncOwnerButton();
 })();
 </script>
 <script>

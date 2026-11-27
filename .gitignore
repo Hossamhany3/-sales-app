@@ -1,0 +1,33 @@
+# مادة التوقيع — لا تُرتفع أبداً
+android-apk/keystore/
+
+# أدوات SDK المحلية (تُثبّت محلياً ولا تُوزَّع مع المستودع)
+tools/android-sdk/
+tools/platform-tools/
+tools/scrcpy/
+tools/sdk-dl/
+
+# نواتج البناء ونسخ APK القديمة
+android-apk/build/
+android-apk/dist/
+SalesManager-v1.32.*.apk
+!SalesManager-v1.32.50.apk
+
+# حالة قاعدة بيانات المزامنة المحلية (بيانات تشغيل لا مصدر)
+sync-server/data.db
+sync-server/data.db-shm
+sync-server/data.db-wal
+
+# نسخ احتياطية ومخرجات تشخيص محلية (بيانات مستخدم / لقطات شاشة)
+backups/
+android-apk/tools/res/
+screen-*.png
+tools/*.png
+tools/*.txt
+tools/*.json
+tools/*.jsonl
+tools/*.xml
+tools/*.zip
+
+# ملفات تشخيص مؤقتة
+android-apk/tools/prepare-debug.js
