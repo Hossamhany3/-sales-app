@@ -5249,7 +5249,7 @@ function patchAccountingStores(input) {
     } catch (e) { }
   })();
 
-  function journalPlansFor(o, txn) {
+  function journalPlansFor(o, txn, silent) {
     o = o || {};
     txn = txn || {};
     var type = String(o.type || txn.type || '');
@@ -5257,11 +5257,44 @@ function patchAccountingStores(input) {
     var sourceId = String(txn.sourceId || o.sourceId || '');
     var operationType = String(txn.operationType || o.operationType || 'create');
     if (!sourceType || !sourceId) {
-      audit('journal_skipped', txn.id || sourceId, 'missing_source');
+      if (!silent) audit('journal_skipped', txn.id || sourceId, 'missing_source');
       return [];
     }
     var amount = txn.amount;
     var cash = legacyAccountCode(txn.accountId !== undefined ? txn.accountId : o.accountId);
+    // Older device records sometimes omit accountId on product purchases.
+    // Resolve it from the product's own account instead of dropping the entry.
+    if (!cash && txn.productId != null) {
+      try {
+        if (typeof products !== 'undefined' && Array.isArray(products)) {
+          products.some(function (p) {
+            if (p && String(p.id) === String(txn.productId) && p.accountId != null) {
+              cash = legacyAccountCode(p.accountId);
+              return !!cash;
+            }
+            return false;
+          });
+        }
+      } catch (e) { }
+    }
+    if (!cash) {
+      try {
+        var blAccount = window.BusinessLogic;
+        if (blAccount && typeof blAccount.defaultAccountId === 'function') {
+          cash = legacyAccountCode(blAccount.defaultAccountId());
+        }
+      } catch (e) { }
+    }
+    if (!cash) {
+      try {
+        if (typeof accounts !== 'undefined' && Array.isArray(accounts) && accounts.length) {
+          var fallback = accounts.filter(function (a) {
+            return a && !a.archived && String(a.type || 'cash') === 'cash';
+          })[0] || accounts[0];
+          if (fallback) cash = legacyAccountCode(fallback.id);
+        }
+      } catch (e) { }
+    }
     var baseKey = sourceType + '|' + sourceId + '|' + operationType;
     var plans = [];
 
@@ -5277,13 +5310,14 @@ function patchAccountingStores(input) {
 
     if (type === 'transfer_in') {
       // The matching transfer_out already carries both balanced legs.
-      audit('journal_skipped', sourceKeyOf({ sourceType: sourceType, sourceId: sourceId, operationType: operationType }),
+      if (!silent) audit('journal_skipped',
+        sourceKeyOf({ sourceType: sourceType, sourceId: sourceId, operationType: operationType }),
         'transfer_in is the mirror leg of transfer_out');
       return [];
     }
 
     if (!cash) {
-      audit('journal_skipped', baseKey, 'missing_legacy_account');
+      if (!silent) audit('journal_skipped', baseKey, 'missing_legacy_account');
       return [];
     }
 
@@ -5329,7 +5363,7 @@ function patchAccountingStores(input) {
         var to = legacyAccountCode(txn.toAccountId !== undefined ? txn.toAccountId : o.toAccountId);
         var from = legacyAccountCode(txn.fromAccountId !== undefined ? txn.fromAccountId : o.fromAccountId) || cash;
         if (!to) {
-          audit('journal_skipped', baseKey, 'missing_transfer_destination');
+          if (!silent) audit('journal_skipped', baseKey, 'missing_transfer_destination');
           return [];
         }
         add('transfer', [line(to, amount, 0), line(from, 0, amount)]);
@@ -5359,7 +5393,7 @@ function patchAccountingStores(input) {
         add('loss', [line('212-PTR', amount, 0), line('311-CAP', 0, amount)]);
         break;
       default:
-        audit('journal_skipped', baseKey, 'unmapped_operation:' + type);
+        if (!silent) audit('journal_skipped', baseKey, 'unmapped_operation:' + type);
         return [];
     }
     return plans;
@@ -5627,9 +5661,301 @@ function patchAccountingStores(input) {
     return added;
   }
 
+  // ── المرحلة 1د: تقرير مطابقة للقراءة فقط — لا يكتب مخازن ولا يرحّل ──
+  function buildReconciliationReport(input) {
+    var inp = input || {};
+    var issues = [];
+    var expected = {};
+    var actual = {};
+    var sources = {};
+    var skipped = [];
+    var unexplainedMinor = 0;
+
+    function issue(code, detail, ref, deltaMinor) {
+      var delta = Number(deltaMinor) || 0;
+      unexplainedMinor += delta;
+      issues.push({ code: code, detail: String(detail || ''), ref: String(ref || ''), deltaMinor: delta });
+    }
+    function minorOf(value) {
+      try { return decimalToMinor(value); }
+      catch (e) { issue('AMOUNT_PRECISION', String(value), '', 0); return 0; }
+    }
+    function legacyArray(name, provided) {
+      if (Array.isArray(provided)) return provided;
+      try {
+        if (name === 'accounts' && typeof accounts !== 'undefined' && Array.isArray(accounts)) return accounts;
+        if (name === 'transactions' && typeof transactions !== 'undefined' && Array.isArray(transactions)) return transactions;
+        if (name === 'stockMovements' && typeof stockMovements !== 'undefined' && Array.isArray(stockMovements)) return stockMovements;
+        if (name === 'merchantSales' && typeof merchantSales !== 'undefined' && Array.isArray(merchantSales)) return merchantSales;
+        if (name === 'merchantPurchases' && typeof merchantPurchases !== 'undefined' && Array.isArray(merchantPurchases)) return merchantPurchases;
+        if (name === 'products' && typeof products !== 'undefined' && Array.isArray(products)) return products;
+        if (name === 'partners' && typeof partners !== 'undefined' && Array.isArray(partners)) return partners;
+      } catch (e) { }
+      return [];
+    }
+    function addExpected(key, source, sourceId, rows, rowsInMinor) {
+      if (!key || !Array.isArray(rows) || !rows.length) return;
+      var row = expected[key] || {
+        key: key, source: source, sourceId: String(sourceId || ''),
+        debitMinor: 0, creditMinor: 0, lineCount: 0
+      };
+      rows.forEach(function (l) {
+        var d = rowsInMinor ? (Number(l && l.debit) || 0) : minorOf(l && l.debit);
+        var c = rowsInMinor ? (Number(l && l.credit) || 0) : minorOf(l && l.credit);
+        row.debitMinor += d; row.creditMinor += c; row.lineCount += 1;
+      });
+      expected[key] = row;
+    }
+
+    var capital = 0;
+    if (Object.prototype.hasOwnProperty.call(inp, 'openingCapital')) capital = Number(inp.openingCapital) || 0;
+    else {
+      try { if (typeof openingCapital !== 'undefined') capital = Number(openingCapital) || 0; } catch (e) { }
+    }
+
+    var accountList = legacyArray('accounts', inp.accounts);
+    var txnList = legacyArray('transactions', inp.transactions);
+    var seedMinor = 0;
+    accountList.forEach(function (a) { seedMinor += Math.max(0, minorOf(a && a.balance)); });
+    if (capital > 0 && seedMinor > 0) {
+      issue('ACC_DOUBLE_OPENING', 'رأس المال مسجل في الإعدادات وفي أرصدة الحسابات معاً',
+        'openingCapital', minorOf(capital) + seedMinor);
+    }
+
+    // Opening records can appear twice: once on the master record and once as
+    // a synthetic legacy transaction. The master record is authoritative; the
+    // transaction is documented as a read-only mirror (NO_JOURNAL) below.
+    var openingTxnSourceIds = {};
+    var openingTxnProductIds = {};
+    txnList.forEach(function (t) {
+      if (!t || String(t.sourceType || '') !== 'opening_stock') return;
+      if (t.sourceId != null) openingTxnSourceIds[String(t.sourceId)] = true;
+      if (t.productId != null) openingTxnProductIds[String(t.productId)] = true;
+    });
+
+    if (capital > 0) {
+      var cash = accountList.filter(function (a) {
+        return a && String(a.type || 'cash') === 'cash';
+      })[0] || accountList[0];
+      if (!cash) issue('OPENING_ACCOUNT_MISSING', 'لا يوجد حساب نقدي لترحيل رأس المال الافتتاحي',
+        'openingCapital', minorOf(capital));
+      else addExpected('opening|openingCapital|settings|capital', 'opening:openingCapital', 'openingCapital', [
+        { accountCode: legacyAccountCode(cash.id), debit: capital, credit: 0 },
+        { accountCode: '311-CAP', debit: 0, credit: capital }
+      ]);
+    } else if (seedMinor > 0) {
+      accountList.forEach(function (a) {
+        var bal = minorOf(a && a.balance);
+        if (!bal) return;
+        var debit = Math.max(0, bal), credit = Math.max(0, -bal);
+        addExpected('opening|legacy-account|' + String(a.id) + '|seed',
+          'opening:legacy-account', a.id, [
+            { accountCode: legacyAccountCode(a.id), debit: debit, credit: credit },
+            { accountCode: '311-CAP', debit: credit, credit: debit }
+          ], true);
+      });
+    }
+
+    var productList = legacyArray('products', inp.products);
+    function openingUnitCost(m) {
+      if (m && m.unitCost != null) return minorOf(m.unitCost);
+      var pid = m && m.productId != null ? String(m.productId) : '';
+      var product = null;
+      productList.some(function (p) { if (p && String(p.id) === pid) { product = p; return true; } return false; });
+      if (product) return minorOf((Number(product.costPrice) || 0) + (Number(product.expenses) || 0));
+      try {
+        var bl = window.BusinessLogic;
+        if (bl && typeof bl.findProductForRecord === 'function' && typeof bl.stockUnitCost === 'function') {
+          return minorOf(bl.stockUnitCost(bl.findProductForRecord(m)));
+        }
+      } catch (e) { }
+      return 0;
+    }
+
+    legacyArray('stockMovements', inp.stockMovements).forEach(function (m) {
+      if (!m) return;
+      var isOpening = m.sourceType === 'opening_stock' || m.type === 'opening_stock'
+        || m.ref === 'مخزون افتتاحي';
+      if (!isOpening) return;
+      var sid = String(m.sourceId || m.productId || m.id || '');
+      var pid = m.productId != null ? String(m.productId) : '';
+      if (openingTxnSourceIds[sid] || openingTxnProductIds[pid]) {
+        skipped.push({ code: 'MIRROR_OPENING_STOCK', ref: String(m.id || ''),
+          sourceId: sid, informational: true });
+        return;
+      }
+      var qty = Math.abs(Number(m.qty) || 0);
+      var value = Math.round(qty * openingUnitCost(m));
+      if (!value) {
+        skipped.push({ code: 'ZERO_COST_OPENING', ref: String(m.id || ''), informational: true });
+        return;
+      }
+      addExpected('opening|opening_stock|' + sid + '|stock', 'opening:opening_stock', sid, [
+        { accountCode: '114-INV', debit: value, credit: 0 },
+        { accountCode: '311-CAP', debit: 0, credit: value }
+      ], true);
+    });
+
+    txnList.forEach(function (t) {
+      if (!t) return;
+      if (String(t.sourceType || '') === 'account_opening' && String(t.type || '') === 'opening_balance') {
+        skipped.push({ code: 'MIRROR_ACCOUNT_OPENING', ref: String(t.id || ''),
+          sourceId: String(t.sourceId || ''), informational: true });
+        return;
+      }
+      var opts = {};
+      if (t.accountId == null) {
+        if (t.productId != null) {
+          productList.some(function (p) {
+            if (p && String(p.id) === String(t.productId) && p.accountId != null) {
+              opts.accountId = p.accountId;
+              return true;
+            }
+            return false;
+          });
+        }
+        if (opts.accountId == null) {
+          var defaultAccount = accountList.filter(function (a) {
+            return a && !a.archived && String(a.type || 'cash') === 'cash';
+          })[0] || accountList[0];
+          if (defaultAccount) opts.accountId = defaultAccount.id;
+        }
+      }
+      var plans = journalPlansFor(opts, t, true);
+      if (!plans.length) {
+        if (Number(t.amount) > 0 && String(t.type || '') !== 'transfer_in') {
+          skipped.push({ code: 'UNMAPPED_OPERATION', ref: String(t.id || ''),
+            type: String(t.type || ''), informational: false });
+        }
+        return;
+      }
+      plans.forEach(function (p) {
+        addExpected(p.sourceKey, 'legacy-transaction:' + String(t.sourceType || t.type || ''),
+          t.sourceId || t.id, p.lines);
+      });
+    });
+    var unmappedCount = skipped.filter(function (s) { return s.informational === false; }).length;
+    if (unmappedCount) {
+      issue('UNMAPPED_LEGACY_OPERATION', unmappedCount + ' سجل قديم بلا قالب قيد موثق', '', 0);
+    }
+
+    legacyArray('partners', inp.partners).forEach(function (p) {
+      if (!p) return;
+      var bal = minorOf(p.balance);
+      if (!bal) return;
+      var debit = Math.max(0, bal), credit = Math.max(0, -bal);
+      addExpected('opening|partner|' + String(p.id || '') + '|balance', 'opening:partner', p.id, [
+        { accountCode: '311-CAP', debit: debit, credit: credit },
+        { accountCode: '212-PTR', debit: credit, credit: debit }
+      ], true);
+    });
+
+    legacyArray('merchantSales', inp.merchantSales).forEach(function (sale) {
+      if (!sale) return;
+      var sid = String(sale.transactionId || sale.sourceId || sale.id || '');
+      var qty = Math.abs(Number(sale.quantity) || 0);
+      var total = Math.round(qty * minorOf(sale.sellPrice));
+      var cost = Math.round(qty * minorOf(sale.unitCost));
+      if (total) addExpected('merchant_sale|' + sid + '|create|receivable', 'legacy-merchant-sale', sid, [
+        { accountCode: '116-MAR', debit: total, credit: 0 },
+        { accountCode: '411-SAL', debit: 0, credit: total }
+      ], true);
+      if (cost) addExpected('merchant_sale|' + sid + '|create|cogs', 'legacy-merchant-sale', sid, [
+        { accountCode: '511-COGS', debit: cost, credit: 0 },
+        { accountCode: '114-INV', debit: 0, credit: cost }
+      ], true);
+    });
+    legacyArray('merchantPurchases', inp.merchantPurchases).forEach(function (purchase) {
+      if (!purchase) return;
+      var sid = String(purchase.transactionId || purchase.sourceId || purchase.id || '');
+      var qty = Math.abs(Number(purchase.quantity) || 0);
+      var total = Math.round(qty * minorOf(purchase.costPrice != null ? purchase.costPrice : purchase.unitCost));
+      if (!total) return;
+      addExpected('merchant_purchase|' + sid + '|create|payable', 'legacy-merchant-purchase', sid, [
+        { accountCode: '114-INV', debit: total, credit: 0 },
+        { accountCode: '211-AP', debit: 0, credit: total }
+      ], true);
+    });
+
+    var s = stores();
+    var entryById = {};
+    s.je.forEach(function (e) { if (e) entryById[String(e.id)] = e; });
+    s.gl.forEach(function (r) {
+      if (!r) return;
+      var e = entryById[String(r.entryId)];
+      if (!e) { issue('ORPHAN_GL', 'سطر GL بلا قيد مصدر', String(r.id), 0); return; }
+      var key = String(e.sourceKey || '');
+      var row = actual[key] || { key: key, debitMinor: 0, creditMinor: 0, count: 0 };
+      row.debitMinor += Number(r.debit) || 0;
+      row.creditMinor += Number(r.credit) || 0;
+      row.count += 1;
+      actual[key] = row;
+    });
+
+    var jlTotal = 0, glTotal = 0;
+    s.jl.forEach(function (l) { jlTotal += (Number(l && l.debit) || 0) + (Number(l && l.credit) || 0); });
+    s.gl.forEach(function (r) { glTotal += (Number(r && r.debit) || 0) + (Number(r && r.credit) || 0); });
+    if (jlTotal !== glTotal) issue('GL_JOURNAL_MISMATCH', 'مجموع GL لا يساوي مجموع سطور القيود',
+      '', Math.abs(jlTotal - glTotal));
+
+    Object.keys(expected).sort().forEach(function (key) {
+      var exp = expected[key], act = actual[key];
+      if (!act) {
+        if (exp.debitMinor || exp.creditMinor) {
+          issue('MISSING_GL', 'مصدر قديم بلا قيد في GL', key,
+            Math.abs(exp.debitMinor) + Math.abs(exp.creditMinor));
+        }
+        return;
+      }
+      var delta = Math.abs(act.debitMinor - exp.debitMinor) + Math.abs(act.creditMinor - exp.creditMinor);
+      if (delta) issue('AMOUNT_MISMATCH', 'فرق بين السجل القديم وGL', key, delta);
+    });
+    Object.keys(actual).sort().forEach(function (key) {
+      if (expected[key]) return;
+      var base = key;
+      if (base.indexOf('reversal:') === 0) base = base.slice('reversal:'.length);
+      var cut = base.indexOf('|correct-');
+      if (cut >= 0) base = base.slice(0, cut);
+      if (expected[base]) return;
+      var act = actual[key];
+      issue('UNEXPECTED_GL_SOURCE', 'قيد GL بمصدر غير موثق في السجلات القديمة', key,
+        Math.abs(act.debitMinor) + Math.abs(act.creditMinor));
+    });
+
+    Object.keys(expected).sort().forEach(function (key) {
+      var e = expected[key];
+      var bucket = sources[e.source] || { source: e.source, keys: 0, debitMinor: 0, creditMinor: 0 };
+      bucket.keys += 1;
+      bucket.debitMinor += e.debitMinor;
+      bucket.creditMinor += e.creditMinor;
+      sources[e.source] = bucket;
+    });
+
+    var legacyOpenings = null, legacyDiagnostics = null;
+    try {
+      var bl = window.BusinessLogic;
+      if (bl && typeof bl.registeredOpenings === 'function') legacyOpenings = bl.registeredOpenings();
+      if (bl && typeof bl.unexplainedDiagnostics === 'function') legacyDiagnostics = bl.unexplainedDiagnostics();
+    } catch (e) { }
+
+    var glBalanced = buildGLTrialBalance().totals.balanced === true;
+    var unexplained = minorToAmount(unexplainedMinor);
+    var stop = issues.length > 0 || unexplainedMinor !== 0 || !glBalanced;
+    return {
+      source: 'reconciliation', readOnly: true,
+      sources: Object.keys(sources).sort().map(function (k) { return sources[k]; }),
+      expected: expected, actual: actual, skipped: skipped, issues: issues,
+      unexplained: unexplained, glBalanced: glBalanced,
+      balanced: !stop, stop: stop, migrationAllowed: !stop,
+      legacyRegisteredOpenings: legacyOpenings, legacyDiagnostics: legacyDiagnostics,
+      note: stop ? 'فرق غير مفسَّر أو قيد ناقص — يُوقف الترحيل'
+        : 'مطابقة كاملة بين GL والقيود والسجلات القديمة'
+    };
+  }
+
   window.Accounting = {
     moduleVersion: '1a',
-    phase: '1c',
+    phase: '1d',
     decimalToMinor: decimalToMinor,
     minorToAmount: minorToAmount,
     post: post,
@@ -5641,12 +5967,18 @@ function patchAccountingStores(input) {
     postCorrectionForTxn: postCorrectionForTxn,
     auditSkip: audit,
     reconcile: reconcile,
+    reconcileLegacy: buildReconciliationReport,
     statement: statement,
     buildGLTrialBalance: buildGLTrialBalance,
     migrate: migrate,
     stores: stores
   };
   window.__runAccountingMigration = migrate;
+  window.__runAccountingReconciliation = function (input) {
+    var report = buildReconciliationReport(input);
+    window.__accountingReconciliation = report;
+    return report;
+  };
   window.__glReconciled = false;
   window.__accountingReady = true;
 
@@ -6303,6 +6635,10 @@ const checks = [
     && html.indexOf("wrapMethod('voidOperation'") !== -1
     && html.indexOf('function reverseBySource') !== -1
     && html.indexOf("'__gl1c_' + name") !== -1],
+  ['accounting 1d legacy reconciliation', html.indexOf('function buildReconciliationReport') !== -1
+    && html.indexOf('reconcileLegacy: buildReconciliationReport') !== -1
+    && html.indexOf('window.__runAccountingReconciliation') !== -1
+    && html.indexOf('migrationAllowed: !stop') !== -1],
 ];
 
 console.log('index.html written: ' + target);

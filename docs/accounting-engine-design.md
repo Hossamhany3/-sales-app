@@ -295,7 +295,7 @@
 
 ---
 
-## 11. حالة التنفيذ — المراحل 1أ و1ب و1ج (مكتملة)
+## 11. حالة التنفيذ — المراحل 1أ و1ب و1ج و1د (مكتملة)
 
 نُفّذت المراحل دون ترحيل إنتاج ودون بناء APK:
 
@@ -310,8 +310,28 @@
 | متانة أغلفة 1ج | القيود تُضاف قبل عودة العملية، ويُعاد حفظ المخازن صراحةً بعدها؛ أي فشل في العملية يُتراجع فيه عن القيود الجديدة بالمعرفات، ومنع التكرار يمنع عكسًا مزدوجًا عند تداخل التعديل مع `voidOperation` |
 | النسخ الأصلي | `app_fixed.html` لم يُعدَّل: `F819BFE1588D20265CC7FCA2C9E14DE183C7B80D090D1C1140787C15B8AD95FE` |
 | الاختبارات | `tools/accounting-gl-test.js`: **66/66** (منها 19 فحصًا للمرحلتين 1ب و1ج)؛ أُضيف إلى `tools/release.js` |
-| البوابة | `node tools/release.js --checks-only` → **10/10 steps OK**؛ `phase1-test 19/19`؛ `accounting.test 93/93 + 7/7`؛ `es-trial 84/84`؛ `es-tb 16/16`؛ `ui-responsive 26/26` |
+| البوابة | `node tools/release.js --checks-only` → **12/12 steps OK**؛ `phase1-test 19/19`؛ `accounting.test 93/93 + 7/7`؛ `es-trial 84/84`؛ `es-tb 16/16`؛ `ui-responsive 26/26` |
+| مطابقة 1د (للقراءة فقط) | `window.Accounting.reconcileLegacy(input)` / `window.__runAccountingReconciliation(input)`؛ `tools/accounting-recon-test.js` **12/12**؛ `tools/accounting-recon-real.js` **8/8** على نسخة الجهاز المحلية؛ لا يكتب أي مخزن ولا يُفعّل الترحيل |
 
-**ما لم يحدث بعد (مقصود بحسب الخطة):** لا مطابقة بيانات فعلية (1د)، ولا تحويل ميزان الواجهة إلى GL (1هـ)، ولا بناء APK أو ترحيل على الجهاز.
+### 11.1 المرحلة 1د — قواعد الافتتاح والمطابقة
 
-**الخطوة التالية:** المرحلة `1د` — مطابقة أرصدة البيانات الفعلية ومصدر الأرصدة الافتتاحية مع إيقاف أي فرق غير مفسَّر.
+**مصادر الافتتاح المعتمدة بعد المطابقة:**
+
+| المصدر | السجل المُعتمد | المعاملة |
+|---|---|---|
+| `openingCapital` | قيمة الإعدادات | يُرفض الجمع مع أرصدة الحسابات (`ACC_DOUBLE_OPENING`) |
+| `opening:legacy-account` | `accounts[].balance` | المصدر المُعتمد؛ قيد `ACC-x ↔ 311-CAP` |
+| `legacy-transaction:opening_stock` | `transactions` ذات `sourceType=opening_stock` | المصدر المُعتمد للمخزون الافتتاحي (`114-INV ↔ 311-CAP`)؛ يحمل `sourceId`/`productId` |
+| `opening:opening_stock` | `stockMovements` فقط عندما لا يوجد سجل `transactions` مقابل | يُستخدم `costPrice + expenses` من `products` عند غياب `unitCost` |
+| `opening:partner` | `partners[].balance` | `311-CAP ↔ 212-PTR` بمصدر و`sourceId` صريحين |
+| `MIRROR_ACCOUNT_OPENING` / `MIRROR_OPENING_STOCK` | قيود `account_opening` / حركات المخزون المطابقة | `NO_JOURNAL` موثّق؛ لا يُثقّل الرصيد مرتين |
+
+**قواعد التوقف (كلها تُوقف الترحيل):** `ACC_DOUBLE_OPENING`، `OPENING_ACCOUNT_MISSING`، `UNMAPPED_LEGACY_OPERATION`، `AMOUNT_PRECISION`، `ORPHAN_GL`، `GL_JOURNAL_MISMATCH`، `MISSING_GL`، `AMOUNT_MISMATCH`، `UNEXPECTED_GL_SOURCE`، أو `glBalanced=false`. شرط الإذن الوحيد: `issues.length === 0 && unexplained === 0 && glBalanced === true && migrationAllowed === true`.
+
+**نتيجة نسخة الجهاز المحلية (`tools/device-backup-before-es.json`):** `openingCapital=0`، أرصدة افتتاحية `128000` و`155000`، **51** مفتاح مصدر موثّق، **11** مرآة مخزون افتتاحي و**2** مرآة رصيد حساب، صفر عمليات غير معروفة، صفر مصادر مجهولة، صفر ازدوج افتتاح. الرقم `490400.93` غير موجود في أي ملف أو مراجعة داخل المستودع. التقرير يوقف الترحيل (`migrationAllowed=false`) لأن هذه النسخة لا تحتوي GL؛ هذا متوقع قبل التشغيل على الجهاز.
+
+**إجراء الجهاز بعد إعادة الاتصال:** فتح التطبيق → تشغيل `window.__runAccountingReconciliation()` في WebView → قراءة `issue codes` و`unexplained` → إيقاف فوري عند أي فرق → فقط عند `migrationAllowed=true` يُسمح بـ `window.__runAccountingMigration()` ثم إعادة الفحص و`device-smoke.js`. لا تُجرى أي كتابة أو ترحيل داخل المرحلة 1د.
+
+**ما لم يحدث بعد (مقصود بحسب الخطة):** لا مطابقة على الجهاز المتصل، ولا تحويل ميزان الواجهة إلى GL (1هـ)، ولا بناء APK أو ترحيل على الجهاز.
+
+**الخطوة التالية:** المرحلة `1هـ` — تحويل ميزان الواجهة إلى `buildGLTrialBalance()` بعد نجاح مطابقة الجهاز.
