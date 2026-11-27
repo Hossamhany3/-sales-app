@@ -3123,8 +3123,8 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
     };
 
     const DB_NAME = 'SalesManagementDB';
-    const DB_VERSION = 7;
-    const STORE_NAMES = ['products', 'merchants', 'transactions', 'installments', 'msgTemplates', 'merchantSales', 'merchantPayments', 'merchantPurchases', 'merchantPaymentsOut', 'partners', 'accounts', 'stockMovements', 'arabonSales', 'employees', 'recurringExpenses', 'auditLog', 'expenseCategories', 'incomeCategories'];
+    const DB_VERSION = 8;
+    const STORE_NAMES = ['products', 'merchants', 'transactions', 'installments', 'msgTemplates', 'merchantSales', 'merchantPayments', 'merchantPurchases', 'merchantPaymentsOut', 'partners', 'accounts', 'stockMovements', 'arabonSales', 'employees', 'recurringExpenses', 'auditLog', 'expenseCategories', 'incomeCategories', 'chartOfAccounts', 'journalEntries', 'journalLines', 'generalLedger', 'glMeta'];
 
     let db = null;
     let dbReady = null;
@@ -3245,12 +3245,17 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         else if (name === 'auditLog') auditLog = data;
         else if (name === 'expenseCategories') expenseCategories = Array.isArray(data) && data[0] && Array.isArray(data[0].items) ? data[0].items : data;
         else if (name === 'incomeCategories') incomeCategories = Array.isArray(data) && data[0] && Array.isArray(data[0].items) ? data[0].items : data;
+        else if (name === 'chartOfAccounts') chartOfAccounts = data;
+        else if (name === 'journalEntries') journalEntries = data;
+        else if (name === 'journalLines') journalLines = data;
+        else if (name === 'generalLedger') generalLedger = data;
+        else if (name === 'glMeta') glMeta = data;
     }
 
     // الحفظ في IndexedDB داخل معاملة واحدة لكل المخازن: إما ينجح كاملاً أو لا يترك أثراً جزئياً
     async function saveAllToIDB() {
         if (!db) return false;
-        const allData = { products, merchants, transactions, installments, msgTemplates, merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, employees, recurringExpenses, auditLog, expenseCategories, incomeCategories };
+        const allData = { products, merchants, transactions, installments, msgTemplates, merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, employees, recurringExpenses, auditLog, expenseCategories, incomeCategories, chartOfAccounts, journalEntries, journalLines, generalLedger, glMeta };
         return new Promise((resolve) => {
             try {
                 const tx = db.transaction(STORE_NAMES, 'readwrite');
@@ -3413,6 +3418,17 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
     let auditLog = [];
     let settlementEvents = safeParse(localStorage.getItem('settlementEvents'), []);
     let settlementLedger = safeParse(localStorage.getItem('settlementLedger'), []);
+    // ===== المحاسبة المزدوجة (1أ): مخازن جديدة — البيانات القديمة لا تُمسّ =====
+    let chartOfAccounts = safeParse(localStorage.getItem('chartOfAccounts'), []);
+    let journalEntries = safeParse(localStorage.getItem('journalEntries'), []);
+    let journalLines = safeParse(localStorage.getItem('journalLines'), []);
+    let generalLedger = safeParse(localStorage.getItem('generalLedger'), []);
+    let glMeta = safeParse(localStorage.getItem('glMeta'), []);
+    if (!Array.isArray(chartOfAccounts)) chartOfAccounts = [];
+    if (!Array.isArray(journalEntries)) journalEntries = [];
+    if (!Array.isArray(journalLines)) journalLines = [];
+    if (!Array.isArray(generalLedger)) generalLedger = [];
+    if (!Array.isArray(glMeta)) glMeta = [];
     const AUDIT_LOG_MAX = 1000;
     let recycleBin = safeParse(localStorage.getItem('recycleBin'), []);
     let backups = safeParse(localStorage.getItem('backups'), []);
@@ -3503,6 +3519,11 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         if (!Array.isArray(voidLog)) voidLog = [];
         expenseCategories = safeParse(localStorage.getItem('expenseCategories'), []);
         incomeCategories = safeParse(localStorage.getItem('incomeCategories'), []);
+        chartOfAccounts = safeParse(localStorage.getItem('chartOfAccounts'), []);
+        journalEntries = safeParse(localStorage.getItem('journalEntries'), []);
+        journalLines = safeParse(localStorage.getItem('journalLines'), []);
+        generalLedger = safeParse(localStorage.getItem('generalLedger'), []);
+        glMeta = safeParse(localStorage.getItem('glMeta'), []);
         openingCapital = parseFloat(localStorage.getItem('openingCapital')) || 0;
         if (!Array.isArray(products)) products = [];
         if (!Array.isArray(merchants)) merchants = [];
@@ -4840,6 +4861,11 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
             auditLog = [];
             settlementEvents = [];
             settlementLedger = [];
+            chartOfAccounts = [];
+            journalEntries = [];
+            journalLines = [];
+            generalLedger = [];
+            glMeta = [];
             openingCapital = 0;
             return true;
         },
@@ -9030,7 +9056,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
                     if (backups.length > 5) backups.length = 5;
                     lsSet('backups', JSON.stringify(backups));
                     const backup = { date: new Date().toISOString(),                 products, merchants, transactions, installments, msgTemplates,
-                    merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger };
+                    merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, chartOfAccounts, journalEntries, journalLines, generalLedger, glMeta };
                     lsSet('autoBackup_last', JSON.stringify(backup));
                 } catch (e) { console.warn('autoBackup', e); }
             }, 300000);
@@ -9161,6 +9187,11 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
                 expenseCategories: __cloneDeep(expenseCategories), incomeCategories: __cloneDeep(incomeCategories),
                 settlementEvents: __cloneDeep(settlementEvents),
                 settlementLedger: __cloneDeep(settlementLedger),
+                chartOfAccounts: __cloneDeep(chartOfAccounts),
+                journalEntries: __cloneDeep(journalEntries),
+                journalLines: __cloneDeep(journalLines),
+                generalLedger: __cloneDeep(generalLedger),
+                glMeta: __cloneDeep(glMeta),
                 stocktakeSessions: __cloneDeep(stocktakeSessions),
                 openingCapital: openingCapital,
                 // ملاحظة أداء: لا نضمّن recycleBin/backups هنا — كان ذلك يجعل كل لقطة
@@ -9192,6 +9223,11 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         incomeCategories = s.incomeCategories || [];
         settlementEvents = s.settlementEvents || [];
         settlementLedger = s.settlementLedger || [];
+        chartOfAccounts = Array.isArray(s.chartOfAccounts) ? s.chartOfAccounts : [];
+        journalEntries = Array.isArray(s.journalEntries) ? s.journalEntries : [];
+        journalLines = Array.isArray(s.journalLines) ? s.journalLines : [];
+        generalLedger = Array.isArray(s.generalLedger) ? s.generalLedger : [];
+        glMeta = Array.isArray(s.glMeta) ? s.glMeta : [];
         if (Array.isArray(s.stocktakeSessions)) stocktakeSessions = s.stocktakeSessions;
         openingCapital = s.openingCapital || 0;
         // لا تُستعاد recycleBin/backups من اللقطة (ليست جزءًا من بيانات الأعمال)
@@ -9269,6 +9305,11 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
         lsSet('incomeCategories', JSON.stringify(incomeCategories));
         lsSet('settlementEvents', JSON.stringify(settlementEvents));
         lsSet('settlementLedger', JSON.stringify(settlementLedger));
+        lsSet('chartOfAccounts', JSON.stringify(chartOfAccounts));
+        lsSet('journalEntries', JSON.stringify(journalEntries));
+        lsSet('journalLines', JSON.stringify(journalLines));
+        lsSet('generalLedger', JSON.stringify(generalLedger));
+        lsSet('glMeta', JSON.stringify(glMeta));
         lsSet('openingCapital', String(openingCapital));
         // recycleBin/backups تُكتب عند نقاط تعديلها فقط (سلة المحذوفات/النسخ)،
         // وليس في كل حفظ — كانت أكبر سبب لبطء استقبال الأوامر.
@@ -20913,7 +20954,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
                 version: 3,
                 date: new Date().toISOString(),
                 products, merchants, transactions, installments, msgTemplates,
-                merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, stocktakeSessions, voidLog,
+                merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, chartOfAccounts, journalEntries, journalLines, generalLedger, glMeta, stocktakeSessions, voidLog,
                 receiptSeq
             };
             await attachBackupIntegrity(backup);
@@ -21040,7 +21081,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
                 version: 3,
                 date: new Date().toISOString(),
                 products, merchants, transactions, installments, msgTemplates,
-                merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, stocktakeSessions, voidLog
+                merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, chartOfAccounts, journalEntries, journalLines, generalLedger, glMeta, stocktakeSessions, voidLog
             };
             await attachBackupIntegrity(backup);
             const envelope = await encryptBackupEnvelope(backup, pass);
@@ -21167,7 +21208,7 @@ const backup = {
                 version: 3,
                 date: new Date().toISOString(),
                 products, merchants, transactions, installments, msgTemplates,
-                merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, stocktakeSessions, voidLog
+                merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, chartOfAccounts, journalEntries, journalLines, generalLedger, glMeta, stocktakeSessions, voidLog
             };
             const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
             if (navigator.share && navigator.canShare) {
@@ -21490,7 +21531,7 @@ const backup = {
                 version: 3,
                 date: new Date().toISOString(),
                 products, merchants, transactions, installments, msgTemplates,
-                merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, stocktakeSessions, voidLog
+                merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, chartOfAccounts, journalEntries, journalLines, generalLedger, glMeta, stocktakeSessions, voidLog
             };
             const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
             const metadata = {
@@ -21560,7 +21601,7 @@ const backup = {
         }
         const optionalArrays = ['merchantSales', 'merchantPayments', 'merchantPurchases', 'merchantPaymentsOut',
             'partners', 'accounts', 'stockMovements', 'arabonSales', 'employees', 'recurringExpenses',
-            'auditLog', 'expenseCategories', 'incomeCategories', 'stocktakeSessions', 'voidLog'];
+            'auditLog', 'expenseCategories', 'incomeCategories', 'chartOfAccounts', 'journalEntries', 'journalLines', 'generalLedger', 'glMeta', 'stocktakeSessions', 'voidLog'];
         for (const k of optionalArrays) {
             if (data[k] !== undefined && !Array.isArray(data[k])) throw new Error('الملف غير صالح — الحقل ' + k + ' تالف');
         }
@@ -21607,7 +21648,7 @@ const backup = {
                 products, merchants, transactions, installments, msgTemplates,
                 merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners,
                 accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses,
-                expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, stocktakeSessions, voidLog
+                expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, chartOfAccounts, journalEntries, journalLines, generalLedger, glMeta, stocktakeSessions, voidLog
             }));
         } catch (e) { console.warn('تعذر حفظ نسخة ما قبل الاستعادة', e); }
         products = data.products.map(p => ({ ...p, stock: p.stock !== undefined ? p.stock : 1, archived: p.archived || false }));
@@ -21632,6 +21673,11 @@ const backup = {
         settlementLedger = data.settlementLedger || [];
         stocktakeSessions = Array.isArray(data.stocktakeSessions) ? data.stocktakeSessions : [];
         voidLog = Array.isArray(data.voidLog) ? data.voidLog : [];
+        chartOfAccounts = Array.isArray(data.chartOfAccounts) ? data.chartOfAccounts : [];
+        journalEntries = Array.isArray(data.journalEntries) ? data.journalEntries : [];
+        journalLines = Array.isArray(data.journalLines) ? data.journalLines : [];
+        generalLedger = Array.isArray(data.generalLedger) ? data.generalLedger : [];
+        glMeta = Array.isArray(data.glMeta) ? data.glMeta : [];
         expenseCategories = (data.expenseCategories && data.expenseCategories.length) ? data.expenseCategories : [...DEFAULT_EXPENSE_CATEGORIES];
         incomeCategories = (data.incomeCategories && data.incomeCategories.length) ? data.incomeCategories : [...DEFAULT_INCOME_CATEGORIES];
         if (data.openingCapital !== undefined) {
@@ -21705,7 +21751,7 @@ const backup = {
             version: 3,
             date: new Date().toISOString(),
             products, merchants, transactions, installments, msgTemplates,
-            merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger
+            merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, chartOfAccounts, journalEntries, journalLines, generalLedger, glMeta
         };
     }
 
@@ -22251,16 +22297,22 @@ const backup = {
     expenseCategories: function () { return expenseCategories; },
     incomeCategories: function () { return incomeCategories; },
     settlementEvents: function () { return settlementEvents; },
-    settlementLedger: function () { return settlementLedger; }
+    settlementLedger: function () { return settlementLedger; },
+    chartOfAccounts: function () { return chartOfAccounts; },
+    journalEntries: function () { return journalEntries; },
+    journalLines: function () { return journalLines; },
+    generalLedger: function () { return generalLedger; },
+    glMeta: function () { return glMeta; }
   };
 
   var APPEND_ONLY = {
     transactions: 1, merchantSales: 1, merchantPayments: 1, merchantPurchases: 1,
     merchantPaymentsOut: 1, stockMovements: 1, arabonSales: 1,
-    settlementEvents: 1, settlementLedger: 1
+    settlementEvents: 1, settlementLedger: 1,
+    journalEntries: 1, journalLines: 1, generalLedger: 1, glMeta: 1
   };
   // بيانات الأساس: لا تُستبدل بسجل أقدم قادماً من جهاز آخر.
-  var MASTER_PROTECTED = { products: 1, merchants: 1, installments: 1, accounts: 1, employees: 1 };
+  var MASTER_PROTECTED = { products: 1, merchants: 1, installments: 1, accounts: 1, employees: 1, chartOfAccounts: 1, glMeta: 1 };
 
   var snapshot = null, snapshotReady = false, applying = false, syncing = false, syncTimer = null;
 
@@ -24757,6 +24809,445 @@ const backup = {
   }
   if (document.readyState === 'complete') setTimeout(esBootUnify, 0);
   else window.addEventListener('load', function () { setTimeout(esBootUnify, 0); });
+})();
+</script>
+<script>
+/* accounting-engine-1a: injected by prepare.js; app_fixed.html untouched */
+(function () {
+  'use strict';
+
+  var GL_KEYS = ['chartOfAccounts', 'journalEntries', 'journalLines', 'generalLedger', 'glMeta'];
+  var seq = 0;
+
+  function stores() {
+    return {
+      coa: (typeof chartOfAccounts !== 'undefined' && Array.isArray(chartOfAccounts)) ? chartOfAccounts : [],
+      je: (typeof journalEntries !== 'undefined' && Array.isArray(journalEntries)) ? journalEntries : [],
+      jl: (typeof journalLines !== 'undefined' && Array.isArray(journalLines)) ? journalLines : [],
+      gl: (typeof generalLedger !== 'undefined' && Array.isArray(generalLedger)) ? generalLedger : [],
+      meta: (typeof glMeta !== 'undefined' && Array.isArray(glMeta)) ? glMeta : []
+    };
+  }
+
+  function pad(n, len) {
+    var v = String(n);
+    while (v.length < len) v = '0' + v;
+    return v;
+  }
+
+  function uid(prefix) {
+    seq += 1;
+    return prefix + '-' + Date.now().toString(36) + '-' + seq.toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+  }
+
+  // Decimal input -> integer minor units. String parsing avoids binary float drift.
+  function decimalToMinor(value) {
+    if (value === null || value === undefined || value === '') return 0;
+    if (typeof value === 'number' && !isFinite(value)) throw new Error('invalid_amount');
+    var text = String(value).trim();
+    if (!/^-?\d+(\.\d+)?$/.test(text)) throw new Error('invalid_amount');
+    var negative = text.charAt(0) === '-';
+    if (negative) text = text.slice(1);
+    var bits = text.split('.');
+    var whole = bits[0];
+    var frac = bits[1] || '';
+    var extra = frac.slice(2);
+    if (extra && /[^0]/.test(extra)) throw new Error('amount_precision');
+    var cents = Number(whole) * 100 + Number((frac.slice(0, 2) + '00').slice(0, 2));
+    if (!isFinite(cents)) throw new Error('invalid_amount');
+    return negative ? -cents : cents;
+  }
+
+  function minorToAmount(minor) {
+    return Number(minor || 0) / 100;
+  }
+
+  function entryNoFor(date) {
+    var d = new Date(date);
+    if (isNaN(d.getTime())) d = new Date();
+    return 'JE-' + d.getUTCFullYear() + pad(d.getUTCMonth() + 1, 2) + pad(d.getUTCDate(), 2) + '-' + pad(seq + 1, 4);
+  }
+
+  function sourceKeyOf(opts) {
+    if (opts.sourceKey) return String(opts.sourceKey);
+    return String(opts.sourceType) + '|' + String(opts.sourceId) + '|' + String(opts.operationType || 'post');
+  }
+
+  function isOpening(row) {
+    var st = String(row && row.sourceType || '');
+    return st === 'opening' || st.indexOf('opening:') === 0;
+  }
+
+  function natureOf(code) {
+    var wanted = String(code || '');
+    var found = null;
+    stores().coa.some(function (a) {
+      if (a && String(a.code) === wanted) { found = a.nature; return true; }
+      return false;
+    });
+    if (found === 'debit' || found === 'credit') return found;
+    return /^(2|3|4)/.test(wanted) ? 'credit' : 'debit';
+  }
+
+  function signedMinor(row) {
+    return natureOf(row.accountCode) === 'credit' ? (row.credit - row.debit) : (row.debit - row.credit);
+  }
+
+  function audit(action, ref, detail) {
+    try {
+      if (typeof logAudit === 'function') logAudit(action, 'محاسبة', String(ref || ''), String(detail || ''));
+    } catch (e) { }
+  }
+
+  async function postUnsafe(opts) {
+    var s = stores();
+    if (!opts || !Array.isArray(opts.lines) || !opts.lines.length) throw new Error('journal_empty');
+    var sourceType = String(opts.sourceType || '');
+    var sourceId = String(opts.sourceId || '');
+    if (!sourceType || !sourceId) throw new Error('missing_source');
+    var sourceKey = sourceKeyOf(opts);
+    if (s.meta.some(function (m) { return m && String(m.id) === sourceKey; })) throw new Error('duplicate_posting');
+
+    var date = opts.date || new Date().toISOString();
+    try {
+      if (typeof periodLockDate !== 'undefined' && periodLockDate && typeof isDateLocked === 'function' && isDateLocked(date)) {
+        throw new Error('period_locked');
+      }
+    } catch (e) {
+      if (e && e.message === 'period_locked') throw e;
+    }
+
+    var entryId = uid('je');
+    var lines = [];
+    var totalDebit = 0, totalCredit = 0;
+    opts.lines.forEach(function (line, index) {
+      var debit = decimalToMinor(line && line.debit);
+      var credit = decimalToMinor(line && line.credit);
+      var account = String((line && line.accountCode) || '');
+      if (!account) throw new Error('missing_account');
+      if ((debit > 0 && credit > 0) || (debit <= 0 && credit <= 0)) throw new Error('invalid_journal_line');
+      totalDebit += debit;
+      totalCredit += credit;
+      lines.push({
+        id: uid('jl'), entryId: entryId, lineNo: index + 1, accountCode: account,
+        debit: debit, credit: credit, currency: 'EGP',
+        sourceType: sourceType, sourceId: sourceId
+      });
+    });
+    if (totalDebit === 0 || totalDebit !== totalCredit) throw new Error('unbalanced_journal');
+
+    var entry = {
+      id: entryId, entryNo: entryNoFor(date), date: date,
+      branch: String(opts.branch || 'MAIN'), memo: String(opts.memo || ''),
+      sourceType: sourceType, sourceId: sourceId,
+      operationType: String(opts.operationType || 'post'), sourceKey: sourceKey,
+      status: 'posted', reversalOf: opts.reversalOf || null,
+      createdBy: String(opts.actor || (typeof window.__esActor === 'function' ? window.__esActor() : 'system')),
+      createdAt: new Date().toISOString(),
+      lineIds: lines.map(function (l) { return l.id; })
+    };
+    var glRows = lines.map(function (l) {
+      return {
+        id: uid('gl'), lineId: l.id, entryId: entry.id, entryNo: entry.entryNo,
+        date: entry.date, branch: entry.branch, accountCode: l.accountCode,
+        debit: l.debit, credit: l.credit,
+        sourceType: sourceType, sourceId: sourceId,
+        operationType: entry.operationType, reversalOf: entry.reversalOf
+      };
+    });
+    var meta = { id: sourceKey, entryId: entry.id, kind: 'entry', createdAt: entry.createdAt };
+
+    var jeLen = s.je.length, jlLen = s.jl.length, glLen = s.gl.length, metaLen = s.meta.length;
+    try {
+      s.je.push(entry);
+      lines.forEach(function (l) { s.jl.push(l); });
+      glRows.forEach(function (r) { s.gl.push(r); });
+      s.meta.push(meta);
+      if (typeof saveData === 'function') await saveData();
+      audit('journal_posted', entry.id, sourceKey + ' | ' + entry.entryNo);
+      return entry;
+    } catch (e) {
+      s.je.length = jeLen;
+      s.jl.length = jlLen;
+      s.gl.length = glLen;
+      s.meta.length = metaLen;
+      audit('journal_failed', sourceKey, String((e && e.message) || e));
+      throw e;
+    }
+  }
+
+  // Serialize postings: a failing/interrupted save must never roll back another entry.
+  var postingTail = Promise.resolve();
+  function post(opts) {
+    var run = postingTail.then(function () { return postUnsafe(opts); });
+    postingTail = run.catch(function () { });
+    return run;
+  }
+
+  async function reverse(entryId, reason) {
+    var s = stores();
+    var original = null;
+    s.je.some(function (e) { if (e && String(e.id) === String(entryId)) { original = e; return true; } return false; });
+    if (!original) throw new Error('entry_not_found');
+    var reversalKey = 'reversal:' + original.sourceKey;
+    if (s.meta.some(function (m) { return m && String(m.id) === reversalKey; })) throw new Error('duplicate_posting');
+    var lines = (original.lineIds || []).map(function (id) {
+      var line = null;
+      s.jl.some(function (l) { if (l && l.id === id) { line = l; return true; } return false; });
+      return line;
+    }).filter(Boolean).map(function (l) {
+      return { accountCode: l.accountCode, debit: minorToAmount(l.credit), credit: minorToAmount(l.debit) };
+    });
+    if (!lines.length) throw new Error('entry_lines_missing');
+    return post({
+      date: new Date().toISOString(), branch: original.branch,
+      memo: 'عكس قيد: ' + (original.entryNo || original.id) + (reason ? ' — ' + reason : ''),
+      sourceType: 'reversal', sourceId: String(original.id), operationType: 'reverse',
+      sourceKey: reversalKey, reversalOf: String(original.id), lines: lines
+    });
+  }
+
+  function reconcile() {
+    var s = stores();
+    var issues = [];
+    var byId = {};
+    s.je.forEach(function (e) { if (e && e.id) byId[e.id] = e; });
+    var glDebit = 0, glCredit = 0, jlDebit = 0, jlCredit = 0;
+    s.jl.forEach(function (l) {
+      if (!byId[l.entryId]) issues.push('orphan_line:' + l.id);
+      jlDebit += Number(l.debit) || 0;
+      jlCredit += Number(l.credit) || 0;
+    });
+    s.gl.forEach(function (r) {
+      if (!byId[r.entryId]) issues.push('orphan_gl:' + r.id);
+      var line = null;
+      s.jl.some(function (l) { if (l && l.id === r.lineId) { line = l; return true; } return false; });
+      if (!line || Number(line.debit) !== Number(r.debit) || Number(line.credit) !== Number(r.credit)) {
+        issues.push('gl_line_mismatch:' + r.id);
+      }
+      glDebit += Number(r.debit) || 0;
+      glCredit += Number(r.credit) || 0;
+    });
+    s.je.forEach(function (e) {
+      var d = 0, c = 0;
+      s.jl.forEach(function (l) { if (l && l.entryId === e.id) { d += Number(l.debit) || 0; c += Number(l.credit) || 0; } });
+      if (d !== c || d === 0) issues.push('unbalanced_entry:' + e.id);
+    });
+    var seen = {};
+    s.meta.forEach(function (m) {
+      if (!m || !m.id) return;
+      if (seen[m.id]) issues.push('duplicate_source:' + m.id);
+      seen[m.id] = true;
+    });
+    var ok = issues.length === 0 && glDebit === jlDebit && glCredit === jlCredit && glDebit === glCredit;
+    window.__glReconciled = ok;
+    return {
+      ok: ok, issues: issues,
+      glDebitMinor: glDebit, glCreditMinor: glCredit,
+      journalDebitMinor: jlDebit, journalCreditMinor: jlCredit
+    };
+  }
+
+  function statement(options) {
+    var o = options || {};
+    var s = stores();
+    var match = function (r) {
+      if (!r) return false;
+      if (o.accountCode && r.accountCode !== o.accountCode) return false;
+      if (o.branch && r.branch !== o.branch) return false;
+      if (o.from && String(r.date) < String(o.from)) return false;
+      if (o.to && String(r.date) > String(o.to)) return false;
+      return true;
+    };
+    var rows = s.gl.filter(match).sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
+    var openingMinor = 0;
+    if (o.accountCode && o.from) {
+      s.gl.forEach(function (r) {
+        if (r && r.accountCode === o.accountCode && (!o.branch || r.branch === o.branch) && String(r.date) < String(o.from)) {
+          openingMinor += signedMinor(r);
+        }
+      });
+    }
+    var debitMinor = 0, creditMinor = 0;
+    rows.forEach(function (r) { debitMinor += Number(r.debit) || 0; creditMinor += Number(r.credit) || 0; });
+    var nature = natureOf(o.accountCode);
+    var closingMinor = openingMinor + (nature === 'credit' ? (creditMinor - debitMinor) : (debitMinor - creditMinor));
+    return {
+      accountCode: o.accountCode || null, branch: o.branch || null,
+      from: o.from || null, to: o.to || null, nature: nature,
+      openingMinor: openingMinor, debitMinor: debitMinor, creditMinor: creditMinor, closingMinor: closingMinor,
+      opening: minorToAmount(openingMinor), debit: minorToAmount(debitMinor),
+      credit: minorToAmount(creditMinor), closing: minorToAmount(closingMinor),
+      lines: rows.map(function (r) {
+        return {
+          date: r.date, entryNo: r.entryNo, entryId: r.entryId, lineId: r.lineId,
+          debit: minorToAmount(r.debit), credit: minorToAmount(r.credit),
+          sourceType: r.sourceType, sourceId: r.sourceId, operationType: r.operationType
+        };
+      })
+    };
+  }
+
+  function buildGLTrialBalance() {
+    var s = stores();
+    var byAccount = {};
+    s.gl.forEach(function (r) {
+      if (!r) return;
+      var code = String(r.accountCode || '');
+      var bucket = byAccount[code] || { openingMinor: 0, debitMinor: 0, creditMinor: 0, count: 0 };
+      if (isOpening(r)) bucket.openingMinor += signedMinor(r);
+      else { bucket.debitMinor += Number(r.debit) || 0; bucket.creditMinor += Number(r.credit) || 0; }
+      bucket.count += 1;
+      byAccount[code] = bucket;
+    });
+    var leaves = Object.keys(byAccount).sort().map(function (code) {
+      var b = byAccount[code];
+      var nature = natureOf(code);
+      var closingMinor = b.openingMinor + (nature === 'credit' ? (b.creditMinor - b.debitMinor) : (b.debitMinor - b.creditMinor));
+      return {
+        code: code, name: code, nature: nature, source: 'GL', lines: b.count,
+        opening: minorToAmount(b.openingMinor),
+        debitMovement: minorToAmount(b.debitMinor),
+        creditMovement: minorToAmount(b.creditMinor),
+        closing: minorToAmount(closingMinor),
+        debit: (nature === 'credit') ? (closingMinor < 0 ? minorToAmount(-closingMinor) : 0)
+          : (closingMinor > 0 ? minorToAmount(closingMinor) : 0),
+        credit: (nature === 'credit') ? (closingMinor > 0 ? minorToAmount(closingMinor) : 0)
+          : (closingMinor < 0 ? minorToAmount(-closingMinor) : 0)
+      };
+    });
+    var totalDebitMinor = 0, totalCreditMinor = 0;
+    leaves.forEach(function (l) {
+      totalDebitMinor += decimalToMinor(l.debit);
+      totalCreditMinor += decimalToMinor(l.credit);
+    });
+    var reconciled = window.__glReconciled === true;
+    var difference = minorToAmount(totalDebitMinor - totalCreditMinor);
+    return {
+      source: 'GL', leaves: leaves,
+      totals: {
+        debit: minorToAmount(totalDebitMinor), credit: minorToAmount(totalCreditMinor),
+        difference: difference, explained: 0, unexplained: 0,
+        reconciled: reconciled,
+        balanced: reconciled && totalDebitMinor === totalCreditMinor,
+        note: reconciled ? '' : 'GL غير مطابق للقيود — لا يُعد متوازنًا'
+      }
+    };
+  }
+
+  async function migrate() {
+    var MARK = '__accounting_migration_snapshot_v1__';
+    try { if (localStorage.getItem(MARK)) throw new Error('migration_already_run'); } catch (e) {
+      if (e && e.message === 'migration_already_run') throw e;
+    }
+    var legacyKeys = ['accounts', 'transactions', 'stockMovements', 'openingCapital', 'receiptSeq',
+      'periodLockDate', 'voidLog', 'stocktakeSessions', 'settlementEvents', 'settlementLedger'];
+    var snapshot = {};
+    legacyKeys.forEach(function (k) { try { snapshot[k] = localStorage.getItem(k); } catch (e) { snapshot[k] = null; } });
+    try { localStorage.setItem(MARK, JSON.stringify(snapshot)); } catch (e) { throw new Error('migration_backup_failed'); }
+
+    var s = stores();
+    var seen = {};
+    s.coa.forEach(function (a) { if (a && a.code) seen[String(a.code)] = true; });
+    var added = 0;
+    function add(code, name, type, nature, source, sourceId) {
+      if (seen[code]) return;
+      s.coa.push({
+        id: 'coa-' + code.replace(/[^A-Za-z0-9_-]/g, '_'),
+        code: code, name: name, type: type, nature: nature,
+        parentCode: null, group: type, isControl: true, active: true,
+        source: source, sourceId: String(sourceId || ''),
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+      });
+      seen[code] = true;
+      added += 1;
+    }
+    try {
+      (typeof accounts !== 'undefined' && Array.isArray(accounts) ? accounts : []).forEach(function (a) {
+        if (!a) return;
+        add('ACC-' + a.id, String(a.name || ('حساب ' + a.id)), String(a.type || 'cash'), 'debit', 'legacy-account', a.id);
+      });
+      [
+        ['114-INV', 'المخزون', 'asset', 'debit'],
+        ['115-AR', 'العملاء', 'asset', 'debit'],
+        ['116-MAR', 'التجار', 'asset', 'debit'],
+        ['211-AP', 'الدائنون', 'liability', 'credit'],
+        ['212-PTR', 'الشركاء', 'liability', 'credit'],
+        ['311-CAP', 'رأس المال', 'equity', 'credit'],
+        ['411-SAL', 'المبيعات', 'revenue', 'credit'],
+        ['412-OTH', 'إيرادات أخرى', 'revenue', 'credit'],
+        ['511-COGS', 'تكلفة المبيعات', 'expense', 'debit'],
+        ['521-EXP', 'المصروفات', 'expense', 'debit']
+      ].forEach(function (row) { add(row[0], row[1], row[2], row[3], 'legacy-report', ''); });
+    } catch (e) {
+      throw e;
+    }
+    if (typeof saveData === 'function') await saveData();
+    window.__accountingMigrationCount = added;
+    audit('accounting_migration', MARK, 'coa rows added: ' + added);
+    return added;
+  }
+
+  window.Accounting = {
+    moduleVersion: '1a',
+    decimalToMinor: decimalToMinor,
+    minorToAmount: minorToAmount,
+    post: post,
+    reverse: reverse,
+    reconcile: reconcile,
+    statement: statement,
+    buildGLTrialBalance: buildGLTrialBalance,
+    migrate: migrate,
+    stores: stores
+  };
+  window.__runAccountingMigration = migrate;
+  window.__glReconciled = false;
+  window.__accountingReady = true;
+
+  // Native backups: merge the new stores into the Android JSON payloads.
+  (function hookNativeBackup() {
+    try {
+      var bridge = window.AndroidBridge;
+      function withStores(json) {
+        try {
+          var parsed = JSON.parse(json);
+          GL_KEYS.forEach(function (key) {
+            var raw = null;
+            try { raw = localStorage.getItem(key); } catch (e) { }
+            var value = [];
+            if (raw) { try { value = JSON.parse(raw); } catch (e) { } }
+            parsed[key] = Array.isArray(value) ? value : [];
+          });
+          return JSON.stringify(parsed);
+        } catch (e) { return json; }
+      }
+      if (bridge && bridge.saveAutoBackup && !bridge.__gl1aAutoWrapped) {
+        var originalAuto = bridge.saveAutoBackup.bind(bridge);
+        bridge.saveAutoBackup = function (json) { return originalAuto(withStores(json)); };
+        bridge.__gl1aAutoWrapped = true;
+      }
+      if (bridge && bridge.saveToDriveFolder && !bridge.__gl1aDriveWrapped) {
+        var originalDrive = bridge.saveToDriveFolder.bind(bridge);
+        bridge.saveToDriveFolder = function (json, name) { return originalDrive(withStores(json), name); };
+        bridge.__gl1aDriveWrapped = true;
+      }
+      if (window.__buildBackup && !window.__gl1aBuildWrapped) {
+        var originalBuild = window.__buildBackup;
+        window.__buildBackup = function () {
+          var built = originalBuild();
+          GL_KEYS.forEach(function (key) {
+            var raw = null;
+            try { raw = localStorage.getItem(key); } catch (e) { }
+            var value = [];
+            if (raw) { try { value = JSON.parse(raw); } catch (e) { } }
+            built[key] = Array.isArray(value) ? value : [];
+          });
+          return built;
+        };
+        window.__gl1aBuildWrapped = true;
+      }
+    } catch (e) { }
+  })();
 })();
 </script>
 <script>

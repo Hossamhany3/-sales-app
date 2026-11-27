@@ -33,6 +33,7 @@ n('android-apk/tools/prepare.js');
 n('tools/check-bundle.js');
 n('tools/check-source-scripts.js');
 n('tools/phase1-test.js');
+n('tools/accounting-gl-test.js');
 n('tools/es-trial-test.js');
 n('tools/es-tb-test.js');
 n('tools/ui-responsive-test.js');
