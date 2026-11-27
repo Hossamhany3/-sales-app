@@ -53,10 +53,16 @@ if (pid) {
   }
   if (state) {
     const tb = state.tb || {};
+    const legacy = state.legacyTb || {};
     check('contracts preserved', Number(state.count) > 0, state.count);
-    check('trial balance balanced', tb.balanced === true && Math.abs(Number(tb.difference)) < 0.005,
-      tb.debit + '/' + tb.credit + ' diff=' + tb.difference + ' unexplained=' + tb.unexplained);
-    check('no unexplained difference', Number(tb.unexplained) === 0, tb.unexplained);
+    check('trial balance balanced', tb.balanced === true && Math.abs(Number(tb.difference)) < 0.005
+      && legacy.balanced === true && Math.abs(Number(legacy.difference)) < 0.005
+      && state.glUiActive === true,
+      'GL ' + tb.debit + '/' + tb.credit + ' diff=' + tb.difference
+        + ' | legacy ' + legacy.debit + '/' + legacy.credit + ' diff=' + legacy.difference
+        + ' | GL-UI=' + state.glUiActive);
+    check('no unexplained difference', Number(tb.unexplained) === 0
+      && Number(legacy.unexplained) === 0, tb.unexplained + '/' + legacy.unexplained);
     check('settlement cards css', state.cardCss === true, state.cardCss);
     check('discount admin-only in bundle', state.discountAdminOnly === true, state.discountAdminOnly);
     check('adjustment reason enforced', state.reasonRequired === true, state.reasonRequired);

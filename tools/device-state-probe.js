@@ -27,6 +27,9 @@
       clientWidth: document.documentElement.clientWidth,
       scrollWidth: document.documentElement.scrollWidth
     },
-    tb: window.BusinessLogic.buildTrialBalance().totals
+    tb: window.BusinessLogic.buildTrialBalance().totals,
+    legacyTb: (typeof window.__legacyBuildTrialBalance === 'function'
+      ? window.__legacyBuildTrialBalance() : window.BusinessLogic.buildTrialBalance()).totals,
+    glUiActive: !!(window.__glUiAdapter && window.__glUiAdapter.active === true)
   });
 })()

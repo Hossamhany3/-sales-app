@@ -6461,6 +6461,230 @@ function patchAccountingStores(input) {
   return s;
 }
 
+// المرحلة 1هـ: محوّل توافق يجعل مزوّد الميزان في الواجهة يقرأ من GL فقط،
+// مع الإبقاء على الميزان القديم كمسار احتياطي إذا لم تتحقق بوابة 1د.
+function patchGLTrialBalanceUI(input) {
+  const uiModule = `<script>
+/* accounting-ui-1e: injected by prepare.js; app_fixed.html untouched */
+(function () {
+  'use strict';
+  var A = window.Accounting;
+  var BL = window.BusinessLogic;
+  if (!A || !BL || typeof A.buildGLTrialBalance !== 'function' || typeof BL.buildTrialBalance !== 'function') return;
+
+  var legacyBuild = BL.buildTrialBalance.bind(BL);
+  window.__legacyBuildTrialBalance = legacyBuild;
+  window.__glUiAdapter = { active: false, lastReason: 'not-checked', source: 'pending' };
+
+  function amount(n) {
+    var v = Number(n);
+    return Math.round((isFinite(v) ? v : 0) * 100) / 100;
+  }
+
+  function glForUI() {
+    if (typeof A.reconcileLegacy !== 'function' || typeof A.reconcile !== 'function') return null;
+    var r;
+    try { r = A.reconcileLegacy(); } catch (e) { return null; }
+    if (!r || r.stop !== false || r.balanced !== true || r.glBalanced !== true
+        || r.migrationAllowed !== true || r.unexplained !== 0
+        || (r.issues && r.issues.length)) return null;
+    try { A.reconcile(); } catch (e) { return null; }
+    var s;
+    try { s = A.stores(); } catch (e) { return null; }
+    if (!s || !s.je.length || !s.gl.length) return null;
+    var gl = A.buildGLTrialBalance();
+    if (!gl || !gl.totals || gl.totals.reconciled !== true || gl.totals.balanced !== true
+        || !gl.leaves || !gl.leaves.length) return null;
+    return gl;
+  }
+
+  function accountMeta() {
+    var map = {};
+    try {
+      (A.stores().coa || []).forEach(function (a) {
+        if (a && a.code) map[String(a.code)] = a;
+      });
+    } catch (e) { }
+    return map;
+  }
+
+  function kindOf(code, meta) {
+    var t = String((meta && (meta.type || meta.group)) || '').toLowerCase();
+    if (t === 'cash' || t === 'bank' || t === 'vodafone' || t === 'asset'
+        || /^1/.test(code) || /^ACC-/.test(code)) return 'asset';
+    if (t === 'liability' || /^2/.test(code)) return 'liability';
+    if (t === 'equity' || /^3/.test(code)) return 'equity';
+    if (t === 'revenue' || /^4/.test(code)) return 'revenue';
+    if (t === 'expense' || /^5/.test(code)) return 'expense';
+    return 'other';
+  }
+
+  function groupFor(code, kind) {
+    if (kind === 'asset') return '11';
+    if (kind === 'liability') return '21';
+    if (kind === 'equity') return '31';
+    if (kind === 'revenue') return '41';
+    if (kind === 'expense') return /^511/.test(code) ? '51' : '52';
+    return null;
+  }
+
+  function signed(l, kind) {
+    var d = Number(l.debit) || 0;
+    var c = Number(l.credit) || 0;
+    return (kind === 'liability' || kind === 'equity' || kind === 'revenue') ? (c - d) : (d - c);
+  }
+
+  function toLegacyShape(gl) {
+    var meta = accountMeta();
+    var kinds = {};
+    var leaves = gl.leaves.map(function (l) {
+      var code = String(l.code || '');
+      var m = meta[code] || null;
+      var kind = kindOf(code, m);
+      kinds[code] = kind;
+      return {
+        parent: groupFor(code, kind),
+        code: code,
+        name: (m && m.name) || code,
+        debit: amount(l.debit),
+        credit: amount(l.credit),
+        balance: amount((Number(l.debit) || 0) - (Number(l.credit) || 0)),
+        opening: amount(l.opening),
+        debitMovement: amount(l.debitMovement),
+        creditMovement: amount(l.creditMovement),
+        closing: amount(l.closing),
+        nature: l.nature || (kind === 'liability' || kind === 'equity' || kind === 'revenue' ? 'credit' : 'debit'),
+        source: 'GL',
+        lines: Number(l.lines) || 0
+      };
+    });
+
+    var defs = [
+      ['1', 'الأصول', null], ['11', 'الأصول المتداولة', '1'],
+      ['2', 'الالتزامات', null], ['21', 'الالتزامات المتداولة', '2'],
+      ['3', 'حقوق الملكية', null], ['31', 'رأس المال', '3'],
+      ['4', 'الإيرادات', null], ['41', 'إيرادات النشاط', '4'],
+      ['5', 'المصروفات', null], ['51', 'تكلفة المبيعات', '5'], ['52', 'المصروفات التشغيلية', '5']
+    ];
+    var nodes = {};
+    defs.forEach(function (row) {
+      nodes[row[0]] = {
+        code: row[0], name: row[1], parent: row[2],
+        level: row[2] ? (nodes[row[2]] ? nodes[row[2]].level + 1 : 2) : 1,
+        debit: 0, credit: 0
+      };
+    });
+    leaves.forEach(function (l) {
+      var parent = groupFor(l.code, kinds[l.code]);
+      nodes[l.code] = {
+        code: l.code, name: l.name, parent: parent,
+        level: parent && nodes[parent] ? nodes[parent].level + 1 : 1,
+        debit: l.debit, credit: l.credit
+      };
+    });
+    Object.keys(nodes).sort(function (a, b) { return b.length - a.length; }).forEach(function (code) {
+      var n = nodes[code];
+      if (n.parent && nodes[n.parent]) {
+        nodes[n.parent].debit = amount(nodes[n.parent].debit + n.debit);
+        nodes[n.parent].credit = amount(nodes[n.parent].credit + n.credit);
+      }
+    });
+    var order = [];
+    defs.concat(leaves).forEach(function (row) {
+      var code = Array.isArray(row) ? row[0] : row.code;
+      if (order.indexOf(code) < 0) order.push(code);
+    });
+    var tree = order.map(function (code) { return nodes[code]; }).filter(function (n) {
+      return n && (Math.abs(n.debit) >= 0.005 || Math.abs(n.credit) >= 0.005 || n.level <= 2);
+    });
+
+    var assets = 0, liabilities = 0, capital = 0;
+    var income = { revenue: 0, otherIncome: 0, interest: 0, cogs: 0, expenses: 0, commissions: 0, netProfit: 0 };
+    leaves.forEach(function (l) {
+      var kind = kinds[l.code];
+      var v = signed(l, kind);
+      if (kind === 'asset') assets += v;
+      else if (kind === 'liability') liabilities += v;
+      else if (kind === 'equity') capital += v;
+      else if (kind === 'revenue') {
+        income.revenue += v;
+        if (/^412/.test(l.code)) income.otherIncome += v;
+        if (/^413/.test(l.code)) income.interest += v;
+      } else if (kind === 'expense') {
+        if (/^511/.test(l.code)) income.cogs += v;
+        else income.expenses += v;
+      }
+    });
+    income.revenue = amount(income.revenue);
+    income.otherIncome = amount(income.otherIncome);
+    income.interest = amount(income.interest);
+    income.cogs = amount(income.cogs);
+    income.expenses = amount(income.expenses);
+    income.commissions = 0;
+    income.netProfit = amount(income.revenue - income.cogs - income.expenses - income.commissions);
+
+    var summary = {
+      assets: amount(assets),
+      liabilities: amount(liabilities),
+      capital: amount(capital),
+      netProfit: income.netProfit,
+      difference: amount(gl.totals.difference),
+      explained: 0,
+      unexplained: 0,
+      balanced: gl.totals.balanced === true
+    };
+
+    return {
+      asOf: new Date().toISOString(),
+      source: 'GL',
+      leaves: leaves,
+      tree: tree,
+      explained: 0,
+      unexplained: 0,
+      totals: {
+        debit: amount(gl.totals.debit),
+        credit: amount(gl.totals.credit),
+        difference: amount(gl.totals.difference),
+        explained: 0,
+        unexplained: 0,
+        explainedFully: false,
+        balanced: gl.totals.balanced === true,
+        reconciled: gl.totals.reconciled === true,
+        note: gl.totals.note || ''
+      },
+      summary: summary,
+      income: income
+    };
+  }
+
+  BL.buildTrialBalance = function () {
+    var gl = glForUI();
+    if (!gl) {
+      window.__glUiAdapter.active = false;
+      window.__glUiAdapter.lastReason = 'legacy-fallback';
+      window.__glUiAdapter.source = 'legacy';
+      return legacyBuild();
+    }
+    try {
+      var tb = toLegacyShape(gl);
+      window.__glUiAdapter.active = true;
+      window.__glUiAdapter.lastReason = 'GL';
+      window.__glUiAdapter.source = 'GL';
+      return tb;
+    } catch (e) {
+      window.__glUiAdapter.active = false;
+      window.__glUiAdapter.lastReason = 'adapter-error:' + String((e && e.message) || e);
+      window.__glUiAdapter.source = 'legacy';
+      return legacyBuild();
+    }
+  };
+})();
+</script>`;
+  const at = input.lastIndexOf('</body>');
+  if (at < 0) throw new Error('gl1e body anchor missing');
+  return input.slice(0, at) + uiModule + '\n' + input.slice(at);
+}
+
 html = patchArabonArchive(html);
 html = patchAuditExtras(html);
 html = patchRoles(html);
@@ -6468,6 +6692,7 @@ html = patchAccountsToolbar(html);
 html = patchPhaseOneSecurity(html);
 html = injectPhaseOneRuntime(html);
 html = patchAccountingStores(html);
+html = patchGLTrialBalanceUI(html);
 
 // Harden renderProducts against malformed records
 function replaceAnyEol(str, from, to) {
@@ -6719,6 +6944,11 @@ const checks = [
     && html.indexOf('window.__backfillAccountingGL') !== -1
     && html.indexOf('backfill_blocked:') !== -1
     && html.indexOf('postingPlans: postingPlans') !== -1],
+  ['accounting 1e GL trial balance UI', html.indexOf('/* accounting-ui-1e:') !== -1
+    && html.indexOf('window.__legacyBuildTrialBalance') !== -1
+    && html.indexOf('window.__glUiAdapter') !== -1
+    && html.indexOf("BL.buildTrialBalance = function ()") !== -1
+    && html.indexOf("window.__glUiAdapter.source = 'GL'") !== -1],
 ];
 
 console.log('index.html written: ' + target);

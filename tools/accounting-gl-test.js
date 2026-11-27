@@ -523,7 +523,66 @@ function expectThrow(label, promise, expected) {
   check('bundle native backup hook', html.indexOf('__gl1aAutoWrapped') !== -1);
   check('app_fixed.html untouched by harness', !moduleCode.includes('app_fixed.html ='));
 
-  console.log('\n' + passed + '/' + (passed + failed) + ' accounting 1a/1b/1c checks passed');
+  // ── المرحلة 1هـ: محوّل ميزان الواجهة ──────────────────────────────
+  const uiMarker = '/* accounting-ui-1e:';
+  const uiAt = html.indexOf(uiMarker);
+  check('bundle 1e UI adapter present', uiAt >= 0
+    && html.indexOf('window.__legacyBuildTrialBalance') !== -1
+    && html.indexOf('window.__glUiAdapter') !== -1);
+  if (uiAt >= 0) {
+    const uiOpen = html.lastIndexOf('<script>', uiAt);
+    const uiClose = html.indexOf('</script>', uiAt);
+    const uiCode = html.slice(html.indexOf('>', uiOpen) + 1, uiClose);
+    context.BusinessLogic.buildTrialBalance = function () {
+      return {
+        source: 'legacy', leaves: [], tree: [],
+        totals: { debit: 1, credit: 1, difference: 0, explained: 0, unexplained: 0, balanced: true },
+        summary: { assets: 0, liabilities: 0, capital: 0, netProfit: 0 }
+      };
+    };
+    vm.runInContext(uiCode, context, { filename: 'accounting-ui-1e.js' });
+
+    await A.post({
+      sourceType: 'sale', sourceId: 'UI-1', operationType: 'cash',
+      lines: [
+        { accountCode: 'ACC-1', debit: '10', credit: 0 },
+        { accountCode: '411-SAL', debit: 0, credit: '10' }
+      ]
+    });
+    const originalReconLegacy = A.reconcileLegacy;
+    const originalReconcile = A.reconcile;
+    A.reconcileLegacy = function () {
+      return { stop: false, balanced: true, glBalanced: true,
+        migrationAllowed: true, unexplained: 0, issues: [] };
+    };
+    A.reconcile = function () { context.__glReconciled = true; return { ok: true, issues: [] }; };
+
+    const uiTb = context.BusinessLogic.buildTrialBalance();
+    check('1e UI balance reads GL only', uiTb.source === 'GL'
+      && context.__glUiAdapter.active === true && context.__glUiAdapter.source === 'GL'
+      && uiTb.totals.reconciled === true && uiTb.totals.balanced === true
+      && uiTb.totals.explained === 0 && uiTb.totals.unexplained === 0
+      && uiTb.leaves.length > 0, JSON.stringify({ reason: context.__glUiAdapter.lastReason, totals: uiTb.totals }));
+    check('1e adapter keeps legacy report shape', Array.isArray(uiTb.tree)
+      && uiTb.tree.some(function (n) { return n.level === 1; })
+      && uiTb.leaves.every(function (l) {
+        return typeof l.name === 'string' && typeof l.balance === 'number' && !!l.source;
+      })
+      && !!uiTb.summary && typeof uiTb.summary.netProfit === 'number'
+      && typeof uiTb.income.netProfit === 'number');
+
+    A.reconcileLegacy = function () {
+      return { stop: true, balanced: false, glBalanced: false,
+        migrationAllowed: false, unexplained: 1, issues: [{ code: 'STOP' }] };
+    };
+    const fallbackTb = context.BusinessLogic.buildTrialBalance();
+    check('1e adapter falls back when GL gate fails', fallbackTb.source === 'legacy'
+      && context.__glUiAdapter.active === false && context.__glUiAdapter.source === 'legacy');
+    A.reconcileLegacy = originalReconLegacy;
+    A.reconcile = originalReconcile;
+  }
+
+  console.log('\n' + passed + '/' + (passed + failed) + ' accounting 1a/1b/1c/1d/1e checks passed');
   process.exit(failed ? 1 : 0);
 })().catch(function (error) {
   console.error(error && error.stack || error);
