@@ -40,23 +40,60 @@ let journalLines = [];
 let generalLedger = [];
 let glMeta = [];
 let accounts = [{ id: 1, name: 'نقدية', type: 'cash', balance: 100 }];
+let transactions = [];
 let periodLockDate = null;
 let saveFailures = 0;
+let saveCalls = 0;
+let auditRows = [];
+let txSeq = 0;
 function saveData() {
+  saveCalls += 1;
   if (saveFailures > 0) { saveFailures -= 1; throw new Error('idb_fail'); }
   return Promise.resolve();
 }
-function logAudit() {}
+function logAudit(action, area, ref, detail) {
+  auditRows.push({ action: action, area: area, ref: ref, detail: detail });
+}
 function isDateLocked() { return false; }
 function __setSaveFailures(n) { saveFailures = n; }
+function __transactions() { return transactions; }
+function __auditRows() { return auditRows; }
 function __resetStores() {
   chartOfAccounts.length = 0;
   journalEntries.length = 0;
   journalLines.length = 0;
   generalLedger.length = 0;
   glMeta.length = 0;
+  transactions.length = 0;
+  auditRows.length = 0;
   window.__glReconciled = false;
 }
+window.BusinessLogic = {
+  genId: function () { txSeq += 1; return 'tx-' + txSeq; },
+  postTransaction: function (o) {
+    var amt = parseFloat(o && o.amount);
+    if (!isFinite(amt) || amt <= 0) return null;
+    var txn = {
+      id: this.genId(),
+      type: (o && o.type) || '',
+      amount: amt,
+      accountId: o && o.accountId,
+      merchantId: o && o.merchantId,
+      instId: o && o.instId,
+      arabonId: o && o.arabonId,
+      partnerId: o && o.partnerId,
+      toAccountId: o && o.toAccountId,
+      fromAccountId: o && o.fromAccountId,
+      notes: (o && o.notes) || '',
+      sourceType: (o && o.sourceType) || '',
+      sourceId: (o && o.sourceId) || '',
+      operationType: (o && o.operationType) || '',
+      date: (o && o.date) || new Date().toISOString()
+    };
+    transactions.push(txn);
+    return txn;
+  }
+};
 `, context);
 
 vm.runInContext(moduleCode, context);
@@ -190,6 +227,83 @@ function expectThrow(label, promise, expected) {
     && A.stores().meta.some(function (m) { return m.id === 'sale|C-ok|cash'; })
     && !A.stores().meta.some(function (m) { return m.id === 'sale|C-fail|cash'; }));
 
+  // ── المرحلة 1ب: BusinessLogic.postTransaction bridge ───────────────
+  context.__resetStores();
+  const pt = function (o) { return context.BusinessLogic.postTransaction(o); };
+  const date1b = '2026-03-01T10:00:00.000Z';
+
+  const sale1b = pt({
+    type: 'sale_cash', amount: '100.00', accountId: 7, qty: 2, unitCost: '40.00',
+    discount: 0, notes: 'بيع نقدي', sourceType: 'sale_cash', sourceId: 'BL-S1',
+    operationType: 'create', date: date1b
+  });
+  check('bridge preserves transaction return shape', !!sale1b
+    && context.__transactions()[0] === sale1b
+    && JSON.stringify(sale1b).indexOf('journalEntryIds') === -1);
+  check('sale posts revenue and COGS', A.stores().je.length === 2 && A.stores().gl.length === 4
+    && A.stores().gl.some(function (r) { return r.accountCode === '411-SAL' && r.credit === 10000; })
+    && A.stores().gl.some(function (r) { return r.accountCode === '511-COGS' && r.debit === 8000; })
+    && A.stores().gl.some(function (r) { return r.accountCode === '114-INV' && r.credit === 8000; }));
+  check('sale bridge journals balanced', A.reconcile().ok && A.stores().gl.every(function (r) {
+    return Number.isInteger(r.debit) && Number.isInteger(r.credit);
+  }));
+  await context.saveData();
+
+  pt({ type: 'purchase', amount: '250.50', accountId: 7, sourceType: 'purchase',
+    sourceId: 'BL-P1', operationType: 'create', date: date1b });
+  pt({ type: 'expense', amount: '12.34', accountId: 7, sourceType: 'expense',
+    sourceId: 'BL-E1', operationType: 'create', date: date1b });
+  pt({ type: 'income', amount: '50.00', accountId: 7, sourceType: 'income',
+    sourceId: 'BL-I1', operationType: 'create', date: date1b });
+  pt({ type: 'payment_in', amount: '30.75', accountId: 7, merchantId: 3,
+    sourceType: 'merchant_payment', sourceId: 'BL-R1', operationType: 'create', date: date1b });
+  pt({ type: 'payment_out', amount: '10.25', accountId: 7, merchantId: 3,
+    sourceType: 'merchant_payment_out', sourceId: 'BL-O1', operationType: 'create', date: date1b });
+  check('purchase/expense/receipt/payment posted', A.stores().je.length === 7 && A.stores().gl.length === 14);
+  check('pattern account mapping', ['114-INV', '521-EXP', '412-OTH', '116-MAR', '211-AP'].every(function (code) {
+    return A.stores().gl.some(function (r) { return r.accountCode === code; });
+  }));
+  check('pattern journals balanced', A.reconcile().ok);
+  await context.saveData();
+
+  pt({ type: 'transfer_out', amount: '20.00', accountId: 7, fromAccountId: 7, toAccountId: 9,
+    sourceType: 'transfer', sourceId: 'BL-T1', operationType: 'out', date: date1b });
+  pt({ type: 'transfer_in', amount: '20.00', accountId: 9, fromAccountId: 7, toAccountId: 9,
+    sourceType: 'transfer', sourceId: 'BL-T1', operationType: 'in', date: date1b });
+  check('transfer posts one balanced journal', A.stores().je.length === 8
+    && A.stores().gl.some(function (r) { return r.accountCode === 'ACC-9' && r.debit === 2000; })
+    && A.stores().gl.some(function (r) { return r.accountCode === 'ACC-7' && r.credit === 2000; })
+    && context.__auditRows().some(function (a) { return a.action === 'journal_skipped' && /transfer_in/.test(a.detail); }));
+  await context.saveData();
+
+  const jeBeforeDup = A.stores().je.length;
+  const txBeforeDup = context.__transactions().length;
+  const duplicate1b = pt({
+    type: 'sale_cash', amount: '100.00', accountId: 7, qty: 2, unitCost: '40.00',
+    sourceType: 'sale_cash', sourceId: 'BL-S1', operationType: 'create', date: date1b
+  });
+  check('bridge duplicate rejected without partial rows', duplicate1b === null
+    && A.stores().je.length === jeBeforeDup
+    && context.__transactions().length === txBeforeDup);
+
+  const glBeforeBridgeFail = A.stores().gl.length;
+  const txBeforeBridgeFail = context.__transactions().length;
+  context.__setSaveFailures(1);
+  pt({ type: 'expense', amount: '5.00', accountId: 7, sourceType: 'expense',
+    sourceId: 'BL-F1', operationType: 'create', date: date1b });
+  await expectThrow('bridge save failure surfaced', context.saveData(), 'idb_fail');
+  check('bridge save failure rolls back journal and source txn', A.stores().gl.length === glBeforeBridgeFail
+    && context.__transactions().length === txBeforeBridgeFail
+    && !A.stores().meta.some(function (m) { return m.id === 'expense|BL-F1|create|expense'; }),
+    JSON.stringify({ gl: A.stores().gl.length, expectedGl: glBeforeBridgeFail,
+      tx: context.__transactions().length, expectedTx: txBeforeBridgeFail,
+      meta: A.stores().meta.map(function (m) { return m.id; }) }));
+  check('all bridge journals reconcile', A.reconcile().ok);
+
+  check('bundle 1b bridge markers', html.indexOf('window.BusinessLogic.__gl1aPostWrapped') !== -1
+    && html.indexOf('function journalPlansFor') !== -1
+    && /qty: q,\r?\n\s*date: txnDate/.test(html));
+
   context.__resetStores();
   const added = await A.migrate();
   check('migration is additive with backup marker', added >= 10
@@ -203,7 +317,7 @@ function expectThrow(label, promise, expected) {
   check('bundle native backup hook', html.indexOf('__gl1aAutoWrapped') !== -1);
   check('app_fixed.html untouched by harness', !moduleCode.includes('app_fixed.html ='));
 
-  console.log('\n' + passed + '/' + (passed + failed) + ' accounting 1a checks passed');
+  console.log('\n' + passed + '/' + (passed + failed) + ' accounting 1a/1b checks passed');
   process.exit(failed ? 1 : 0);
 })().catch(function (error) {
   console.error(error && error.stack || error);

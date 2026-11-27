@@ -5050,6 +5050,7 @@ body.employee-mode [onclick^="removeIncomeCategory("] { display: none !important
                 discount: discountTotal,
                 sourceType: 'sale_cash', sourceId: sourceId, operationType: 'create',
                 unitCost: this.stockUnitCost(p),
+                qty: q,
                 date: txnDate
             });
             if (!txn) return { success: false, reason: 'transaction_failed' };
@@ -24899,7 +24900,7 @@ const backup = {
     } catch (e) { }
   }
 
-  async function postUnsafe(opts) {
+  function commitEntry(opts) {
     var s = stores();
     if (!opts || !Array.isArray(opts.lines) || !opts.lines.length) throw new Error('journal_empty');
     var sourceType = String(opts.sourceType || '');
@@ -24957,21 +24958,54 @@ const backup = {
     });
     var meta = { id: sourceKey, entryId: entry.id, kind: 'entry', createdAt: entry.createdAt };
 
-    var jeLen = s.je.length, jlLen = s.jl.length, glLen = s.gl.length, metaLen = s.meta.length;
+    var marks = { je: s.je.length, jl: s.jl.length, gl: s.gl.length, meta: s.meta.length };
+    s.je.push(entry);
+    lines.forEach(function (l) { s.jl.push(l); });
+    glRows.forEach(function (r) { s.gl.push(r); });
+    s.meta.push(meta);
+    return {
+      entry: entry, stores: s, marks: marks, sourceKey: sourceKey,
+      lineIds: lines.map(function (l) { return l.id; }),
+      glIds: glRows.map(function (r) { return r.id; })
+    };
+  }
+
+  function removeById(array, key, id) {
+    if (!Array.isArray(array)) return;
+    for (var i = array.length - 1; i >= 0; i -= 1) {
+      if (array[i] && String(array[i][key]) === String(id)) array.splice(i, 1);
+    }
+  }
+
+  function rollbackEntry(result) {
+    if (!result) return;
+    var s = result.stores;
+    if (!s) return;
+    removeById(s.je, 'id', result.entry.id);
+    (result.lineIds || []).forEach(function (id) { removeById(s.jl, 'id', id); });
+    (result.glIds || []).forEach(function (id) { removeById(s.gl, 'id', id); });
+    removeById(s.meta, 'id', result.sourceKey);
+  }
+
+  function auditCommitFailure(opts, error) {
+    audit('journal_failed', sourceKeyOf(opts || {}), String((error && error.message) || error));
+  }
+
+  async function postUnsafe(opts) {
+    var result;
     try {
-      s.je.push(entry);
-      lines.forEach(function (l) { s.jl.push(l); });
-      glRows.forEach(function (r) { s.gl.push(r); });
-      s.meta.push(meta);
-      if (typeof saveData === 'function') await saveData();
-      audit('journal_posted', entry.id, sourceKey + ' | ' + entry.entryNo);
-      return entry;
+      result = commitEntry(opts);
     } catch (e) {
-      s.je.length = jeLen;
-      s.jl.length = jlLen;
-      s.gl.length = glLen;
-      s.meta.length = metaLen;
-      audit('journal_failed', sourceKey, String((e && e.message) || e));
+      auditCommitFailure(opts, e);
+      throw e;
+    }
+    try {
+      if (typeof saveData === 'function') await saveData();
+      audit('journal_posted', result.entry.id, result.entry.sourceKey + ' | ' + result.entry.entryNo);
+      return result.entry;
+    } catch (e) {
+      rollbackEntry(result);
+      audit('journal_failed', result.entry.sourceKey, String((e && e.message) || e));
       throw e;
     }
   }
@@ -24982,6 +25016,221 @@ const backup = {
     var run = postingTail.then(function () { return postUnsafe(opts); });
     postingTail = run.catch(function () { });
     return run;
+  }
+
+  /* ── المرحلة 1ب: ربط postTransaction المتزامن بالدفتر ────────────── */
+  var pendingSync = [];
+
+  function legacyAccountCode(id) {
+    if (id === null || id === undefined || id === '') return '';
+    return 'ACC-' + String(id);
+  }
+
+  function txnExists(txnId) {
+    if (!txnId) return true;
+    try {
+      if (typeof transactions === 'undefined' || !Array.isArray(transactions)) return true;
+      return transactions.some(function (t) { return t && String(t.id) === txnId; });
+    } catch (e) { return true; }
+  }
+
+  function removeTransaction(txnId) {
+    try {
+      if (typeof transactions === 'undefined' || !Array.isArray(transactions) || !txnId) return;
+      var i = transactions.findIndex(function (t) { return t && String(t.id) === txnId; });
+      if (i >= 0) transactions.splice(i, 1);
+    } catch (e) { }
+  }
+
+  function discardPending(item, removeTxn) {
+    rollbackEntry(item.result);
+    if (removeTxn) removeTransaction(item.txnId);
+    audit('journal_discarded', item.sourceKey, 'save failed or source transaction removed');
+  }
+
+  function scrubPending() {
+    var keep = [];
+    pendingSync.forEach(function (item) {
+      if (txnExists(item.txnId)) keep.push(item);
+      else discardPending(item, false);
+    });
+    pendingSync = keep;
+  }
+
+  function clearPending() {
+    pendingSync.length = 0;
+  }
+
+  function rollbackAllPending() {
+    var list = pendingSync.slice();
+    pendingSync.length = 0;
+    var txnIds = {};
+    list.forEach(function (item) {
+      if (item.txnId) txnIds[item.txnId] = true;
+      discardPending(item, false);
+    });
+    Object.keys(txnIds).forEach(removeTransaction);
+  }
+
+  function rollbackPendingForTxn(txnId) {
+    var keep = [];
+    pendingSync.forEach(function (item) {
+      if (item.txnId === String(txnId)) discardPending(item, false);
+      else keep.push(item);
+    });
+    pendingSync = keep;
+  }
+
+  function postSync(opts) {
+    var result;
+    try {
+      result = commitEntry(opts);
+    } catch (e) {
+      auditCommitFailure(opts, e);
+      throw e;
+    }
+    pendingSync.push({
+      entryId: result.entry.id,
+      txnId: String((opts && opts.transactionId) || ''),
+      result: result,
+      sourceKey: result.entry.sourceKey,
+      entryNo: result.entry.entryNo
+    });
+    audit('journal_posted_sync', result.entry.id, result.entry.sourceKey + ' | ' + result.entry.entryNo);
+    return result.entry;
+  }
+
+  // saveData writes every store in one IDB transaction. Wrapping it lets the
+  // synchronous bridge share that atomic save and roll back if it fails.
+  (function hookSaveData() {
+    try {
+      var original = window.saveData;
+      if (typeof original !== 'function' || original.__gl1aSyncWrapped) return;
+      var wrapped = async function () {
+        scrubPending();
+        try {
+          var out = await original.apply(this, arguments);
+          clearPending();
+          return out;
+        } catch (e) {
+          rollbackAllPending();
+          audit('journal_failed', 'sync-save', String((e && e.message) || e));
+          throw e;
+        }
+      };
+      wrapped.__gl1aSyncWrapped = true;
+      window.saveData = wrapped;
+    } catch (e) { }
+  })();
+
+  function journalPlansFor(o, txn) {
+    o = o || {};
+    txn = txn || {};
+    var type = String(o.type || txn.type || '');
+    var sourceType = String(txn.sourceType || o.sourceType || '');
+    var sourceId = String(txn.sourceId || o.sourceId || '');
+    var operationType = String(txn.operationType || o.operationType || 'create');
+    if (!sourceType || !sourceId) {
+      audit('journal_skipped', txn.id || sourceId, 'missing_source');
+      return [];
+    }
+    var amount = txn.amount;
+    var cash = legacyAccountCode(txn.accountId !== undefined ? txn.accountId : o.accountId);
+    var baseKey = sourceType + '|' + sourceId + '|' + operationType;
+    var plans = [];
+
+    function add(tag, lines) {
+      plans.push({
+        sourceType: sourceType, sourceId: sourceId, operationType: operationType,
+        sourceKey: baseKey + '|' + tag, lines: lines, tag: tag
+      });
+    }
+    function line(accountCode, debit, credit) {
+      return { accountCode: accountCode, debit: debit, credit: credit };
+    }
+
+    if (type === 'transfer_in') {
+      // The matching transfer_out already carries both balanced legs.
+      audit('journal_skipped', sourceKeyOf({ sourceType: sourceType, sourceId: sourceId, operationType: operationType }),
+        'transfer_in is the mirror leg of transfer_out');
+      return [];
+    }
+
+    if (!cash) {
+      audit('journal_skipped', baseKey, 'missing_legacy_account');
+      return [];
+    }
+
+    switch (type) {
+      case 'sale_cash':
+        add('revenue', [line(cash, amount, 0), line('411-SAL', 0, amount)]);
+        // qty is supplied by the generated sellCash call; unitCost may carry
+        // more than two decimals, in which case COGS is left for Phase 1ج.
+        var qty = parseInt(o.qty, 10);
+        var unitMinor = null;
+        try { unitMinor = decimalToMinor(o.unitCost); } catch (e) { unitMinor = null; }
+        if (qty > 0 && unitMinor !== null && unitMinor > 0) {
+          add('cogs', [
+            line('511-COGS', minorToAmount(unitMinor * qty), 0),
+            line('114-INV', 0, minorToAmount(unitMinor * qty))
+          ]);
+        }
+        break;
+      case 'purchase':
+        if (sourceType === 'opening_stock') {
+          add('opening', [line('114-INV', amount, 0), line('311-CAP', 0, amount)]);
+        } else {
+          add('purchase', [line('114-INV', amount, 0), line(cash, 0, amount)]);
+        }
+        break;
+      case 'income':
+        add('income', [line(cash, amount, 0), line('412-OTH', 0, amount)]);
+        break;
+      case 'expense':
+        add('expense', [line('521-EXP', amount, 0), line(cash, 0, amount)]);
+        break;
+      case 'payment_in':
+        var customerDebt = txn.instId || o.instId || txn.arabonId || o.arabonId;
+        var receivable = customerDebt ? '115-AR'
+          : (txn.merchantId || o.merchantId ? '116-MAR' : '115-AR');
+        add('receipt', [line(cash, amount, 0), line(receivable, 0, amount)]);
+        break;
+      case 'payment_out':
+        var settled = txn.merchantId || o.merchantId ? '211-AP' : '521-EXP';
+        add('payment', [line(settled, amount, 0), line(cash, 0, amount)]);
+        break;
+      case 'transfer_out':
+        var to = legacyAccountCode(txn.toAccountId !== undefined ? txn.toAccountId : o.toAccountId);
+        var from = legacyAccountCode(txn.fromAccountId !== undefined ? txn.fromAccountId : o.fromAccountId) || cash;
+        if (!to) {
+          audit('journal_skipped', baseKey, 'missing_transfer_destination');
+          return [];
+        }
+        add('transfer', [line(to, amount, 0), line(from, 0, amount)]);
+        break;
+      case 'sale_return':
+        add('return', [line('411-SAL', amount, 0), line(cash, 0, amount)]);
+        break;
+      case 'purchase_return':
+        add('return', [line(cash, amount, 0), line('114-INV', 0, amount)]);
+        break;
+      case 'stocktake_shortage':
+        add('shortage', [line('521-EXP', amount, 0), line('114-INV', 0, amount)]);
+        break;
+      case 'stocktake_surplus':
+        add('surplus', [line('114-INV', amount, 0), line('412-OTH', 0, amount)]);
+        break;
+      case 'partner_deposit':
+        add('deposit', [line(cash, amount, 0), line('212-PTR', 0, amount)]);
+        break;
+      case 'partner_withdrawal':
+        add('withdrawal', [line('212-PTR', amount, 0), line(cash, 0, amount)]);
+        break;
+      default:
+        audit('journal_skipped', baseKey, 'unmapped_operation:' + type);
+        return [];
+    }
+    return plans;
   }
 
   async function reverse(entryId, reason) {
@@ -25246,6 +25495,56 @@ const backup = {
         };
         window.__gl1aBuildWrapped = true;
       }
+    } catch (e) { }
+  })();
+
+  // المرحلة 1ب: كل قيد يُنشأ عبر postTransaction يحصل على قيد مزدوج فورًا.
+  // نُغلّف الدالة بعد وجود غلاف التدقيق القديم، فلا نفقد أثر post_failed.
+  (function wrapBusinessPostTransaction() {
+    try {
+      if (!window.BusinessLogic || typeof window.BusinessLogic.postTransaction !== 'function') return;
+      if (window.BusinessLogic.__gl1aPostWrapped) return;
+      var bl = window.BusinessLogic;
+      var orig = bl.postTransaction.bind(bl);
+      bl.postTransaction = function (o) {
+        var txn = orig(o);
+        if (!txn) return txn;
+        var ids = [];
+        try {
+          var plans = journalPlansFor(o, txn);
+          for (var i = 0; i < plans.length; i += 1) {
+            var plan = plans[i];
+            var entry = postSync({
+              sourceType: plan.sourceType,
+              sourceId: plan.sourceId,
+              operationType: plan.operationType,
+              sourceKey: plan.sourceKey,
+              date: txn.date || (o && o.date) || new Date().toISOString(),
+              branch: (o && o.branch) || 'MAIN',
+              memo: (txn.notes || '') + (plan.tag ? ' [' + plan.tag + ']' : ''),
+              actor: txn.employeeId || (typeof window.__esActor === 'function' ? window.__esActor() : 'system'),
+              lines: plan.lines,
+              transactionId: txn.id
+            });
+            ids.push(entry.id);
+          }
+        } catch (e) {
+          rollbackPendingForTxn(txn.id);
+          removeTransaction(txn.id);
+          audit('journal_failed', (o && o.sourceId) || txn.id, String((e && e.message) || e));
+          try {
+            if (typeof logAudit === 'function') {
+              logAudit('post_failed', 'محاسبة', (o && o.sourceType) || '', 'فشل القيد: ' + String((e && e.message) || e));
+            }
+          } catch (x) { }
+          return null;
+        }
+        try {
+          Object.defineProperty(txn, 'journalEntryIds', { value: ids, enumerable: false, configurable: true });
+        } catch (e) { }
+        return txn;
+      };
+      bl.__gl1aPostWrapped = true;
     } catch (e) { }
   })();
 })();
