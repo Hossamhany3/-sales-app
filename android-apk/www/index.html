@@ -2004,8 +2004,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 </div>
                 <select id="msSort" onchange="renderMerchantSales()" class="ms-sort-select">
                     <option value="name">👤 الاسم</option>
-                    <option value="debt-desc">💳 المديونية (الأعلى)</option>
-                    <option value="debt-asc">💳 المديونية (الأقل)</option>
+                    <option value="debt-desc">💳 المبالغ عليهم (الأعلى)</option>
+                    <option value="debt-asc">💳 المبالغ عليهم (الأقل)</option>
                     <option value="count-desc">📦 عدد الأصناف (الأكثر)</option>
                 </select>
             </div>
@@ -17624,8 +17624,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         let phone = m.phone.replace(/^0/, '20').replace(/[^0-9]/g, '');
         if (!phone) { showToast('رقم الهاتف غير متاح', 'error'); return; }
         let bal = calcMerchantBalance(merchantId);
-        let balLabel = bal.balance > 0 ? 'المديونية' : (bal.balance < 0 ? 'زيادة لصالحه' : 'الرصيد');
-        let msg = 'كشف حساب ' + m.name + '\n' + balLabel + ': ' + bal.balance.toFixed(2) + ' ج\nاجمالي المبيعات: ' + bal.totalSales.toFixed(2) + ' ج\nاجمالي المشتريات: ' + bal.totalPurchases.toFixed(2) + ' ج\nمدفوعات منه: ' + bal.totalPayments.toFixed(2) + ' ج\nمدفوعات له: ' + bal.totalPaymentsOut.toFixed(2) + ' ج';
+        let balLabel = bal.balance > 0 ? 'عليه مبلغ' : (bal.balance < 0 ? 'له مبلغ' : 'الرصيد');
+        let msg = 'كشف حساب ' + m.name + '\n' + balLabel + ': ' + Math.abs(bal.balance).toFixed(2) + ' ج\nاجمالي المبيعات: ' + bal.totalSales.toFixed(2) + ' ج\nاجمالي المشتريات: ' + bal.totalPurchases.toFixed(2) + ' ج\nمدفوعات منه: ' + bal.totalPayments.toFixed(2) + ' ج\nمدفوعات له: ' + bal.totalPaymentsOut.toFixed(2) + ' ج';
         const waPhone = String(phone || '').replace(/\D/g, '');
 if (!waPhone) { showToast('رقم هاتف غير صحيح', 'error'); return; }
 window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_blank');
@@ -18186,7 +18186,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
         });
         document.getElementById('msSummary').innerHTML =
             '<div class="ms-summary-card primary"><div>🏪 التجار</div><div class="value">' + list.length + '</div></div>' +
-            '<div class="ms-summary-card danger"><div>💳 إجمالي المديونية</div><div class="value">' + totalDebt.toFixed(2) + ' ج</div></div>' +
+            '<div class="ms-summary-card danger"><div>💳 إجمالي المبالغ عليهم</div><div class="value">' + totalDebt.toFixed(2) + ' ج</div></div>' +
             '<div class="ms-summary-card success"><div>✅ تم تحصيله</div><div class="value">' + totalPayments.toFixed(2) + ' ج</div></div>' +
             '<div class="ms-summary-card info"><div>📥 مشتريات من تجار</div><div class="value">' + totalPurchases.toFixed(2) + ' ج</div></div>';
 
@@ -18200,7 +18200,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             let b = (s.totalSales + s.totalPaymentsOut) - (s.totalPayments + s.totalPurchases);
             let balColor = b > 0 ? 'var(--danger)' : (b < 0 ? 'var(--success)' : 'var(--text-muted)');
             let balBg = b > 0 ? 'var(--danger-light)' : (b < 0 ? 'var(--success-light)' : 'var(--background)');
-            let balLabel = b > 0 ? 'متبقي: ' + b.toFixed(2) : (b < 0 ? 'زيادة: ' + Math.abs(b).toFixed(2) : 'مسدد');
+            let balLabel = b > 0 ? 'عليه مبلغ: ' + b.toFixed(2) : (b < 0 ? 'له مبلغ: ' + Math.abs(b).toFixed(2) : 'مسدد');
             html += '<div class="card" style="cursor:pointer;border-right:4px solid ' + (b > 0 ? 'var(--danger)' : 'var(--success)') + ';padding:10px 14px;margin-bottom:8px;" onclick="window.showMerchantPage(' + merchantId + ')">';
             html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">';
             html += '<div style="min-width:0;flex:1;">';
@@ -18290,7 +18290,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
                     '<td style="padding:8px 4px; border-bottom:1px solid #f1f5f9; color:#dc2626; font-weight:bold;">' + (r.credit ? r.credit.toFixed(2) + ' ج' : '—') + '</td></tr>';
             }).join('');
             let balColor = bal.balance > 0 ? '#ef4444' : (bal.balance < 0 ? '#059669' : '#0f172a');
-            let balLabel = bal.balance > 0 ? 'مديونية' : (bal.balance < 0 ? 'زيادة' : 'مسدد');
+            let balLabel = bal.balance > 0 ? 'عليه مبلغ' : (bal.balance < 0 ? 'له مبلغ' : 'مسدد');
             let htmlContent = '' +
                 '<div style="font-family:\'Segoe UI\',Tahoma,Arial,sans-serif; direction:rtl; padding:24px; background:#f8fafc; color:#0f172a; max-width:780px; margin:auto; box-sizing:border-box;">' +
                     '<div style="text-align:center; margin-bottom:24px;">' +
@@ -18310,7 +18310,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
                             '<th style="padding:10px 8px;">التاريخ</th><th style="padding:10px 8px;">البيان</th><th style="padding:10px 8px;">مدين (عليه)</th><th style="padding:10px 8px;">دائن (له)</th>' +
                         '</tr></thead><tbody>' + rowsHtml + '</tbody></table>' +
                     '<div style="margin-top:20px;padding:14px;background:' + (bal.balance > 0 ? 'var(--danger-light)' : 'var(--success-light)') + ';border-radius:10px;border:2px solid ' + balColor + ';text-align:center;">' +
-                        '<span style="font-size:1.1rem;font-weight:bold;color:' + balColor + ';">' + balLabel + ': ' + bal.balance.toFixed(2) + ' ج</span>' +
+                        '<span style="font-size:1.1rem;font-weight:bold;color:' + balColor + ';">' + balLabel + ': ' + Math.abs(bal.balance).toFixed(2) + ' ج</span>' +
                     '</div>' +
                     '<div style="text-align:center;margin-top:24px;padding-top:16px;border-top:1px solid #cbd5e1;color:#94a3b8;font-size:0.82rem;">' +
                         'تم إنشاء هذا المستند آلياً — إدارة المشروع' +
