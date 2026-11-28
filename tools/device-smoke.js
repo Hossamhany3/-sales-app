@@ -85,6 +85,15 @@ if (pid) {
     check('bank reconciliation available', state.bankReconciliation === true, state.bankReconciliation);
     check('trial balance report available', state.trialBalanceReport === true, state.trialBalanceReport);
     check('backup/restore available', state.backups === true, state.backups);
+    const a11y = state.a11y || {};
+    check('RTL document unified', a11y.css === true && a11y.dir === 'rtl' && a11y.lang === 'ar',
+      JSON.stringify({ css: a11y.css, dir: a11y.dir, lang: a11y.lang }));
+    check('screen-reader labels complete', a11y.ready === true && Number(a11y.unnamed) === 0,
+      JSON.stringify({ ready: a11y.ready, unnamed: a11y.unnamed, visible: a11y.visible, error: a11y.error }));
+    check('touch targets at least 44px', Number(a11y.minTap) >= 44,
+      a11y.minTap + 'px over ' + a11y.visible + ' controls');
+    check('toast/save/sync messages announced', a11y.toastLive === true,
+      JSON.stringify({ toastLive: a11y.toastLive, ready: a11y.ready }));
     const vp = state.viewport || {};
     check('no horizontal overflow', Number(vp.scrollWidth) <= Number(vp.clientWidth) + 2,
       vp.scrollWidth + '/' + vp.clientWidth);

@@ -32,7 +32,8 @@ compactSelectors.forEach(sel => {
 const heights = ['.es-settle-card', '.es-mini-card', '.btn-sm', '.btn-collect', '.es-action-cards button', '.es-close-card']
   .map(sel => ({ sel, h: px(decl(sel, 'min-height')) }));
 const tallest = heights.reduce((a, b) => (b.h > a.h ? b : a), { sel: '', h: 0 });
-check('compact heights <= 44px', tallest.h > 0 && tallest.h <= 44, tallest.sel + '=' + tallest.h + 'px');
+check('compact heights 44px touch targets', tallest.h >= 44 && tallest.h <= 56, tallest.sel + '=' + tallest.h + 'px');
+check('all compact controls >= 44px', heights.every(h => h.h >= 44), heights.map(h => h.sel + '=' + h.h).join(', '));
 
 const fontMax = Math.max(
   remMax(decl('.es-card .val', 'font-size')),

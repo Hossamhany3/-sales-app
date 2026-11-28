@@ -4,6 +4,32 @@
   var arr = (typeof installments !== 'undefined' && Array.isArray(installments)) ? installments : [];
   var settled = arr.filter(function (i) { return i && (i.contractStatus === 'CLOSED_EARLY' || i.settlement); });
   var settleSrc = typeof window.esSettle === 'function' ? String(window.esSettle) : '';
+  var a11y = {
+    ready: window.__a11yReady === true,
+    css: !!document.getElementById('a11yCss'),
+    dir: document.documentElement.getAttribute('dir'),
+    lang: document.documentElement.getAttribute('lang'),
+    toastLive: (function () {
+      var tc = document.getElementById('toast-container');
+      return !!tc && tc.getAttribute('role') === 'status' && tc.getAttribute('aria-live') === 'polite';
+    }())
+  };
+  try {
+    var a11ySel = 'button,[role="button"],a[href],input:not([type="hidden"]),select,textarea,summary';
+    var controls = Array.prototype.slice.call(document.querySelectorAll(a11ySel)).filter(function (el) {
+      return el.getClientRects && el.getClientRects().length > 0;
+    });
+    a11y.visible = controls.length;
+    a11y.minTap = controls.length ? Math.min.apply(null, controls.map(function (el) {
+      var r = el.getBoundingClientRect();
+      return Math.round(Math.min(r.width, r.height) * 10) / 10;
+    })) : 0;
+    a11y.unnamed = controls.filter(function (el) {
+      var s = String(el.getAttribute('aria-label') || '') + String(el.textContent || '')
+        + String(el.getAttribute('title') || '') + String(el.getAttribute('placeholder') || '');
+      return !s.replace(/\s+/g, ' ').trim();
+    }).length;
+  } catch (e) { a11y.error = String((e && e.message) || e); }
   return JSON.stringify({
     events: evs.length,
     count: arr.length,
@@ -23,6 +49,7 @@
     bankReconciliation: typeof window.__openBankReconciliation === 'function' && typeof window.esReadBankFile === 'function',
     trialBalanceReport: typeof window.esShowTrialBalanceReport === 'function' && typeof window.esCompany === 'function',
     backups: typeof window.esListBackups === 'function' && typeof window.esRestoreBackup === 'function',
+    a11y: a11y,
     viewport: {
       clientWidth: document.documentElement.clientWidth,
       scrollWidth: document.documentElement.scrollWidth

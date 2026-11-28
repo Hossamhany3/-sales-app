@@ -4007,13 +4007,13 @@ function patchInstallmentEarlySettlement(input) {
   s = repOnce(s, '</head>',
     [
       '<style id="esCardsCss">',
-      '.es-settle-card{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;box-sizing:border-box;min-height:42px;margin:4px 0;padding:7px 10px;border:none;border-radius:11px;font-size:.92rem;font-weight:800;color:#fff;background:linear-gradient(135deg,#16a34a,#0ea5e9);box-shadow:0 3px 10px rgba(0,0,0,.14);}',
+      '.es-settle-card{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;box-sizing:border-box;min-height:44px;margin:4px 0;padding:7px 10px;border:none;border-radius:11px;font-size:.92rem;font-weight:800;color:#fff;background:linear-gradient(135deg,#16a34a,#0ea5e9);box-shadow:0 3px 10px rgba(0,0,0,.14);}',
       '.es-settle-card small{display:block;font-size:.68rem;font-weight:500;line-height:1.2;opacity:.85;}',
-      '.es-mini-card{display:inline-flex;align-items:center;justify-content:center;gap:5px;box-sizing:border-box;min-height:32px;padding:5px 8px;border:1px solid var(--border,#334155);border-radius:9px;background:rgba(14,165,233,.14);color:var(--text-main,#f8fafc);font-size:.78rem;font-weight:700;white-space:nowrap;}',
+      '.es-mini-card{display:inline-flex;align-items:center;justify-content:center;gap:5px;box-sizing:border-box;min-height:44px;padding:5px 8px;border:1px solid var(--border,#334155);border-radius:9px;background:rgba(14,165,233,.14);color:var(--text-main,#f8fafc);font-size:.78rem;font-weight:700;white-space:nowrap;}',
       '.es-mini-card.primary{border-color:transparent;color:#fff;background:linear-gradient(135deg,#16a34a,#0ea5e9);}',
       '.es-mini-card.ghost{background:rgba(127,127,127,.1);}',
-      '.btn-sm{box-sizing:border-box;min-height:32px;padding:5px 9px;border-radius:9px;font-size:.78rem;font-weight:700;}',
-      '.btn-collect{box-sizing:border-box;min-height:34px;padding:6px 10px;border-radius:10px;font-size:.8rem;font-weight:800;}',
+      '.btn-sm{box-sizing:border-box;min-height:44px;padding:5px 9px;border-radius:9px;font-size:.78rem;font-weight:700;}',
+      '.btn-collect{box-sizing:border-box;min-height:44px;padding:6px 10px;border-radius:10px;font-size:.8rem;font-weight:800;}',
       '.es-card-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}',
       '.es-card{border:1px solid var(--border,#334155);border-radius:11px;padding:8px 9px;background:rgba(127,127,127,.08);min-width:0;box-sizing:border-box;}',
       '.es-card .lbl{font-size:.72rem;color:var(--text-muted,#94a3b8);margin-bottom:4px;}',
@@ -4028,10 +4028,10 @@ function patchInstallmentEarlySettlement(input) {
       '.es-input-card input,.es-input-card select{width:100%;box-sizing:border-box;padding:8px;border-radius:9px;border:1px solid var(--border-strong,#64748b);background:var(--card-bg,#111827);color:var(--text-main,#f8fafc);font-size:1rem;}',
       '.es-card.main input{font-size:clamp(1.3rem,6vw,1.6rem);font-weight:800;text-align:center;}',
       '.es-action-cards{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;}',
-      '.es-action-cards button{box-sizing:border-box;min-height:38px;padding:6px 8px;border:none;border-radius:12px;font-size:.85rem;font-weight:800;}',
+      '.es-action-cards button{box-sizing:border-box;min-height:44px;padding:6px 8px;border:none;border-radius:12px;font-size:.85rem;font-weight:800;}',
       '.es-action-cards .primary{color:#fff;background:linear-gradient(135deg,#16a34a,#0ea5e9);}',
       '.es-action-cards .ghost{color:var(--text-main,#f8fafc);border:1px solid var(--border,#334155);background:rgba(127,127,127,.12);}',
-      '.es-close-card{box-sizing:border-box;min-height:32px;padding:5px 10px;border:1px solid var(--border,#334155);border-radius:9px;background:rgba(127,127,127,.12);color:var(--text-main,#f8fafc);font-size:.85rem;font-weight:700;}',
+      '.es-close-card{box-sizing:border-box;min-height:44px;padding:5px 10px;border:1px solid var(--border,#334155);border-radius:9px;background:rgba(127,127,127,.12);color:var(--text-main,#f8fafc);font-size:.85rem;font-weight:700;}',
       '@media(max-width:420px){.es-card-grid,.es-action-cards{grid-template-columns:1fr;}.es-card,.es-input-card{padding:7px 8px;}}',
       '@media(max-width:340px){.es-action-cards{grid-template-columns:1fr;}.es-settle-card{font-size:.85rem;}}',
       '</style>',
@@ -7770,6 +7770,149 @@ function patchPhaseTwoIdempotencyUI(input) {
 }
 html = patchPhaseTwoIdempotencyUI(html);
 
+/* ------------------------------------------------------------------ */
+/* Toast messages carry save/sync/error outcomes; announce them to AT.   */
+/* ------------------------------------------------------------------ */
+function patchAccessibilityToasts(input) {
+  let out = input;
+  function once(from, to, label) {
+    const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\n/g, '\\r?\\n');
+    const re = new RegExp(escaped);
+    if (!re.test(out)) throw new Error('accessibility toast anchor missing: ' + label);
+    out = out.replace(re, function () { return to; });
+  }
+  once(
+    "        const container = document.getElementById('toast-container');\n        const toast = document.createElement('div');",
+    [
+      "        const container = document.getElementById('toast-container');",
+      "        if (container && !container.hasAttribute('aria-live')) {",
+      "          container.setAttribute('role', 'status');",
+      "          container.setAttribute('aria-live', 'polite');",
+      "          container.setAttribute('aria-relevant', 'additions text');",
+      "        }",
+      "        const toast = document.createElement('div');"
+    ].join('\n'),
+    'toast container'
+  );
+  once(
+    "        toast.className = 'toast ' + type;\n        const icon =",
+    [
+      "        toast.className = 'toast ' + type;",
+      "        const attention = type === 'error' || type === 'warning';",
+      "        toast.setAttribute('role', attention ? 'alert' : 'status');",
+      "        toast.setAttribute('aria-live', attention ? 'assertive' : 'polite');",
+      "        const icon ="
+    ].join('\n'),
+    'toast role'
+  );
+  return out;
+}
+html = patchAccessibilityToasts(html);
+
+/* ------------------------------------------------------------------ */
+/* Accessibility bundle-only layer: 44px targets, named controls and a   */
+/* single RTL document direction. app_fixed.html is never modified.      */
+/* ------------------------------------------------------------------ */
+function injectAccessibility(input) {
+  const style = String.raw`<style id="a11yCss">
+html,body{direction:rtl;text-align:right;}
+button,[role="button"],summary,.menu-icon,.pagination button,.sale-actions button,.ms-sale-actions button{box-sizing:border-box;min-height:44px;min-width:44px;touch-action:manipulation;}
+a[href],input:not([type="hidden"]),select,textarea{box-sizing:border-box;min-height:44px;min-width:44px;touch-action:manipulation;}
+input[type="date"],input[type="number"],input[type="tel"],input[type="email"],input[type="url"],.ltr,.num,[dir="ltr"]{direction:ltr;text-align:right;}
+/* Modal entry animations scale down to 0.96; compensate so the visual target stays >=44px. */
+.emp-modal button,.emp-modal [role="button"],.emp-modal a[href],.emp-modal input:not([type="hidden"]),.emp-modal select,.emp-modal textarea,.modal-container button,.modal-container [role="button"],.modal-container a[href],.modal-container input:not([type="hidden"]),.modal-container select,.modal-container textarea{min-height:48px!important;min-width:48px!important;}
+.emp-modal .emp-icon-btn{flex:0 0 48px!important;width:48px!important;height:48px!important;min-height:48px!important;min-width:48px!important;}
+:focus-visible{outline:3px solid var(--primary,#00E5FF)!important;outline-offset:2px;}
+</style>`;
+  const script = String.raw`<script>
+/* accessibility-a11y: larger targets, named controls, single RTL document */
+(function () {
+  'use strict';
+  var d = document;
+  d.documentElement.setAttribute('lang', 'ar');
+  d.documentElement.setAttribute('dir', 'rtl');
+  if (d.body) { d.body.style.direction = 'rtl'; d.body.style.textAlign = 'right'; }
+  var tc = d.getElementById('toast-container');
+  if (tc && !tc.hasAttribute('aria-live')) {
+    tc.setAttribute('role', 'status');
+    tc.setAttribute('aria-live', 'polite');
+    tc.setAttribute('aria-relevant', 'additions text');
+  }
+  function clean(v) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, 80); }
+  function labelOf(el) {
+    var a = clean(el.getAttribute('aria-label'));
+    if (a) return a;
+    var t = clean(el.textContent);
+    if (t) return t;
+    var ti = clean(el.getAttribute('title'));
+    if (ti) return ti;
+    var ph = clean(el.getAttribute('placeholder'));
+    if (ph) return ph;
+    var id = el.id;
+    if (id) {
+      var labels = d.querySelectorAll('label');
+      for (var i = 0; i < labels.length; i += 1) {
+        if (labels[i].htmlFor === id || labels[i].getAttribute('for') === id) {
+          var lt = clean(labels[i].textContent);
+          if (lt) return lt;
+        }
+      }
+    }
+    return '';
+  }
+  function defaultLabel(el) {
+    if (el.tagName === 'SELECT') return 'اختيار';
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return 'حقل إدخال';
+    return 'زر';
+  }
+  var SELECTOR = 'button,[role="button"],a[href],input:not([type="hidden"]),select,textarea,summary';
+  var beforeUnnamed = 0;
+  var afterUnnamed = 0;
+  function labelElement(el) {
+    if (el.hasAttribute && el.hasAttribute('aria-hidden')) return;
+    var name = labelOf(el);
+    if (!name) { name = defaultLabel(el); beforeUnnamed += 1; }
+    if (!clean(el.getAttribute('aria-label'))) el.setAttribute('aria-label', name);
+    if (!labelOf(el)) afterUnnamed += 1;
+  }
+  function labelAll(root) {
+    var list = root.querySelectorAll ? root.querySelectorAll(SELECTOR) : [];
+    for (var i = 0; i < list.length; i += 1) labelElement(list[i]);
+  }
+  labelAll(d);
+  if (typeof MutationObserver === 'function') {
+    var mo = new MutationObserver(function (records) {
+      for (var i = 0; i < records.length; i += 1) {
+        var r = records[i];
+        if (r.target && r.target.nodeType === 1 && r.target.matches && r.target.matches(SELECTOR)) labelElement(r.target);
+        if (r.addedNodes) {
+          for (var j = 0; j < r.addedNodes.length; j += 1) {
+            var n = r.addedNodes[j];
+            if (n && n.nodeType === 1) labelAll(n);
+          }
+        }
+      }
+    });
+    mo.observe(d.documentElement, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ['title', 'placeholder', 'aria-label'] });
+  }
+  window.__a11yReady = true;
+  window.__a11yStats = function () {
+    return { before: beforeUnnamed, after: afterUnnamed,
+      dir: d.documentElement.getAttribute('dir'), lang: d.documentElement.getAttribute('lang') };
+  };
+})();
+</script>`;
+  const headIdx = input.indexOf('</head>');
+  if (headIdx < 0) throw new Error('accessibility head anchor missing');
+  let out = input.slice(0, headIdx) + style + '\n' + input.slice(headIdx);
+  const bodyIdx = out.lastIndexOf('</body>');
+  if (bodyIdx < 0) throw new Error('accessibility body anchor missing');
+  out = out.slice(0, bodyIdx) + script + '\n' + out.slice(bodyIdx);
+  return out;
+}
+html = injectAccessibility(html);
+
 fs.mkdirSync(path.dirname(target), { recursive: true });
 fs.writeFileSync(target, html, 'utf8');
 
@@ -8042,6 +8185,18 @@ const checks = [
     && html.indexOf('window.__phase2IdemReady') !== -1
     && html.indexOf('activeIdemKeys[key]') !== -1
     && html.indexOf('idem_recovery_indeterminate') !== -1],
+  ['accessibility layer', html.indexOf('<style id="a11yCss">') !== -1
+    && html.indexOf('/* accessibility-a11y:') !== -1
+    && html.indexOf('min-height:44px') !== -1
+    && html.indexOf('min-width:44px') !== -1
+    && html.indexOf(':focus-visible') !== -1
+    && html.indexOf("d.documentElement.setAttribute('dir', 'rtl')") !== -1
+    && html.indexOf('.modal-container button') !== -1
+    && html.indexOf('min-height:48px!important;min-width:48px!important') !== -1
+    && html.indexOf("attributeFilter: ['title', 'placeholder', 'aria-label']") !== -1
+    && html.indexOf('window.__a11yStats') !== -1
+    && html.indexOf("container.setAttribute('aria-live', 'polite')") !== -1
+    && html.indexOf("toast.setAttribute('role', attention ? 'alert' : 'status')") !== -1],
 ];
 
 console.log('index.html written: ' + target);
