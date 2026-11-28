@@ -31,6 +31,7 @@
     legacyTb: (typeof window.__legacyBuildTrialBalance === 'function'
       ? window.__legacyBuildTrialBalance() : window.BusinessLogic.buildTrialBalance()).totals,
     glUiActive: !!(window.__glUiAdapter && window.__glUiAdapter.active === true),
-    correction: window.__contractSalesCorrection || null
+    correction: window.__contractSalesCorrection || null,
+    capitalCorrection: window.__openingStockCapitalCorrection || null
   });
 })()

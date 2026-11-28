@@ -25024,6 +25024,108 @@ const backup = {
     };
   }
 
+  // Legacy opening-stock purchases carry the cash/bank account that paid for
+  // them, but old GL credited capital instead of that account. The adjustment
+  // below moves the wrong credit back to cash without rewriting old rows.
+  var OPENING_STOCK_CAPITAL_CORRECTION_KEY = 'opening-stock-capital-correction|legacy-cash-funded|v1';
+
+  function isPostedOpeningStockCapitalCorrectionRow(row) {
+    return !!row && String(row.sourceType || '') === 'opening-stock-capital-correction'
+      && String(row.sourceId || '') === 'legacy-cash-funded';
+  }
+
+  function openingStockCapitalCorrectionPlan() {
+    var s = stores();
+    var postedByAccount = {};
+    var postedRows = 0;
+    s.gl.forEach(function (row) {
+      if (!isPostedOpeningStockCapitalCorrectionRow(row)) return;
+      postedRows += 1;
+      var code = String(row.accountCode || '');
+      if (code.indexOf('ACC-') === 0) {
+        postedByAccount[code] = (postedByAccount[code] || 0) + (Number(row.credit) || 0);
+      }
+    });
+    if (postedRows > 0) {
+      var postedCodes = Object.keys(postedByAccount).sort();
+      var postedTotal = 0;
+      postedCodes.forEach(function (code) { postedTotal += postedByAccount[code]; });
+      var postedRowsOut = [{ accountCode: '311-CAP', debit: postedTotal, credit: 0 }];
+      postedCodes.forEach(function (code) {
+        postedRowsOut.push({ accountCode: code, debit: 0, credit: postedByAccount[code] });
+      });
+      return {
+        sourceType: 'opening-stock-capital-correction',
+        sourceId: 'legacy-cash-funded',
+        operationType: 'v1',
+        sourceKey: OPENING_STOCK_CAPITAL_CORRECTION_KEY,
+        totalMinor: postedTotal,
+        rows: postedRowsOut,
+        date: new Date().toISOString()
+      };
+    }
+
+    var txnBySourceId = {};
+    try {
+      (typeof transactions !== 'undefined' && Array.isArray(transactions) ? transactions : []).forEach(function (t) {
+        if (t && t.sourceType === 'opening_stock' && t.sourceId != null) {
+          txnBySourceId[String(t.sourceId)] = t;
+        }
+      });
+    } catch (e) {
+      return null;
+    }
+    var lineById = {};
+    s.jl.forEach(function (l) { if (l) lineById[String(l.id)] = l; });
+    var byAccount = {};
+    s.je.forEach(function (e) {
+      if (!e || String(e.sourceType || '') !== 'legacy-transaction:opening_stock') return;
+      var capCredit = 0;
+      (e.lineIds || []).forEach(function (id) {
+        var l = lineById[String(id)];
+        if (l && String(l.accountCode) === '311-CAP') capCredit += Number(l.credit) || 0;
+      });
+      if (!capCredit) return;
+      var t = txnBySourceId[String(e.sourceId || '')];
+      var accountId = t ? t.accountId : null;
+      if (accountId == null && t && t.productId != null) {
+        (typeof products !== 'undefined' && Array.isArray(products) ? products : []).some(function (p) {
+          if (p && String(p.id) === String(t.productId) && p.accountId != null) {
+            accountId = p.accountId;
+            return true;
+          }
+          return false;
+        });
+      }
+      if (accountId == null) {
+        var fallback = (typeof accounts !== 'undefined' && Array.isArray(accounts) ? accounts : []).filter(function (a) {
+          return a && !a.archived && String(a.type || 'cash') === 'cash';
+        })[0];
+        if (fallback) accountId = fallback.id;
+      }
+      var code = legacyAccountCode(accountId);
+      if (!code) return;
+      byAccount[code] = (byAccount[code] || 0) + capCredit;
+    });
+    var codes = Object.keys(byAccount).sort();
+    var totalMinor = 0;
+    codes.forEach(function (code) { totalMinor += byAccount[code]; });
+    if (!totalMinor) return null;
+    var rows = [{ accountCode: '311-CAP', debit: totalMinor, credit: 0 }];
+    codes.forEach(function (code) {
+      rows.push({ accountCode: code, debit: 0, credit: byAccount[code] });
+    });
+    return {
+      sourceType: 'opening-stock-capital-correction',
+      sourceId: 'legacy-cash-funded',
+      operationType: 'v1',
+      sourceKey: OPENING_STOCK_CAPITAL_CORRECTION_KEY,
+      totalMinor: totalMinor,
+      rows: rows,
+      date: new Date().toISOString()
+    };
+  }
+
   function audit(action, ref, detail) {
     try {
       if (typeof logAudit === 'function') logAudit(action, 'محاسبة', String(ref || ''), String(detail || ''));
@@ -25353,11 +25455,14 @@ const backup = {
         }
         break;
       case 'purchase':
-        if (sourceType === 'opening_stock') {
-          add('opening', [line('114-INV', amount, 0), line('311-CAP', 0, amount)]);
-        } else {
-          add('purchase', [line('114-INV', amount, 0), line(cash, 0, amount)]);
-        }
+        // Opening stock was paid from the account recorded on the legacy
+        // transaction. Crediting capital here double-counted it: capital must
+        // stay at the cash/bank opening balances, and the cash account must be
+        // credited for the purchase. Historical rows are preserved and moved
+        // by a one-time adjusting entry instead of being rewritten.
+        add(sourceType === 'opening_stock' ? 'opening' : 'purchase', [
+          line('114-INV', amount, 0), line(cash, 0, amount)
+        ]);
         break;
       case 'income':
         add('income', [line(cash, amount, 0), line('412-OTH', 0, amount)]);
@@ -25825,6 +25930,24 @@ const backup = {
       ], true, m.date);
     });
 
+    // Old devices already have opening-stock rows credited to capital. Keep
+    // those source keys expected as-is; the one-time adjustment below moves the
+    // amount to cash. A fresh backfill uses the corrected cash-funded template.
+    var legacyOpeningCapitalKeys = {};
+    (function () {
+      var s0 = stores();
+      var lineById0 = {};
+      s0.jl.forEach(function (l) { if (l) lineById0[String(l.id)] = l; });
+      s0.je.forEach(function (e) {
+        if (!e || String(e.sourceType || '') !== 'legacy-transaction:opening_stock') return;
+        var hasCapitalCredit = (e.lineIds || []).some(function (id) {
+          var l = lineById0[String(id)];
+          return !!l && String(l.accountCode) === '311-CAP' && (Number(l.credit) || 0) > 0;
+        });
+        if (hasCapitalCredit) legacyOpeningCapitalKeys[String(e.sourceKey || '')] = true;
+      });
+    })();
+
     txnList.forEach(function (t) {
       if (!t) return;
       if (String(t.sourceType || '') === 'account_opening' && String(t.type || '') === 'opening_balance') {
@@ -25859,8 +25982,16 @@ const backup = {
         return;
       }
       plans.forEach(function (p) {
+        var lines = p.lines;
+        if (legacyOpeningCapitalKeys[p.sourceKey]) {
+          var oldAmount = Number(t.amount) || 0;
+          lines = [
+            { accountCode: '114-INV', debit: oldAmount, credit: 0 },
+            { accountCode: '311-CAP', debit: 0, credit: oldAmount }
+          ];
+        }
         addExpected(p.sourceKey, 'legacy-transaction:' + String(t.sourceType || t.type || ''),
-          t.sourceId || t.id, p.lines, false, t.date);
+          t.sourceId || t.id, lines, false, t.date);
       });
     });
     var unmappedCount = skipped.filter(function (s) { return s.informational === false; }).length;
@@ -25914,6 +26045,16 @@ const backup = {
     if (contractPlan) {
       addExpected(contractPlan.sourceKey, 'legacy-contract-sales-correction', 'legacy-credit-sales',
         contractPlan.rows, true, contractPlan.date);
+    }
+
+    // Old opening-stock credits to capital are preserved but neutralised by a
+    // documented adjustment, so reconciliation expects both the historic rows
+    // and the single cash-funding correction.
+    var capitalPlan = null;
+    try { capitalPlan = openingStockCapitalCorrectionPlan(); } catch (e) { }
+    if (capitalPlan) {
+      addExpected(capitalPlan.sourceKey, 'legacy-opening-stock-capital-correction',
+        'legacy-cash-funded', capitalPlan.rows, true, capitalPlan.date);
     }
 
     var s = stores();
@@ -26073,6 +26214,8 @@ const backup = {
     buildGLTrialBalance: buildGLTrialBalance,
     contractSalesCorrectionPlan: contractSalesCorrectionPlan,
     CONTRACT_CORRECTION_KEY: CONTRACT_CORRECTION_KEY,
+    openingStockCapitalCorrectionPlan: openingStockCapitalCorrectionPlan,
+    OPENING_STOCK_CAPITAL_CORRECTION_KEY: OPENING_STOCK_CAPITAL_CORRECTION_KEY,
     migrate: migrate,
     stores: stores
   };
@@ -26107,7 +26250,7 @@ const backup = {
 
     async function apply() {
       try {
-        if (alreadyPosted()) {
+        if (alreadyPosted() || stores().gl.some(isPostedCorrectionRow)) {
           window.__contractSalesCorrection = {
             status: 'already-applied', sourceKey: CONTRACT_CORRECTION_KEY
           };
@@ -26168,6 +26311,87 @@ const backup = {
       setTimeout(tick, 500);
     }
     // Node-based static harnesses evaluate the engine without a timer API.
+    if (typeof setTimeout === 'function') setTimeout(tick, 500);
+  })();
+
+  // Move legacy opening-stock capital credits back to the accounts that paid.
+  // Additive only: the original entries stay untouched and the fixed sourceKey
+  // makes this safe to re-run after a reinstall.
+  (function postOpeningStockCapitalCorrection() {
+    var attempts = 0;
+    var MAX_ATTEMPTS = 60;
+
+    function postedExists() {
+      return stores().meta.some(function (m) {
+        return m && String(m.id) === OPENING_STOCK_CAPITAL_CORRECTION_KEY;
+      }) || stores().gl.some(isPostedOpeningStockCapitalCorrectionRow);
+    }
+
+    function ready() {
+      return window.__contractCorrectionDataReady === true
+        && window.__phase2SaveGateReady === true
+        && typeof window.saveData === 'function';
+    }
+
+    async function apply() {
+      try {
+        if (postedExists()) {
+          window.__openingStockCapitalCorrection = {
+            status: 'already-applied', sourceKey: OPENING_STOCK_CAPITAL_CORRECTION_KEY
+          };
+          return;
+        }
+        var plan = openingStockCapitalCorrectionPlan();
+        if (!plan) {
+          window.__openingStockCapitalCorrection = {
+            status: 'not-applicable', sourceKey: OPENING_STOCK_CAPITAL_CORRECTION_KEY
+          };
+          return;
+        }
+        var entry = await post({
+          sourceType: plan.sourceType,
+          sourceId: plan.sourceId,
+          operationType: plan.operationType,
+          sourceKey: plan.sourceKey,
+          date: plan.date,
+          branch: 'MAIN',
+          memo: 'تسوية تمويل المخزون الافتتاحي — تحويل رأس المال إلى الحسابات الدافعة',
+          actor: 'system',
+          lines: plan.rows.map(function (row) {
+            return {
+              accountCode: row.accountCode,
+              debit: minorToAmount(row.debit),
+              credit: minorToAmount(row.credit)
+            };
+          })
+        });
+        window.__openingStockCapitalCorrection = {
+          status: 'applied', sourceKey: OPENING_STOCK_CAPITAL_CORRECTION_KEY,
+          entryId: entry.id, total: minorToAmount(plan.totalMinor)
+        };
+        audit('opening_stock_capital_correction', OPENING_STOCK_CAPITAL_CORRECTION_KEY,
+          'total=' + minorToAmount(plan.totalMinor));
+      } catch (e) {
+        window.__openingStockCapitalCorrection = {
+          status: 'error', reason: String((e && e.message) || e),
+          sourceKey: OPENING_STOCK_CAPITAL_CORRECTION_KEY
+        };
+        audit('opening_stock_capital_correction_failed', OPENING_STOCK_CAPITAL_CORRECTION_KEY,
+          String((e && e.message) || e));
+      }
+    }
+
+    function tick() {
+      if (ready()) { apply(); return; }
+      if (attempts >= MAX_ATTEMPTS) {
+        window.__openingStockCapitalCorrection = {
+          status: 'not-ready', sourceKey: OPENING_STOCK_CAPITAL_CORRECTION_KEY
+        };
+        return;
+      }
+      attempts += 1;
+      setTimeout(tick, 500);
+    }
     if (typeof setTimeout === 'function') setTimeout(tick, 500);
   })();
 

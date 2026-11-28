@@ -45,9 +45,10 @@ if (pid) {
   run(adb, ['forward', 'tcp:9222', 'localabstract:webview_devtools_remote_' + pid]);
   let state = null;
   let probeError = '';
-  // The legacy contract-sales adjustment posts asynchronously after data load;
-  // wait for it to settle before judging the trial balance.
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  // Both one-time adjustments post asynchronously after data load; wait for
+  // them to settle before judging the trial balance.
+  const settledStatus = { applied: true, 'already-applied': true, 'not-applicable': true };
+  for (let attempt = 0; attempt < 30; attempt += 1) {
     const probe = run(process.execPath, [path.join(__dirname, 'cdp-eval.js'), path.join(__dirname, 'device-state-probe.js')], { timeout: 180000 });
     try {
       state = JSON.parse((probe.stdout || '').trim());
@@ -57,8 +58,9 @@ if (pid) {
       state = null;
       probeError = (probe.stderr || probe.stdout || '').trim().slice(0, 240);
     }
-    const status = state && state.correction && state.correction.status;
-    if (status === 'applied' || status === 'already-applied' || status === 'not-applicable') break;
+    const contractOk = state && state.correction && settledStatus[state.correction.status];
+    const capitalOk = state && state.capitalCorrection && settledStatus[state.capitalCorrection.status];
+    if (contractOk && capitalOk) break;
     sleep(500);
   }
   if (!state && probeError) check('CDP probe parsed', false, probeError);
