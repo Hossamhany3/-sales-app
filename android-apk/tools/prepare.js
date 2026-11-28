@@ -8476,9 +8476,55 @@ function injectDashboardDirection(input) {
   return input.slice(0, headIdx) + style + '\n' + input.slice(headIdx);
 }
 
+/* ------------------------------------------------------------------ */
+/* Whole-number display: money is shown rounded with thousands          */
+/* separators (490400.93 -> 490,401). Only presentation changes:        */
+/* stored values, calculations, journal entries and audit records stay  */
+/* exactly as they are. Percentages and input values keep their         */
+/* decimal precision.                                                   */
+/* ------------------------------------------------------------------ */
+function injectWholeNumberDisplay(input) {
+  const runtime = String.raw`<script id="wholeNumberDisplayRuntime">
+(function () {
+  if (window.__wholeNumberDisplayReady === true) return;
+  var nativeToLocale = Number.prototype.toLocaleString;
+  var nf = new Intl.NumberFormat('en-US', { useGrouping: true, maximumFractionDigits: 0 });
+  function whole(v) {
+    var n = Number(v);
+    if (!isFinite(n)) n = 0;
+    return nf.format(n);
+  }
+  Number.prototype.toLocaleString = function (locale) {
+    var numericCall = locale == null || typeof locale === 'object'
+      || locale === 'en-US' || locale === 'ar-EG' || locale === 'ar-EG-u-nu-latn';
+    if (!numericCall) return nativeToLocale.apply(this, arguments);
+    return whole(this.valueOf());
+  };
+  window.__esWholeNumber = whole;
+  window.__wholeNumberDisplayReady = true;
+})();
+</script>`;
+
+  // Display .toFixed(2) calls are the ones concatenated into UI text or used
+  // as cells in report/CSV rows. Calculation calls (parseFloat(...), unary +,
+  // assignments to numeric fields) are deliberately left untouched.
+  let out = input.replace(/\.toFixed\(2\)(?=\s*\+|\s*\])/g, function (match, offset, str) {
+    const after = str.slice(offset + match.length);
+    if (/^\s*\+\s*['"]%/.test(after)) return match; // percentages keep decimals
+    if (!/^\s*\+\s*['"`]|^\s*\]/.test(after)) return match;
+    return ".toLocaleString('en-US', { maximumFractionDigits: 0 })";
+  });
+
+  const headIdx = out.indexOf('</head>');
+  if (headIdx < 0) throw new Error('whole number display head anchor missing');
+  out = out.slice(0, headIdx) + runtime + '\n' + out.slice(headIdx);
+  return out;
+}
+
 html = injectThemeModeSupport(html);
 html = injectPayrollStatement(html);
 html = injectDashboardDirection(html);
+html = injectWholeNumberDisplay(html);
 html = injectAccessibility(html);
 
 // Keep the generated bundle in LF, matching the Git blobs, even when the

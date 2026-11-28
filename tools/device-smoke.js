@@ -88,6 +88,9 @@ if (pid) {
     check('payroll statement approval available', state.payrollStatement === true, state.payrollStatement);
     check('light/dark theme toggle available', state.themeMode === true, state.themeMode);
     check('dashboard text right / numbers left', state.dashboardDirection === true, state.dashboardDirection);
+    const wn = state.wholeNumberDisplay || {};
+    check('whole-number money display', wn.ready === true && wn.formatted === '490,401'
+      && wn.noDecimals === true && wn.grouped === true, JSON.stringify(wn));
     const a11y = state.a11y || {};
     check('RTL document unified', a11y.css === true && a11y.dir === 'rtl' && a11y.lang === 'ar',
       JSON.stringify({ css: a11y.css, dir: a11y.dir, lang: a11y.lang }));

@@ -12,7 +12,7 @@ const apkDir = path.resolve(__dirname, '..');
 const build = path.join(apkDir, 'build');
 const dist = path.join(apkDir, 'dist');
 const pkg = 'com.salesapp.manager';
-const version = '1.32.64';
+const version = '1.32.65';
 
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
   || path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk');

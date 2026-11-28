@@ -94,6 +94,17 @@
         && lr.left >= vr.right - 2
         && slr.left >= svr.right - 2;
     })(),
+    wholeNumberDisplay: (function () {
+      var cash = document.getElementById('ccCash');
+      var txt = cash ? String(cash.textContent || '').trim() : '';
+      return {
+        ready: window.__wholeNumberDisplayReady === true && typeof window.__esWholeNumber === 'function',
+        formatted: typeof window.__esWholeNumber === 'function' ? window.__esWholeNumber(490400.93) : '',
+        cash: txt,
+        noDecimals: !/\d\.\d/.test(txt),
+        grouped: txt === '—' || /^\d{1,3}(?:,\d{3})*\s*ج?$/.test(txt)
+      };
+    })(),
     a11y: a11y,
     viewport: {
       clientWidth: document.documentElement.clientWidth,

@@ -48,7 +48,11 @@ const markers = {
     && html.includes('/* dashboard-direction-v1:')
     && html.includes('#dashboard .cc-kpi-row .stat-card > .value')
     && html.includes('#ccDataSummary > div > div:last-child')
-    && html.includes('#ccRecentActivity strong')
+    && html.includes('#ccRecentActivity strong'),
+  wholeNumberDisplay: html.includes('<script id="wholeNumberDisplayRuntime">')
+    && html.includes('window.__wholeNumberDisplayReady = true')
+    && html.includes("new Intl.NumberFormat('en-US', { useGrouping: true, maximumFractionDigits: 0 })")
+    && html.includes("setTxt('ccCash', (fin.liquid != null ? fin.liquid : fin.cash).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج')")
 };
 Object.keys(markers).forEach(k => {
   console.log(k, markers[k]);
