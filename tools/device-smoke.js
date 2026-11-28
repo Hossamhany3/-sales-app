@@ -91,6 +91,11 @@ if (pid) {
     const wn = state.wholeNumberDisplay || {};
     check('whole-number money display', wn.ready === true && wn.formatted === '490,401'
       && wn.noDecimals === true && wn.grouped === true, JSON.stringify(wn));
+    const codes = Array.isArray(state.reportCodes) ? state.reportCodes : [];
+    const sortedCodes = codes.slice().sort((a, b) => a.localeCompare(b));
+    check('report account codes organised', codes.length > 0
+      && codes.every(c => c.indexOf('ACC-') !== 0 && c.indexOf('ERROR:') !== 0)
+      && JSON.stringify(codes) === JSON.stringify(sortedCodes), JSON.stringify(codes));
     const a11y = state.a11y || {};
     check('RTL document unified', a11y.css === true && a11y.dir === 'rtl' && a11y.lang === 'ar',
       JSON.stringify({ css: a11y.css, dir: a11y.dir, lang: a11y.lang }));

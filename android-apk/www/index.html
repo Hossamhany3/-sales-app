@@ -24569,6 +24569,36 @@ const backup = {
     showToast('↩️ تم عكس تسوية العقد بقيود عكسية');
   };
 
+  // عرض أكواد الحسابات في التقارير فقط: أكواد ACC-<timestamp> تُعرض بأكواد
+  // دليل حسابات مرتبة (111 نقدية، 112 بنوك، 113 محافظ) دون تعديل أي قيمة مخزّنة.
+  function reportAccountCode(l) {
+    var raw = String((l && l.code) || '');
+    if (!/^ACC-/.test(raw)) return raw;
+    var id = raw.slice(4);
+    var accs = (typeof accounts !== 'undefined' && Array.isArray(accounts))
+      ? accounts.slice().sort(function (a, b) { return String(a && a.id).localeCompare(String(b && b.id)); }) : [];
+    var match = null;
+    accs.forEach(function (a) { if (a && String(a.id) === id) match = a; });
+    var type = match ? String(match.type || '') : '';
+    var prefix = '119-OTHER';
+    if (type === 'cash') prefix = '111-CASH';
+    else if (type === 'bank') prefix = '112-BANK';
+    else if (type === 'vodafone') prefix = '113-VODAFONE';
+    var count = 0, index = 0;
+    accs.forEach(function (a) {
+      if (!a || String(a.type || '') !== type) return;
+      count += 1;
+      if (String(a.id) === id) index = count;
+    });
+    return count > 1 ? prefix + '-' + ('0' + index).slice(-2) : prefix;
+  }
+  function reportAccountSort(l) {
+    var code = reportAccountCode(l);
+    var m = String(code).match(/^(d{3})/);
+    return (m ? Number(m[1]) : 999) + '|' + code;
+  }
+  window.__esReportAccountCode = reportAccountCode;
+
   window.showSettlementReport = function (kind) {
     var rows = [], headers = [];
     var evs = settlementEvents || [];
@@ -24576,9 +24606,10 @@ const backup = {
       headers = ['الكود', 'الحساب', 'مدين', 'دائن'];
       var tb;
       try { tb = BusinessLogic.buildTrialBalance(); } catch (e) { tb = null; }
-      (tb && tb.leaves ? tb.leaves : []).forEach(function (l) {
-        if (!l) return;
-        rows.push([l.code || '', l.name || '', money(l.debit || 0), money(l.credit || 0)]);
+      var leaves = (tb && tb.leaves ? tb.leaves : []).filter(Boolean).slice();
+      leaves.sort(function (a, b) { return reportAccountSort(a).localeCompare(reportAccountSort(b)); });
+      leaves.forEach(function (l) {
+        rows.push([reportAccountCode(l), l.name || '', money(l.debit || 0), money(l.credit || 0)]);
       });
       var tt = (tb && tb.totals) || {};
       rows.push(['الإجمالي', '', money(tt.debit || 0), money(tt.credit || 0)]);
@@ -24620,8 +24651,16 @@ const backup = {
     var title = kind === 'trialbalance' ? 'ميزان المراجعة' : kind === 'settlements' ? 'تقرير تسوية العقود' : kind === 'excluded' ? 'تقرير الفوائد المشطوبة' : 'مطابقة التسويات';
     window.__esLastReport = { title: title, headers: headers, rows: rows, kind: kind };
     esOverlay('<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:10px;"><h3 style="margin:0;font-size:1.05rem;">' + title + '</h3><button class="es-close-card" onclick="esCloseOverlay()">إغلاق</button></div>' +
-      '<div style="overflow:auto;"><table style="width:100%;border-collapse:collapse;font-size:.82rem;"><thead><tr>' + headers.map(function (h) { return '<th style="text-align:right;padding:6px;border-bottom:1px solid var(--border,#ddd);">' + esc(h) + '</th>'; }).join('') + '</tr></thead><tbody>' +
-      (rows.length ? rows.map(function (r) { return '<tr>' + r.map(function (x) { return '<td style="padding:6px;border-bottom:1px solid var(--border,#ddd);">' + esc(x) + '</td>'; }).join('') + '</tr>'; }).join('') : '<tr><td colspan="' + headers.length + '" style="padding:14px;text-align:center;">لا توجد بيانات</td></tr>') +
+      '<div style="overflow:auto;"><table style="width:100%;border-collapse:collapse;font-size:.82rem;"><thead><tr>' + headers.map(function (h, i) {
+        var num = kind === 'trialbalance' && (i === 0 || i >= 2);
+        var st = (num ? 'direction:ltr;unicode-bidi:isolate;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;' : 'text-align:right;') + 'padding:6px;border-bottom:1px solid var(--border,#ddd);';
+        return '<th style="' + st + '">' + esc(h) + '</th>';
+      }).join('') + '</tr></thead><tbody>' +
+      (rows.length ? rows.map(function (r) { return '<tr>' + r.map(function (x, i) {
+        var num = kind === 'trialbalance' && (i === 0 || i >= 2);
+        var st = 'padding:6px;border-bottom:1px solid var(--border,#ddd);' + (num ? 'direction:ltr;unicode-bidi:isolate;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;' : '');
+        return '<td style="' + st + '">' + esc(x) + '</td>';
+      }).join('') + '</tr>'; }).join('') : '<tr><td colspan="' + headers.length + '" style="padding:14px;text-align:center;">لا توجد بيانات</td></tr>') +
       '</tbody></table></div>' +
       '<div class="es-action-cards">' +
         '<button class="primary" onclick="esPrintReport()">🖨️ طباعة</button>' +
@@ -24647,9 +24686,15 @@ const backup = {
     var w = window.open('', '', 'width=900,height=650');
     if (!w) { showToast('السماح بالنوافذ المنبثقة للطباعة', 'error'); return; }
     var table = '<table dir="rtl" style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr>' +
-      rep.headers.map(function (h) { return '<th style="border:1px solid #999;padding:6px;background:#eee;">' + esc(h) + '</th>'; }).join('') +
+      rep.headers.map(function (h, i) {
+        var num = rep.kind === 'trialbalance' && (i === 0 || i >= 2);
+        return '<th style="border:1px solid #999;padding:6px;background:#eee;' + (num ? 'direction:ltr;unicode-bidi:isolate;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;' : '') + '">' + esc(h) + '</th>';
+      }).join('') +
       '</tr></thead><tbody>' + rep.rows.map(function (r) {
-        return '<tr>' + r.map(function (x) { return '<td style="border:1px solid #999;padding:6px;">' + esc(x) + '</td>'; }).join('') + '</tr>';
+        return '<tr>' + r.map(function (x, i) {
+          var num = rep.kind === 'trialbalance' && (i === 0 || i >= 2);
+          return '<td style="border:1px solid #999;padding:6px;' + (num ? 'direction:ltr;unicode-bidi:isolate;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;' : '') + '">' + esc(x) + '</td>';
+        }).join('') + '</tr>';
       }).join('') + '</tbody></table>';
     w.document.write('<!DOCTYPE html><html dir="rtl"><head><meta charset="UTF-8"><title>' + esc(rep.title) + '</title><style>body{font-family:sans-serif;padding:18px;}.head{text-align:center;border-bottom:2px solid #222;padding-bottom:8px;margin-bottom:12px;}h2{margin:4px 0;font-size:18px;}.meta{font-size:11px;color:#555;}</style></head><body>' +
       '<div class="head"><h2>' + esc(esCompany()) + '</h2><h3>' + esc(rep.title) + '</h3><div class="meta">' + esc(new Date().toLocaleString('ar-EG-u-nu-latn')) + '</div></div>' + table +

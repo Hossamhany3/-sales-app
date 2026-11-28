@@ -105,6 +105,18 @@
         grouped: txt === '—' || /^\d{1,3}(?:,\d{3})*\s*ج?$/.test(txt)
       };
     })(),
+    reportCodes: (function () {
+      var previous = window.__esLastReport;
+      var codes = [];
+      try {
+        window.showSettlementReport('trialbalance');
+        codes = (((window.__esLastReport || {}).rows) || []).map(function (r) { return String(r[0]); })
+          .filter(function (c) { return c !== 'الإجمالي' && c !== 'الفرق'; });
+      } catch (e) { codes = ['ERROR:' + String((e && e.message) || e)]; }
+      try { if (typeof window.esCloseOverlay === 'function') window.esCloseOverlay(); } catch (e) {}
+      window.__esLastReport = previous;
+      return codes;
+    })(),
     a11y: a11y,
     viewport: {
       clientWidth: document.documentElement.clientWidth,
