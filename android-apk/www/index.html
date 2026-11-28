@@ -25440,6 +25440,10 @@ const backup = {
     }
 
     switch (type) {
+      // sellCash() stores type='sell_cash' while sourceType='sale_cash'.
+      // Both are the same economic event; without this alias cash sales were
+      // recorded in transactions but silently skipped in the journal.
+      case 'sell_cash':
       case 'sale_cash':
         add('revenue', [line(cash, amount, 0), line('411-SAL', 0, amount)]);
         // qty is supplied by the generated sellCash call; unitCost may carry
@@ -27157,6 +27161,8 @@ function repairSplitLegAccounts() {
 
   // Phase 2ج: durable short-window idempotency ledger for high-value mutations.
   var IDEM_KEY = '__phase2IdemLedger', IDEM_WINDOW = 10 * 60 * 1000;
+  var activeIdemKeys = {};
+  window.__phase2IdemReady = false;
   function idemLoad() {
     try { var v = JSON.parse(localStorage.getItem(IDEM_KEY) || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
     catch (e) { return {}; }
@@ -27164,25 +27170,128 @@ function repairSplitLegAccounts() {
   function idemSave(map) {
     try { localStorage.setItem(IDEM_KEY, JSON.stringify(map)); } catch (e) { recordFailure('idempotency_write_failed', e && e.message); }
   }
-  window.__phase2IdemBegin = function (key) {
+  window.__phase2IdemBegin = function (key, meta) {
     var map = idemLoad(), now = Date.now(), e = map[key];
     if (e && now - Number(e.at || 0) < IDEM_WINDOW) {
-      if (e.status === 'done' || e.status === 'in_progress') return false;
+      if (e.status === 'done') return false;
+      // Only this page session may hold an in_progress key. A stale key
+      // from a killed page is retried once boot recovery has classified it.
+      if (e.status === 'in_progress' && (activeIdemKeys[key] || window.__phase2IdemReady !== true)) return false;
     }
-    map[key] = { status: 'in_progress', at: now };
+    activeIdemKeys[key] = true;
+    map[key] = { status: 'in_progress', at: now, result: meta || null };
     idemSave(map);
     return true;
   };
+  window.__phase2IdemPending = function (key, meta) {
+    var map = idemLoad();
+    if (!map[key]) return;
+    map[key].status = 'in_progress';
+    map[key].result = meta || null;
+    if (!map[key].at) map[key].at = Date.now();
+    idemSave(map);
+  };
   window.__phase2IdemComplete = function (key, result) {
+    delete activeIdemKeys[key];
     var map = idemLoad();
     map[key] = { status: 'done', at: Date.now(), result: result || null };
     idemSave(map);
   };
   window.__phase2IdemFail = function (key, reason) {
+    delete activeIdemKeys[key];
     var map = idemLoad();
     map[key] = { status: 'failed', at: Date.now(), reason: String(reason || '').slice(0, 120) };
     idemSave(map);
   };
+  function queryIdbTx(sourceId) {
+    sourceId = String(sourceId || '');
+    if (!sourceId) return Promise.resolve(false);
+    return new Promise(function (resolve) {
+      try {
+        var open = indexedDB.open('SalesManagementDB');
+        open.onsuccess = function () {
+          var db = open.result;
+          try {
+            var tx = db.transaction('transactions', 'readonly');
+            var req = tx.objectStore('transactions').getAll();
+            req.onsuccess = function () {
+              var rows = req.result || [];
+              resolve(rows.some(function (t) { return t && String(t.sourceId) === sourceId; }));
+              try { db.close(); } catch (e) { }
+            };
+            req.onerror = function () { resolve(null); try { db.close(); } catch (e) { } };
+            tx.onabort = function () { resolve(null); };
+          } catch (e) { resolve(null); try { db.close(); } catch (e2) { } }
+        };
+        open.onerror = function () { resolve(null); };
+        open.onblocked = function () { resolve(null); };
+      } catch (e) { resolve(null); }
+    });
+  }
+  function committedTxExists(sourceId) {
+    sourceId = String(sourceId || '');
+    try {
+      if (typeof transactions !== 'undefined' && Array.isArray(transactions)
+        && transactions.some(function (t) { return t && String(t.sourceId) === sourceId; })) return Promise.resolve(true);
+    } catch (e) { }
+    return queryIdbTx(sourceId);
+  }
+  function finalizeSale(key, result, saveOk) {
+    if (saveOk) { window.__phase2IdemComplete(key, result); return; }
+    queryIdbTx(result && result.sourceId).then(function (committed) {
+      if (committed === true) window.__phase2IdemComplete(key, result);
+      else if (committed === false) window.__phase2IdemFail(key, 'save_failed');
+    });
+  }
+  window.__phase2IdemRecover = function () {
+    var map = idemLoad();
+    var stale = Object.keys(map).filter(function (key) {
+      var e = map[key];
+      return e && (e.status === 'in_progress' || e.status === 'done')
+        && e.result && e.result.sourceId;
+    });
+    if (!stale.length) return Promise.resolve(0);
+    var unresolved = 0;
+    return Promise.all(stale.map(function (key) {
+      var entry = map[key];
+      return committedTxExists(entry.result.sourceId).then(function (committed) {
+        if (committed === true) {
+          if (entry.status !== 'done') {
+            map[key] = { status: 'done', at: Date.now(), result: entry.result };
+            return 1;
+          }
+          return 0;
+        }
+        if (committed === false) {
+          map[key] = { status: 'failed', at: Date.now(), reason: 'interrupted_save' };
+          return 1;
+        }
+        unresolved += 1;
+        return 0;
+      });
+    })).then(function (counts) {
+      if (unresolved) return Promise.reject(new Error('idem_recovery_indeterminate'));
+      var changed = counts.reduce(function (s, n) { return s + n; }, 0);
+      if (changed) idemSave(map);
+      return changed;
+    });
+  };
+  (function recoverIdempotencyOnBoot() {
+    var attempts = 0;
+    function retry() {
+      if (attempts >= 20) return;
+      attempts += 1;
+      setTimeout(tick, 300);
+    }
+    function tick() {
+      try {
+        window.__phase2IdemRecover().then(function () { window.__phase2IdemReady = true; }, retry);
+      } catch (e) { retry(); }
+    }
+    // Start immediately: recovery queries IDB directly and does not depend
+    // on the app having hydrated its in-memory arrays yet.
+    if (typeof setTimeout === 'function') setTimeout(tick, 0);
+  })();
 
   // 2) Hold success/info toasts until the in-flight save settles.
   var baseToast = window.showToast;
@@ -27266,11 +27375,34 @@ function repairSplitLegAccounts() {
           try { baseToast('⚠️ العملية مُسجّلة مسبقاً — لم تُكرّر', 'warning'); } catch (e) { }
           return { success: false, reason: 'duplicate_operation', idempotent: true };
         }
+        var saves = [];
+        var previousSave = window.saveData;
+        if (typeof previousSave === 'function') {
+          window.saveData = function () {
+            var out;
+            try { out = previousSave.apply(this, arguments); }
+            catch (e) { out = Promise.reject(e); }
+            saves.push(Promise.resolve(out).then(function () { return true; }, function () { return false; }));
+            return out;
+          };
+        }
         var res;
         try { res = orig.apply(this, arguments); }
-        catch (e) { window.__phase2IdemFail(key, e && e.message); throw e; }
-        if (res && res.success) window.__phase2IdemComplete(key, { transactionId: res.transactionId, sourceId: res.sourceId });
-        else window.__phase2IdemFail(key, res && res.reason);
+        catch (e) {
+          if (typeof previousSave === 'function') window.saveData = previousSave;
+          window.__phase2IdemFail(key, e && e.message);
+          throw e;
+        }
+        if (typeof previousSave === 'function') window.saveData = previousSave;
+        if (res && res.success) {
+          var result = { transactionId: res.transactionId, sourceId: res.sourceId };
+          window.__phase2IdemPending(key, result);
+          if (saves.length) {
+            Promise.all(saves).then(function (states) {
+              finalizeSale(key, result, states.every(function (ok) { return ok === true; }));
+            });
+          } else { window.__phase2IdemComplete(key, result); }
+        } else { window.__phase2IdemFail(key, res && res.reason); }
         return res;
       };
     });

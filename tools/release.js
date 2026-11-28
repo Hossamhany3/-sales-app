@@ -43,6 +43,7 @@ n('tools/accounting-recon-test.js');
 n('tools/accounting-recon-real.js');
 n('tools/contract-sales-correction-test.js');
 n('tools/capital-correction-test.js');
+n('tools/crash-safe-idempotency-test.js');
 n('tools/es-trial-test.js');
 n('tools/es-tb-test.js');
 n('tools/ui-responsive-test.js');
