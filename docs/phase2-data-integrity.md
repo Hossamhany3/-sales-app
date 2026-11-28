@@ -103,8 +103,8 @@
 | `tools/phase2-savegate-test.js` | 30/30 — تأخير الرسائل، إسقاطها عند الفشل، فشل KV الأصلي، double-click sale، إعادة الإرسال، إعادة تشغيل التطبيق، منع التكرار، عدم تسريب الرمز |
 | `tools/phase2-outbox-test.js` | 12/12 — قبول كامل، قبول جزئي، غياب `accepted`، إعادة المحاولة بنفس `opId`، فصل مؤشر السحب الأصلي |
 | `tools/phase2-backup-test.js` | 10/10 — سلامة كل مسارات التصدير، رفض العبث، قبول النسخ القديمة، ثبات البصمة |
-| `release.js --checks-only` | 17/17 |
-| `release.js` كاملاً | 20 خطوة OK — `adb install -r` + device smoke **16/16** |
+| `release.js --checks-only` | 19 خطوة OK (بعد إضافة اختباري تصحيح العقود ورأس المال) |
+| `release.js` كاملاً | 22 خطوة OK — `adb install -r` + device smoke **16/16** |
 
 ### 7.4 منع التكرار (Idempotency)
 
