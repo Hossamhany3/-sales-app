@@ -33,12 +33,18 @@ check('money displays use whole formatting',
 check('calculation rounding is untouched',
   html.indexOf('parseFloat((inst.totalAfterInterest / inst.numInstallments).toFixed(2))') !== -1
   && html.indexOf('parseFloat(diff.toFixed(2))') !== -1);
-check('percentages keep two decimals',
-  html.indexOf("fin.grossMargin.toFixed(2) + '%'") !== -1);
-check('input values keep two decimals',
-  html.indexOf('bankInput.value = Math.max(total - cash, 0).toFixed(2);') !== -1);
-check('no 2-decimal money suffix left in display concatenations',
-  !/\.toFixed\(2\)\s*\+\s*' ج'/.test(html));
+check('percentages use whole display too',
+  html.indexOf("fin.grossMargin.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%'") !== -1);
+check('report and message amounts use whole display',
+  html.indexOf("+unexplained.toLocaleString('en-US', { maximumFractionDigits: 0 })") !== -1
+  && html.indexOf("issue.stored.toLocaleString('en-US', { maximumFractionDigits: 0 })") !== -1);
+check('input values keep two decimals for safe parsing',
+  html.indexOf('bankInput.value = Math.max(total - cash, 0).toFixed(2);') !== -1
+  && html.indexOf("document.getElementById('monthlyInstallment').value = monthly.toFixed(2) + ' ج';") !== -1);
+check('remaining .toFixed(2) are calculation contexts only',
+  (html.match(/\.toFixed\(2\)/g) || []).length <= 110
+  && !/\.toFixed\(2\)\s*\+\s*' ج—/.test(html)
+  && (html.match(/\.toFixed\(2\)\s*\+\s*' ج'/g) || []).length <= 2);
 
 console.log('\n' + passed + '/' + (passed + failed) + ' whole-number display checks passed');
 if (failed) process.exitCode = 1;

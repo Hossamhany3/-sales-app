@@ -4482,7 +4482,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                     || (merchantSales || []).some(x => x && x.merchantId == m.id)
                     || (merchantPayments || []).some(x => x && x.merchantId == m.id)
                     || (merchantPaymentsOut || []).some(x => x && x.merchantId == m.id);
-                if (!hasRecords) out.push({ code: 'MERCHANT_BALANCE_NO_RECORD', title: 'ذمة تاجر بدون معاملة', detail: m.name + ' — الرصيد ' + parts.balance.toFixed(2), ref: m.id });
+                if (!hasRecords) out.push({ code: 'MERCHANT_BALANCE_NO_RECORD', title: 'ذمة تاجر بدون معاملة', detail: m.name + ' — الرصيد ' + parts.balance.toLocaleString('en-US', { maximumFractionDigits: 0 }), ref: m.id });
             });
             transactions.forEach(t => {
                 if (!t) return;
@@ -5104,8 +5104,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             };
             const idx = s.lines.findIndex(l => String(l.productId) === String(p.id));
             if (idx >= 0) s.lines[idx] = line; else s.lines.push(line);
-            s.totalShortage = parseFloat(s.lines.filter(l => l.diff < 0).reduce((sum, l) => sum + Math.abs(l.value), 0).toFixed(2));
-            s.totalSurplus = parseFloat(s.lines.filter(l => l.diff > 0).reduce((sum, l) => sum + l.value, 0).toFixed(2));
+            s.totalShortage = parseFloat(s.lines.filter(l => l.diff < 0).reduce((sum, l) => sum + Math.abs(l.value), 0).toLocaleString('en-US', { maximumFractionDigits: 0 }));
+            s.totalSurplus = parseFloat(s.lines.filter(l => l.diff > 0).reduce((sum, l) => sum + l.value, 0).toLocaleString('en-US', { maximumFractionDigits: 0 }));
             s.net = parseFloat((s.totalSurplus - s.totalShortage).toFixed(2));
             saveData();
             return { success: true, line };
@@ -5131,8 +5131,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 });
             });
             net = parseFloat(net.toFixed(2));
-            session.totalShortage = parseFloat(session.lines.filter(l => l && l.diff < 0).reduce((sum, l) => sum + Math.abs(this.toNum(l.value)), 0).toFixed(2));
-            session.totalSurplus = parseFloat(session.lines.filter(l => l && l.diff > 0).reduce((sum, l) => sum + this.toNum(l.value), 0).toFixed(2));
+            session.totalShortage = parseFloat(session.lines.filter(l => l && l.diff < 0).reduce((sum, l) => sum + Math.abs(this.toNum(l.value)), 0).toLocaleString('en-US', { maximumFractionDigits: 0 }));
+            session.totalSurplus = parseFloat(session.lines.filter(l => l && l.diff > 0).reduce((sum, l) => sum + this.toNum(l.value), 0).toLocaleString('en-US', { maximumFractionDigits: 0 }));
             session.net = net;
             // قيد واحد صافٍ لكل جلسة: عجز = مصروف، زيادة = إيراد آخر (غير نقدي)
             if (Math.abs(net) >= 0.01) {
@@ -7413,7 +7413,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                         partnerId: a.partner.id,
                         notes: (isPos ? '💎 شهرة/إعادة تقييم (دائن) — ' : '🔻 تخفيض إعادة تقييم (مدين) — ')
                             + 'قبل دخول ' + (entrantRecord.name || 'الشريك الجديد')
-                            + ' | تقييم ' + valuation.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' − دفتري ' + bookEquityBefore.toFixed(2),
+                            + ' | تقييم ' + valuation.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' − دفتري ' + bookEquityBefore.toLocaleString('en-US', { maximumFractionDigits: 0 }),
                         sourceType: 'partner_admission', sourceId: admissionId,
                         operationType: 'goodwill_' + a.partner.id,
                         date: txnDate
@@ -7470,7 +7470,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                     type: 'partner_capital_out', amount: capitalTransferred,
                     partnerId: seller.id,
                     notes: '📤 نقل حصة رأس مال إلى ' + entrantRecord.name
-                        + ' — ' + newPercent.toFixed(2) + '% من حصة ' + seller.name,
+                        + ' — ' + newPercent.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '% من حصة ' + seller.name,
                     sourceType: 'partner_admission', sourceId: admissionId,
                     operationType: 'capital_out', date: txnDate
                 });
@@ -7478,7 +7478,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                     type: 'partner_capital_in', amount: capitalTransferred,
                     partnerId: entrantRecord.id,
                     notes: '📥 حصة رأس مال مشتراة من ' + seller.name
-                        + ' — ' + newPercent.toFixed(2) + '%',
+                        + ' — ' + newPercent.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%',
                     sourceType: 'partner_admission', sourceId: admissionId,
                     operationType: 'capital_in', date: txnDate
                 });
@@ -7563,7 +7563,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             logAudit('create', 'دخول شريك جديد', admissionId,
                 entrantRecord.name + ' | ' + (method === 'cash_injection' ? 'ضخ أموال' : method === 'asset_contribution' ? 'أصل عيني: ' + assetLabel : 'شراء حصة')
                 + ' | مبلغ ' + amount.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج | تقييم ' + valuation.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج'
-                + ' | نسبة ' + newPercent.toFixed(2) + '%'
+                + ' | نسبة ' + newPercent.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%'
                 + (recordGoodwill ? ' | شهرة/تقييم ' + goodwill.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج' : ''));
             saveData();
             return {
@@ -7646,7 +7646,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             const totalAfter = parseFloat(partners.reduce((s, p) => s + this.toNum(p.profitPercent), 0).toFixed(4));
             logAudit('delete', 'عكس دخول شريك', id,
                 'عكس ' + txns.length + ' قيد | ' + (rec.newPartnerName || '')
-                + ' | نسبة كانت ' + (this.toNum(rec.newPercent).toFixed(2)) + '%'
+                + ' | نسبة كانت ' + (this.toNum(rec.newPercent).toLocaleString('en-US', { maximumFractionDigits: 0 })) + '%'
                 + (removedPartner ? ' | حُذف الشريك الجديد (لم يكن مسجلاً قبل الدخول)' : '')
                 + ' | مجموع النسب بعد العكس ' + totalAfter + '%');
             saveData();
@@ -8258,7 +8258,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 } else if (issue.type === 'stock_mismatch') {
                     msg += 'المخزون المحسوب ' + issue.calculated + ' ≠ المخزّن ' + issue.stored;
                 } else if (issue.type === 'installment_balance_mismatch') {
-                    msg += 'المتبقي المحسوب ' + issue.calculated.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ≠ المخزّن ' + issue.stored.toFixed(2);
+                    msg += 'المتبقي المحسوب ' + issue.calculated.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ≠ المخزّن ' + issue.stored.toLocaleString('en-US', { maximumFractionDigits: 0 });
                 }
                 msg += '\n';
             });
@@ -10078,9 +10078,9 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             installments.forEach(inst => {
                 let totalPaid = (inst.schedule || []).reduce((s, sl) => s + (sl.paidAmount || 0), 0);
                 let expectedRemaining = Math.max((inst.totalAfterInterest || inst.purchasePrice || 0) - totalPaid, 0);
-                if (inst.remainingBalance != null && Math.abs(expectedRemaining - inst.remainingBalance) > 0.01) this.addIssue('installments','high','Balance mismatch: Contract #'+(inst.contractNo||inst.id),'Calculated '+expectedRemaining.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs stored '+inst.remainingBalance.toFixed(2), String(inst.id),'remainingBalance',expectedRemaining.toFixed(2),String(inst.remainingBalance),'INST_BALANCE_MISMATCH');
-                if (inst.remainingBalance != null && inst.remainingBalance < -0.01) this.addIssue('installments','critical','Negative remaining: Contract #'+(inst.contractNo||inst.id),'Remaining: '+inst.remainingBalance.toFixed(2), String(inst.id),'remainingBalance','>= 0',String(inst.remainingBalance),'INST_NEGATIVE_REMAINING');
-                if (inst.isPaid && inst.remainingBalance != null && Math.abs(inst.remainingBalance) > 0.01) this.addIssue('installments','high','Completed contract with balance: #'+(inst.contractNo||inst.id),'Remaining: '+inst.remainingBalance.toFixed(2), String(inst.id),'remainingBalance','0 when paid',String(inst.remainingBalance),'INST_PAID_WITH_BALANCE');
+                if (inst.remainingBalance != null && Math.abs(expectedRemaining - inst.remainingBalance) > 0.01) this.addIssue('installments','high','Balance mismatch: Contract #'+(inst.contractNo||inst.id),'Calculated '+expectedRemaining.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs stored '+inst.remainingBalance.toLocaleString('en-US', { maximumFractionDigits: 0 }), String(inst.id),'remainingBalance',expectedRemaining.toLocaleString('en-US', { maximumFractionDigits: 0 }),String(inst.remainingBalance),'INST_BALANCE_MISMATCH');
+                if (inst.remainingBalance != null && inst.remainingBalance < -0.01) this.addIssue('installments','critical','Negative remaining: Contract #'+(inst.contractNo||inst.id),'Remaining: '+inst.remainingBalance.toLocaleString('en-US', { maximumFractionDigits: 0 }), String(inst.id),'remainingBalance','>= 0',String(inst.remainingBalance),'INST_NEGATIVE_REMAINING');
+                if (inst.isPaid && inst.remainingBalance != null && Math.abs(inst.remainingBalance) > 0.01) this.addIssue('installments','high','Completed contract with balance: #'+(inst.contractNo||inst.id),'Remaining: '+inst.remainingBalance.toLocaleString('en-US', { maximumFractionDigits: 0 }), String(inst.id),'remainingBalance','0 when paid',String(inst.remainingBalance),'INST_PAID_WITH_BALANCE');
                 if (!inst.isPaid && inst.remainingBalance != null && Math.abs(inst.remainingBalance) < 0.01 && totalPaid > 0) this.addIssue('installments','medium','Open contract with zero balance: #'+(inst.contractNo||inst.id),'Should be marked paid','', 'isPaid','true','false','INST_ZERO_NOT_PAID');
                 if (!inst.merchantId) this.addIssue('installments','medium','Missing customer in #'+(inst.contractNo||inst.id),'No merchantId', String(inst.id),'merchantId','Present','Missing','INST_MISSING_CUSTOMER');
                 else if (!merchants.find(m => m.id == inst.merchantId)) this.addIssue('installments','high','Invalid customer in #'+(inst.contractNo||inst.id),'Merchant #'+inst.merchantId+' not found', String(inst.id),'merchantId','Existing merchant','Missing','INST_INVALID_CUSTOMER');
@@ -10089,7 +10089,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 if (!inst.schedule || inst.schedule.length === 0) this.addIssue('installments','medium','Missing schedule: #'+(inst.contractNo||inst.id),'No payment schedule', String(inst.id),'schedule','Present','Missing','INST_MISSING_SCHEDULE');
                 if (inst.totalAfterInterest != null && inst.purchasePrice != null) {
                     let expectedTotal = Math.max((inst.purchasePrice - (inst.paidUpfront || 0)) * (1 + (inst.interestRate || 0) / 100), 0);
-                    if (Math.abs(expectedTotal - inst.totalAfterInterest) > 1) this.addIssue('installments','high','totalAfterInterest mismatch: #'+(inst.contractNo||inst.id),'Expected '+expectedTotal.toLocaleString('en-US', { maximumFractionDigits: 0 })+' but stored '+inst.totalAfterInterest.toFixed(2), String(inst.id),'totalAfterInterest',expectedTotal.toFixed(2),String(inst.totalAfterInterest),'INST_TOTAL_MISMATCH');
+                    if (Math.abs(expectedTotal - inst.totalAfterInterest) > 1) this.addIssue('installments','high','totalAfterInterest mismatch: #'+(inst.contractNo||inst.id),'Expected '+expectedTotal.toLocaleString('en-US', { maximumFractionDigits: 0 })+' but stored '+inst.totalAfterInterest.toLocaleString('en-US', { maximumFractionDigits: 0 }), String(inst.id),'totalAfterInterest',expectedTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }),String(inst.totalAfterInterest),'INST_TOTAL_MISMATCH');
                 }
             });
         },
@@ -10126,14 +10126,14 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             if (Math.abs(unexplained) > 0.01) {
                 this.addIssue('accounts','medium','ميزان المراجعة غير متوازن',
                     'إجمالي المدين '+tb.totals.debit.toLocaleString('en-US', { maximumFractionDigits: 0 })+' | إجمالي الدائن '+tb.totals.credit.toFixed(2)
-                    + (Math.abs(explained) > 0.01 ? ' | مفسَّر (شراء تاجر): '+explained.toFixed(2) : '')
-                    + ' | غير مفسر: '+unexplained.toFixed(2),
-                    'COA','difference','0.00',unexplained.toFixed(2),'COA_TRIAL_DIFF');
+                    + (Math.abs(explained) > 0.01 ? ' | مفسَّر (شراء تاجر): '+explained.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '')
+                    + ' | غير مفسر: '+unexplained.toLocaleString('en-US', { maximumFractionDigits: 0 }),
+                    'COA','difference','0.00',unexplained.toLocaleString('en-US', { maximumFractionDigits: 0 }),'COA_TRIAL_DIFF');
             } else if (Math.abs(explained) > 0.01) {
                 // فرق معروف سببه (سعر شراء التاجر يخالف تكلفة الصنف) — يظهر كسطر مسمّى 323 دون تحذير مقلق
                 this.addIssue('accounts','low','فرق ميزان مفسَّر: فروق تقييم مخزون (شراء تاجر)',
                     'الفرق '+explained.toLocaleString('en-US', { maximumFractionDigits: 0 })+' ناتج عن شراء من تاجر بسعر يخالف تكلفة الصنف (بدون تغيير تكلفة الصنف)',
-                    'COA','difference','0.00',explained.toFixed(2),'COA_TRIAL_DIFF_EXPLAINED');
+                    'COA','difference','0.00',explained.toLocaleString('en-US', { maximumFractionDigits: 0 }),'COA_TRIAL_DIFF_EXPLAINED');
             }
         },
 
@@ -10148,7 +10148,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 let totals = BusinessLogic.getArabonTotals(a);
                 let expectedRemaining = totals.remaining;
                 if (a.remainingPaymentMethod === 'installments' || a.instId) { /* الرصيد مربوط بالعقد — يفحصه checkArabonReconciliation */ }
-                else if (a.remainingAmount != null && Math.abs(expectedRemaining - a.remainingAmount) > 1) this.addIssue('arabon','high','Remaining amount mismatch: arabon #'+a.id,'Expected '+expectedRemaining.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs stored '+a.remainingAmount.toFixed(2), String(a.id),'remainingAmount',expectedRemaining.toFixed(2),String(a.remainingAmount),'ARB_REMAINING_MISMATCH');
+                else if (a.remainingAmount != null && Math.abs(expectedRemaining - a.remainingAmount) > 1) this.addIssue('arabon','high','Remaining amount mismatch: arabon #'+a.id,'Expected '+expectedRemaining.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs stored '+a.remainingAmount.toLocaleString('en-US', { maximumFractionDigits: 0 }), String(a.id),'remainingAmount',expectedRemaining.toLocaleString('en-US', { maximumFractionDigits: 0 }),String(a.remainingAmount),'ARB_REMAINING_MISMATCH');
                 if (!a.isPaid && a.remainingBalance != null && Math.abs(a.remainingBalance) < 0.01 && (a.depositAmount || 0) > 0) this.addIssue('arabon','medium','Completed arabon #'+a.id+' not marked paid','',String(a.id),'isPaid','true','false','ARB_SHOULD_BE_PAID');
             });
         },
@@ -10169,7 +10169,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 let mpoTotal = merchantPaymentsOut.filter(p => p.merchantId == m.id).reduce((sum, p) => sum + (p.amount || 0), 0);
                 let expected = msTotal + mpoTotal - mpTotal - mprTotal;
                 let calcBalance = BusinessLogic.merchantBalanceFromTransactions(m.id);
-                if (Math.abs(expected - calcBalance) > 1) this.addIssue('merchants','high','Merchant balance calculation mismatch: '+m.name,'Expected '+expected.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs calculated '+calcBalance.toFixed(2), String(m.id),'balance',expected.toFixed(2),String(calcBalance),'MERCH_BALANCE_MISMATCH');
+                if (Math.abs(expected - calcBalance) > 1) this.addIssue('merchants','high','Merchant balance calculation mismatch: '+m.name,'Expected '+expected.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs calculated '+calcBalance.toLocaleString('en-US', { maximumFractionDigits: 0 }), String(m.id),'balance',expected.toLocaleString('en-US', { maximumFractionDigits: 0 }),String(calcBalance),'MERCH_BALANCE_MISMATCH');
             });
         },
 
@@ -10183,7 +10183,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                     if (t.partnerId != p.id) return;
                     calcBal += BusinessLogic.partnerBalanceDelta(t.type, t.amount);
                 });
-                if (Math.abs(calcBal - p.balance) > 1) this.addIssue('partners','high','Partner balance mismatch: '+p.name,'Calculated '+calcBal.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs stored '+p.balance.toFixed(2), String(p.id),'balance',calcBal.toFixed(2),String(p.balance),'PART_BALANCE_MISMATCH');
+                if (Math.abs(calcBal - p.balance) > 1) this.addIssue('partners','high','Partner balance mismatch: '+p.name,'Calculated '+calcBal.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs stored '+p.balance.toLocaleString('en-US', { maximumFractionDigits: 0 }), String(p.id),'balance',calcBal.toLocaleString('en-US', { maximumFractionDigits: 0 }),String(p.balance),'PART_BALANCE_MISMATCH');
             });
             transactions.forEach(t => {
                 if (['partner_deposit','partner_withdrawal','partner_profit','partner_loss','partner_capital_in','partner_capital_out','partner_goodwill','partner_revaluation_loss'].includes(t.type) && t.partnerId && !partners.find(p => p.id == t.partnerId)) this.addIssue('partners','high','Partner tx #'+t.id+' refs missing partner','Partner #'+t.partnerId, String(t.id),'partnerId','Existing','Missing','PART_ORPHAN_TX');
@@ -10318,8 +10318,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             const accountsTotal = BusinessLogic.openingLiquid() + accounts.reduce((s, a) => s + (BusinessLogic.accountBalance(a.id) - (parseFloat(a.balance) || 0)), 0);
             if (Math.abs(liq.total - accountsTotal) > 1) {
                 this.addIssue('accounts','high','إجمالي التقارير لا يساوي مجموع أرصدة الحسابات',
-                    'التقارير: '+liq.total.toLocaleString('en-US', { maximumFractionDigits: 0 })+' | الحسابات: '+accountsTotal.toFixed(2), '', 'total',
-                    accountsTotal.toFixed(2), liq.total.toFixed(2), 'ACC_REPORTS_MISMATCH');
+                    'التقارير: '+liq.total.toLocaleString('en-US', { maximumFractionDigits: 0 })+' | الحسابات: '+accountsTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }), '', 'total',
+                    accountsTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }), liq.total.toLocaleString('en-US', { maximumFractionDigits: 0 }), 'ACC_REPORTS_MISMATCH');
             }
             // (2) توزيع السيولة حسب النوع يجب أن يطابق مجموع الحسابات لكل نوع
             const byType = { cash: 0, bank: 0, vodafone: 0 };
@@ -10328,8 +10328,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             [['cash','الخزينة'],['bank','البنوك'],['vodafone','المحافظ']].forEach(([k, label]) => {
                 if (Math.abs(liq[k] - byType[k]) > 1) {
                     this.addIssue('accounts','high','Mismatch in '+label+' total',
-                        'التقارير: '+liq[k].toLocaleString('en-US', { maximumFractionDigits: 0 })+' | الحسابات: '+byType[k].toFixed(2), '', k,
-                        byType[k].toFixed(2), liq[k].toFixed(2), 'ACC_TYPE_MISMATCH');
+                        'التقارير: '+liq[k].toLocaleString('en-US', { maximumFractionDigits: 0 })+' | الحسابات: '+byType[k].toLocaleString('en-US', { maximumFractionDigits: 0 }), '', k,
+                        byType[k].toLocaleString('en-US', { maximumFractionDigits: 0 }), liq[k].toLocaleString('en-US', { maximumFractionDigits: 0 }), 'ACC_TYPE_MISMATCH');
                 }
             });
             // (3) كشف الحساب: الرصيد الافتتاحي + الوارد - المنصرف = الرصيد الافتتاحي المحسوب
@@ -10341,8 +10341,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 });
                 if (Math.abs(bal - BusinessLogic.accountBalance(a.id)) > 0.01) {
                     this.addIssue('accounts','high','Statement balance mismatch: '+a.name,
-                        'الكشف: '+bal.toLocaleString('en-US', { maximumFractionDigits: 0 })+' | الوحدة: '+BusinessLogic.accountBalance(a.id).toFixed(2),
-                        String(a.id), 'balance', bal.toFixed(2), BusinessLogic.accountBalance(a.id).toFixed(2), 'ACC_STATEMENT_MISMATCH');
+                        'الكشف: '+bal.toLocaleString('en-US', { maximumFractionDigits: 0 })+' | الوحدة: '+BusinessLogic.accountBalance(a.id).toLocaleString('en-US', { maximumFractionDigits: 0 }),
+                        String(a.id), 'balance', bal.toLocaleString('en-US', { maximumFractionDigits: 0 }), BusinessLogic.accountBalance(a.id).toLocaleString('en-US', { maximumFractionDigits: 0 }), 'ACC_STATEMENT_MISMATCH');
                 }
             });
             // (4) تنبيه: رأس المال في الإعدادات + أرصدة الافتتاح للحسابات قد يكون مضاعفة لنفس المال
@@ -10350,7 +10350,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             if ((parseFloat(openingCapital) || 0) > 0 && seedAccounts > 0) {
                 this.addIssue('accounts','high','رأس المال الافتتاحي مسجّل في مكانين (ازدواج)',
                     'رأس المال في الإعدادات: '+(parseFloat(openingCapital)||0).toLocaleString('en-US', { maximumFractionDigits: 0 })+' + أرصدة افتتاح الحسابات: '+seedAccounts.toLocaleString('en-US', { maximumFractionDigits: 0 })+' — استخدم أحدهما فقط',
-                    '', 'openingCapital', 'أحدهما فقط', ((parseFloat(openingCapital)||0) + seedAccounts).toFixed(2), 'ACC_DOUBLE_OPENING');
+                    '', 'openingCapital', 'أحدهما فقط', ((parseFloat(openingCapital)||0) + seedAccounts).toLocaleString('en-US', { maximumFractionDigits: 0 }), 'ACC_DOUBLE_OPENING');
             }
         },
 
@@ -10362,7 +10362,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                     if (t.partnerId != p.id) return;
                     calcBal += BusinessLogic.partnerBalanceDelta(t.type, t.amount);
                 });
-                if (Math.abs(calcBal - p.balance) > 1) this.addIssue('partners','high','Partner balance mismatch: '+p.name,'Calculated '+calcBal.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs stored '+p.balance.toFixed(2), String(p.id),'balance',calcBal.toFixed(2),String(p.balance),'PART_BALANCE_RECON');
+                if (Math.abs(calcBal - p.balance) > 1) this.addIssue('partners','high','Partner balance mismatch: '+p.name,'Calculated '+calcBal.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs stored '+p.balance.toLocaleString('en-US', { maximumFractionDigits: 0 }), String(p.id),'balance',calcBal.toLocaleString('en-US', { maximumFractionDigits: 0 }),String(p.balance),'PART_BALANCE_RECON');
             });
         },
 
@@ -10389,7 +10389,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                     this.addIssue('merchants', 'high', 'مطابقة رصيد التاجر تحتاج مراجعة: ' + m.name,
                         'الرصيد المعتمد: ' + rec.recordBalance.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' | إعادة الحساب: ' + rec.recomputed.toLocaleString('en-US', { maximumFractionDigits: 0 })
                             + ' | عدد الفروق: ' + rec.issues.length,
-                        String(m.id), 'balance', rec.recomputed.toFixed(2), rec.recordBalance.toFixed(2), 'MERCH_RECON_MISMATCH');
+                        String(m.id), 'balance', rec.recomputed.toLocaleString('en-US', { maximumFractionDigits: 0 }), rec.recordBalance.toLocaleString('en-US', { maximumFractionDigits: 0 }), 'MERCH_RECON_MISMATCH');
                 }
             });
         },
@@ -10413,8 +10413,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 } else if (!a.isPaid) {
                     if (Math.abs(totals.remaining - BusinessLogic.toNum(a.remainingAmount)) > 1) {
                         this.addIssue('arabon', 'high', 'Arabon remaining mismatch: #' + a.id,
-                            'Expected ' + totals.remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' vs stored ' + BusinessLogic.toNum(a.remainingAmount).toFixed(2),
-                            String(a.id), 'remainingAmount', totals.remaining.toFixed(2), String(a.remainingAmount), 'ARB_RECON_REMAINING');
+                            'Expected ' + totals.remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' vs stored ' + BusinessLogic.toNum(a.remainingAmount).toLocaleString('en-US', { maximumFractionDigits: 0 }),
+                            String(a.id), 'remainingAmount', totals.remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }), String(a.remainingAmount), 'ARB_RECON_REMAINING');
                     }
                 }
             });
@@ -10443,7 +10443,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                     const total = linked.reduce((s, t) => s + (parseFloat(t.amount) || 0), 0);
                     const expected = expectedVal(r);
                     if (expected == null) return;
-                    if (Math.abs(total - expected) > 1) this.addIssue(sourceType === 'merchant_sale' ? 'merchants' : 'merchants','high', recLabel(r)+' sum mismatch', 'Transactions total '+total.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs expected '+expected.toFixed(2), String(r.id), 'transactionIds', expected.toFixed(2), total.toFixed(2),'LEDGER_SPLIT_SUM');
+                    if (Math.abs(total - expected) > 1) this.addIssue(sourceType === 'merchant_sale' ? 'merchants' : 'merchants','high', recLabel(r)+' sum mismatch', 'Transactions total '+total.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs expected '+expected.toLocaleString('en-US', { maximumFractionDigits: 0 }), String(r.id), 'transactionIds', expected.toLocaleString('en-US', { maximumFractionDigits: 0 }), total.toLocaleString('en-US', { maximumFractionDigits: 0 }),'LEDGER_SPLIT_SUM');
                 });
             };
             checkSplitSum(merchantSales, 'merchant_sale', r => (parseFloat(r.sellPrice)||0) * (parseFloat(r.quantity)||1), r => 'MerchantSale #'+r.id);
@@ -10456,7 +10456,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                     const linked = transactions.filter(t => tids.includes(t.id));
                     if (!linked.length) return;
                     const total = linked.reduce((s, t) => s + (parseFloat(t.amount)||0), 0);
-                    if (Math.abs(total - (parseFloat(pay.amount)||0)) > 1) this.addIssue('merchants','medium',(isOut?'Payout':'Payment')+' #'+pay.id+' sum mismatch','Linked txs '+total.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs amount '+pay.amount, String(pay.id), 'amount', String(pay.amount), total.toFixed(2),'LEDGER_PAY_SUM');
+                    if (Math.abs(total - (parseFloat(pay.amount)||0)) > 1) this.addIssue('merchants','medium',(isOut?'Payout':'Payment')+' #'+pay.id+' sum mismatch','Linked txs '+total.toLocaleString('en-US', { maximumFractionDigits: 0 })+' vs amount '+pay.amount, String(pay.id), 'amount', String(pay.amount), total.toLocaleString('en-US', { maximumFractionDigits: 0 }),'LEDGER_PAY_SUM');
                 });
             };
             checkPaySums(merchantPayments, false);
@@ -10749,13 +10749,13 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             ['خصومات البيوع', fin.totalDiscounts.toLocaleString('en-US', { maximumFractionDigits: 0 })],
             ['تكلفة البضاعة المباعة (COGS)', fin.cogs.toLocaleString('en-US', { maximumFractionDigits: 0 })],
             ['إجمالي الربح', fin.grossProfit.toLocaleString('en-US', { maximumFractionDigits: 0 })],
-            ['هامش إجمالي الربح', fin.grossMargin.toFixed(2) + '%'],
+            ['هامش إجمالي الربح', fin.grossMargin.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%'],
             ['إجمالي المصروفات التشغيلية', fin.expenses.toLocaleString('en-US', { maximumFractionDigits: 0 })],
             ['عمولات الموظفين', fin.totalCommissions.toLocaleString('en-US', { maximumFractionDigits: 0 })],
             ['صافي الربح التشغيلي', fin.operatingProfit.toLocaleString('en-US', { maximumFractionDigits: 0 })],
             ['أرباح فوائد التقسيط', fin.interestProfit.toLocaleString('en-US', { maximumFractionDigits: 0 })],
             ['صافي الربح الفعلي', fin.netProfit.toLocaleString('en-US', { maximumFractionDigits: 0 })],
-            ['هامش صافي الربح', fin.netMargin.toFixed(2) + '%']
+            ['هامش صافي الربح', fin.netMargin.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%']
         ];
         const blob = new Blob([BOM + rows.map(r => r.map(escCsv).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -12315,9 +12315,9 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         const tb = coaLoad();
         if (tb.error) { showToast('تعذر بناء ميزان المراجعة', 'error'); return; }
         const rows = [['الكود', 'اسم الحساب', 'مدين', 'دائن', 'الصافي']];
-        tb.leaves.forEach(l => rows.push([l.code, l.name, l.debit.toFixed(2), l.credit.toFixed(2), l.balance.toLocaleString('en-US', { maximumFractionDigits: 0 })]));
+        tb.leaves.forEach(l => rows.push([l.code, l.name, l.debit.toLocaleString('en-US', { maximumFractionDigits: 0 }), l.credit.toLocaleString('en-US', { maximumFractionDigits: 0 }), l.balance.toLocaleString('en-US', { maximumFractionDigits: 0 })]));
         rows.push([]);
-        rows.push(['الإجمالي', '', tb.totals.debit.toFixed(2), tb.totals.credit.toFixed(2), tb.totals.difference.toLocaleString('en-US', { maximumFractionDigits: 0 })]);
+        rows.push(['الإجمالي', '', tb.totals.debit.toLocaleString('en-US', { maximumFractionDigits: 0 }), tb.totals.credit.toLocaleString('en-US', { maximumFractionDigits: 0 }), tb.totals.difference.toLocaleString('en-US', { maximumFractionDigits: 0 })]);
         if (Math.abs(tb.totals.explained || 0) >= 0.01) rows.push(['فروق تقييم مخزون (شراء تاجر) — مفسَّرة', '', '', '', (tb.totals.explained).toLocaleString('en-US', { maximumFractionDigits: 0 })]);
         if (Math.abs(tb.totals.unexplained || 0) >= 0.01) rows.push(['فروق غير مفسرة', '', '', '', (tb.totals.unexplained).toLocaleString('en-US', { maximumFractionDigits: 0 })]);
         rows.push(['الحالة', tb.totals.balanced ? 'متوازن' : (tb.totals.explainedFully ? 'فرق مفسَّر (شراء تاجر)' : 'غير متوازن'), '', '', '']);
@@ -12678,10 +12678,10 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         rows.forEach(r => {
             const baseLabel = r.emp.commissionType === 'percent' ? (r.emp.commissionValue || 0) + '%' :
                 r.emp.commissionType === 'fixed' ? (r.emp.commissionValue || 0) + ' ج/عملية' : '—';
-            csv.push([r.emp.name, baseLabel, r.count, r.totalProfit.toFixed(2), r.due.toFixed(2), r.paid.toFixed(2), r.remaining.toLocaleString('en-US', { maximumFractionDigits: 0 })]);
+            csv.push([r.emp.name, baseLabel, r.count, r.totalProfit.toLocaleString('en-US', { maximumFractionDigits: 0 }), r.due.toLocaleString('en-US', { maximumFractionDigits: 0 }), r.paid.toLocaleString('en-US', { maximumFractionDigits: 0 }), r.remaining.toLocaleString('en-US', { maximumFractionDigits: 0 })]);
         });
         csv.push([]);
-        csv.push(['الإجمالي', '', '', '', totalDue.toFixed(2), totalPaid.toFixed(2), totalRemaining.toLocaleString('en-US', { maximumFractionDigits: 0 })]);
+        csv.push(['الإجمالي', '', '', '', totalDue.toLocaleString('en-US', { maximumFractionDigits: 0 }), totalPaid.toLocaleString('en-US', { maximumFractionDigits: 0 }), totalRemaining.toLocaleString('en-US', { maximumFractionDigits: 0 })]);
         const payouts = getCommissionPayouts(range).slice().sort((a, b) => new Date(b.date) - new Date(a.date));
         csv.push([]);
         csv.push(['أوامر الصرف المسجلة']);
@@ -12738,7 +12738,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         if (limit <= 0.01) { showToast('لا توجد عمولة متبقية للصرف لهذا الموظف', 'error'); return; }
         const pick = await showPaymentModal(
             'المبلغ المطلوب صرفه لـ ' + emp.name + ' (الحد الأقصى ' + limit.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج):',
-            limit.toFixed(2), '💸 صرف عمولة',
+            limit.toLocaleString('en-US', { maximumFractionDigits: 0 }), '💸 صرف عمولة',
             { hideSplit: true, requireAccount: accounts.filter(a => !a.archived).length > 0, defaultAccountId: BusinessLogic.defaultAccountId() }
         );
         if (!pick || typeof pick !== 'object') return;
@@ -13303,7 +13303,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         let running = fromDate ? allRows.filter(r => new Date(r.date) < fromDate).reduce((s, r) => s + (r.credit || 0) - (r.debit || 0), 0) : 0;
         let csvRows = rows.map(r => {
             running += (r.credit || 0) - (r.debit || 0);
-            return [new Date(r.date).toLocaleDateString('ar-EG-u-nu-latn'), r.desc, r.debit ? r.debit.toFixed(2) : '', r.credit ? r.credit.toFixed(2) : '', running.toLocaleString('en-US', { maximumFractionDigits: 0 })];
+            return [new Date(r.date).toLocaleDateString('ar-EG-u-nu-latn'), r.desc, r.debit ? r.debit.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '', r.credit ? r.credit.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '', running.toLocaleString('en-US', { maximumFractionDigits: 0 })];
         });
         let finalBal = running;
         csvRows.push([]);
@@ -13451,10 +13451,10 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             const margin = d.revenue ? (profit / d.revenue * 100).toFixed(1) : 0;
             totalCost += d.costTotal;
             totalRev += d.revenue;
-            rows.push([d.name, d.qty, (d.costTotal / (d.qty || 1)).toFixed(2), d.costTotal.toFixed(2), d.revenue.toFixed(2), profit.toFixed(2), margin]);
+            rows.push([d.name, d.qty, (d.costTotal / (d.qty || 1)).toLocaleString('en-US', { maximumFractionDigits: 0 }), d.costTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }), d.revenue.toLocaleString('en-US', { maximumFractionDigits: 0 }), profit.toLocaleString('en-US', { maximumFractionDigits: 0 }), margin]);
         });
         rows.push([]);
-        rows.push(['الإجمالي', '', '', totalCost.toFixed(2), totalRev.toFixed(2), (totalRev - totalCost).toFixed(2), '']);
+        rows.push(['الإجمالي', '', '', totalCost.toLocaleString('en-US', { maximumFractionDigits: 0 }), totalRev.toLocaleString('en-US', { maximumFractionDigits: 0 }), (totalRev - totalCost).toLocaleString('en-US', { maximumFractionDigits: 0 }), '']);
         const blob = new Blob([BOM + rows.map(r => r.map(escCsv).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -14595,10 +14595,10 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             const msg = buildMsg(templateKey, {
                 name: m.name || 'عميلنا العزيز',
                 device: inst.deviceName || '',
-                amount: dueTotal.toFixed(2),
+                amount: dueTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }),
                 index: dueSlots.length ? String(dueSlots[0].index) : '1',
                 date: nextDue,
-                remaining: installmentRemaining(inst).toFixed(2)
+                remaining: installmentRemaining(inst).toLocaleString('en-US', { maximumFractionDigits: 0 })
             });
             recipients.push({ phone: m.phone, wa: normWaNumber(m.phone), name: m.name, msg });
         });
@@ -15522,7 +15522,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         let total = remaining * (1 + rate / 100);
         let monthly = total / months;
         document.getElementById('totalAfterInterest').value = total.toFixed(2);
-        document.getElementById('monthlyInstallment').value = monthly.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج';
+        document.getElementById('monthlyInstallment').value = monthly.toFixed(2) + ' ج';
     }
 
     ['purchasePrice', 'paidUpfront', 'interestRate', 'numInstallments'].forEach(id => 
@@ -16436,7 +16436,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             let inst = installments.find(i => i.id == id);
             if (!inst) return;
             let prePaidSlots = (inst.schedule || []).map(s => !!s.isPaid);
-            let result = await showPaymentModal('المبلغ المحصل\nالمطلوب: ' + inst.monthlyAmount.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج.م\nالمتبقي الكلي: ' + inst.remainingBalance.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج.م', inst.monthlyAmount.toFixed(2), '💵 تحصيل', { showDate: true, defaultDate: todayLocalKey() });
+            let result = await showPaymentModal('المبلغ المحصل\nالمطلوب: ' + inst.monthlyAmount.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج.م\nالمتبقي الكلي: ' + inst.remainingBalance.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج.م', inst.monthlyAmount.toLocaleString('en-US', { maximumFractionDigits: 0 }), '💵 تحصيل', { showDate: true, defaultDate: todayLocalKey() });
             if (!result || isNaN(result.amount)) return;
             let val = result.amount;
             let payDate = (result.date || todayLocalKey()).slice(0, 10);
@@ -16478,7 +16478,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             let ok = await showConfirmModal('سداد كامل المتبقي (' + remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج) لعقد رقم ' + (inst.contractNo || id) + '؟', '💳 تسوية نهائية');
             if (!ok) return;
 
-            let result = await showPaymentModal('تسوية العقد بالكامل\nالمطلوب: ' + remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج.م\n' + (inst.deviceName || 'جهاز'), remaining.toFixed(2), '💳 سداد كامل', { showDate: true, defaultDate: todayLocalKey() });
+            let result = await showPaymentModal('تسوية العقد بالكامل\nالمطلوب: ' + remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج.م\n' + (inst.deviceName || 'جهاز'), remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }), '💳 سداد كامل', { showDate: true, defaultDate: todayLocalKey() });
             if (!result || isNaN(result.amount) || result.amount <= 0) return;
             let val = Math.min(parseFloat(result.amount), remaining);
             let payDate = (result.date || todayLocalKey()).slice(0, 10);
@@ -16609,7 +16609,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             let oldDate = localDateKey(g.date) || todayLocalKey();
             let msg = 'تعديل دفعة سداد\nالعميل: ' + mName + '\nالجهاز: ' + devName +
                 '\nالدفعة الحالية: ' + g.amount.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج\nتاريخها: ' + oldDate;
-            let res = await showPaymentModal(msg, g.amount.toFixed(2), '✏️ تعديل دفعة', { showDate: true, defaultDate: oldDate });
+            let res = await showPaymentModal(msg, g.amount.toLocaleString('en-US', { maximumFractionDigits: 0 }), '✏️ تعديل دفعة', { showDate: true, defaultDate: oldDate });
             if (!res || typeof res !== 'object' || isNaN(res.amount)) return;
 
             let origAccount = (g.txns.find(t => t.accountId != null && t.accountId !== '') || {}).accountId;
@@ -16685,7 +16685,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         let price = parseFloat(document.getElementById('arabonSellPrice').value) || 0;
         let deposit = parseFloat(document.getElementById('arabonDeposit').value) || 0;
         let remaining = Math.max(price - deposit, 0);
-        document.getElementById('arabonRemaining').value = remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج';
+        document.getElementById('arabonRemaining').value = remaining.toFixed(2) + ' ج';
     };
 
     document.getElementById('arabonForm').addEventListener('submit', (e) => {
@@ -17063,7 +17063,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             '<h2>🤝 كشف حساب عقد العربون</h2>' +
             '<div class="info">' + mName + (mPhone ? ' | 📱 ' + mPhone : '') + ' — ' + new Date().toLocaleString('ar-EG-u-nu-latn') + '</div>' +
             '<table><thead><tr><th>التاريخ</th><th>البيان</th><th>عليه</th><th>له</th></tr></thead><tbody>' +
-            rows.map(r => '<tr><td>' + (r.date || '').slice(0,10) + '</td><td>' + escapeHtml(r.desc) + '</td><td class="pos">' + (r.debit ? r.debit.toFixed(2) : '-') + '</td><td class="neg">' + (r.credit ? r.credit.toFixed(2) : '-') + '</td></tr>').join('') +
+            rows.map(r => '<tr><td>' + (r.date || '').slice(0,10) + '</td><td>' + escapeHtml(r.desc) + '</td><td class="pos">' + (r.debit ? r.debit.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '-') + '</td><td class="neg">' + (r.credit ? r.credit.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '-') + '</td></tr>').join('') +
             '<tr class="total-row"><td colspan="2">الإجمالي</td><td class="pos">' + totalDebit.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '</td><td class="neg">' + totalCredit.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '</td></tr>' +
             '<tr class="bal-row"><td colspan="2">المتبقي</td><td colspan="2" class="neg">' + balance.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</td></tr>' +
             '</tbody></table>' +
@@ -17166,7 +17166,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 let total = payAmt * (1 + r / 100);
                 let monthly = total / m;
                 let el = document.getElementById('arabonPayMonthly');
-                if (el) el.value = monthly.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج / شهر';
+                if (el) el.value = monthly.toFixed(2) + ' ج / شهر';
             };
             if (pRate) pRate.addEventListener('input', calcMonthly);
             if (pMonths) pMonths.addEventListener('input', calcMonthly);
@@ -18270,7 +18270,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             let b = (s.totalSales + s.totalPaymentsOut) - (s.totalPayments + s.totalPurchases);
             let balColor = b > 0 ? 'var(--danger)' : (b < 0 ? 'var(--success)' : 'var(--text-muted)');
             let balBg = b > 0 ? 'var(--danger-light)' : (b < 0 ? 'var(--success-light)' : 'var(--background)');
-            let balLabel = b > 0 ? 'عليه مبلغ: ' + b.toFixed(2) : (b < 0 ? 'له مبلغ: ' + Math.abs(b).toFixed(2) : 'مسدد');
+            let balLabel = b > 0 ? 'عليه مبلغ: ' + b.toLocaleString('en-US', { maximumFractionDigits: 0 }) : (b < 0 ? 'له مبلغ: ' + Math.abs(b).toLocaleString('en-US', { maximumFractionDigits: 0 }) : 'مسدد');
             html += '<div class="card" style="cursor:pointer;border-right:4px solid ' + (b > 0 ? 'var(--danger)' : 'var(--success)') + ';padding:10px 14px;margin-bottom:8px;" onclick="window.showMerchantPage(' + merchantId + ')">';
             html += '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">';
             html += '<div style="min-width:0;flex:1;">';
@@ -18568,7 +18568,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             if (segRows.length > 1) {
                 html += '<h4 style="font-size:0.85rem;margin:10px 0 6px;">🕒 شرائح الفترة (النسب تتغير عند دخول شريك)</h4>' +
                     '<table class="merchant-statement-table" style="font-size:0.82rem;"><thead><tr><th>الشريحة</th><th>صافي الشريحة</th><th>مجموع النسب</th><th>عدد الشركاء</th></tr></thead><tbody>' +
-                    segRows.map(s => '<tr><td>' + esc(s.from) + ' → ' + esc(s.to) + '</td><td style="font-weight:700;color:' + (s.net >= 0 ? 'var(--success)' : 'var(--danger)') + ';">' + s.net.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</td><td>' + s.totalPercent.toFixed(2) + '%</td><td>' + s.count + '</td></tr>').join('') +
+                    segRows.map(s => '<tr><td>' + esc(s.from) + ' → ' + esc(s.to) + '</td><td style="font-weight:700;color:' + (s.net >= 0 ? 'var(--success)' : 'var(--danger)') + ';">' + s.net.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</td><td>' + s.totalPercent.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</td><td>' + s.count + '</td></tr>').join('') +
                     '</tbody></table>';
             }
             html += '<table class="merchant-statement-table" style="font-size:0.85rem;"><thead><tr><th>الشريك</th><th>النسبة الفعلية</th><th>الحصة</th></tr></thead><tbody>';
@@ -18779,7 +18779,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             const proj = oldPctSum * dil + np;
             const color = proj > 100.05 ? 'var(--danger)' : 'var(--success)';
             res.innerHTML = 'نسبة Nuevo: <strong>' + np.toFixed(4) + '%</strong><br>' +
-                'مجموع بعد: <strong style="color:' + color + ';">' + proj.toFixed(2) + '%</strong>' +
+                'مجموع بعد: <strong style="color:' + color + ';">' + proj.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</strong>' +
                 (proj > 100.05 ? '<br><span style="color:var(--danger);">⚠️ تجاوز 100%</span>' : '');
         });
     };
@@ -18831,10 +18831,10 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
         if (!(amount > 0)) error = 'أدخل المبلغ المدفوع من الشريك الجديد.';
         else if (!(valuation > 0)) error = 'أدخل التقييم الحالي للمشروع قبل الدخول.';
         else if (!isExpand && !seller) error = 'اختر الشريك البائع.';
-        else if (!isExpand && seller && newPercent > sellerPct + 0.0001) error = 'نسبة الشريك الجديد (' + newPercent.toFixed(2) + '%) تتجاوز حصة الشريك البائع (' + sellerPct.toFixed(2) + '%).';
+        else if (!isExpand && seller && newPercent > sellerPct + 0.0001) error = 'نسبة الشريك الجديد (' + newPercent.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%) تتجاوز حصة الشريك البائع (' + sellerPct.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%).';
         else if (!entrant && !name) error = 'أدخل اسم الشريك الجديد.';
         else if (isAsset && !val('paAssetName').trim()) error = 'أدخل اسم الأصل المقدم.';
-        else if (projectedTotal > 100.05) error = 'مجموع النسب بعد الدخول (' + projectedTotal.toFixed(2) + '%) سيتجاوز 100%.';
+        else if (projectedTotal > 100.05) error = 'مجموع النسب بعد الدخول (' + projectedTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%) سيتجاوز 100%.';
 
         let html = '';
         html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">' +
@@ -18849,7 +18849,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
         '</div>';
 
         if (oldPctSum < 99.99 && oldPctSum > 0) {
-            html += '<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:10px;">ℹ️ مجموع نسب الشركاء القدامى ' + oldPctSum.toFixed(2) + '% — الباقي ' + (100 - oldPctSum).toFixed(2) + '% لصاحب النشاط (غير مسند). الدخول (أ) سيوزّع الفرق على الجميع.</div>';
+            html += '<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:10px;">ℹ️ مجموع نسب الشركاء القدامى ' + oldPctSum.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '% — الباقي ' + (100 - oldPctSum).toLocaleString('en-US', { maximumFractionDigits: 0 }) + '% لصاحب النشاط (غير مسند). الدخول (أ) سيوزّع الفرق على الجميع.</div>';
         }
         if (amount > 0 && valuation > 0 && (isExpand || seller)) {
             html += '<table class="merchant-statement-table" style="font-size:0.83rem;"><thead><tr><th>الشريك</th><th>النسبة قبل</th><th>النسبة بعد</th><th>رصيد رأس المال بعد</th></tr></thead><tbody>';
@@ -18863,7 +18863,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             });
             const entrantAfterBal = isExpand ? amount : transferPreview;
             html += '<tr style="background:var(--success-light);"><td>➕ ' + esc(entrant ? entrant.name : (name || 'الشريك الجديد')) + '</td><td>0.0000%</td><td style="font-weight:700;">' + newPercent.toFixed(4) + '%</td><td>' + entrantAfterBal.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</td></tr>';
-            html += '<tr style="font-weight:700;"><td>المجموع</td><td>' + oldPctSum.toFixed(2) + '%</td><td>' + (isExpand ? projectedTotal.toFixed(4) : oldPctSum.toFixed(4)) + '%</td><td>' + (bookEquity + (isExpand ? amount : 0) + (recordGoodwill ? goodwill : 0)).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</td></tr>';
+            html += '<tr style="font-weight:700;"><td>المجموع</td><td>' + oldPctSum.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</td><td>' + (isExpand ? projectedTotal.toFixed(4) : oldPctSum.toFixed(4)) + '%</td><td>' + (bookEquity + (isExpand ? amount : 0) + (recordGoodwill ? goodwill : 0)).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</td></tr>';
             html += '</tbody></table>';
             if (!isCash && Math.abs(amount - transferPreview) >= 0.01) {
                 html += '<div style="font-size:0.78rem;color:var(--text-muted);margin-top:6px;">ℹ️ الفرق ' + Math.abs(amount - transferPreview).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج بين المبلغ المدفوع (' + amount.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج) وقيمة الحصة الدفترية (' + transferPreview.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج) يُدفع للشريك البائع شخصياً ولا يخص المشروع' + (recordGoodwill ? '.' : ' (لم تُسجل شهرة).') + '</div>';
@@ -18902,7 +18902,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             const creditTotal = journal.filter(l => l.side === 'credit').reduce((s, l) => s + l.amount, 0);
             html += '<h4 style="font-size:0.9rem;margin:12px 0 6px;">🧾 قيد اليومية الافتتاحي المقترح</h4>' +
                 '<table class="merchant-statement-table" style="font-size:0.83rem;"><thead><tr><th>البيان</th><th>مدين</th><th>دائن</th></tr></thead><tbody>' +
-                journal.map(l => '<tr><td>' + esc(l.label) + '</td><td style="color:var(--danger);font-weight:700;">' + (l.side === 'debit' ? l.amount.toFixed(2) : '') + '</td><td style="color:var(--success);font-weight:700;">' + (l.side === 'credit' ? l.amount.toFixed(2) : '') + '</td></tr>').join('') +
+                journal.map(l => '<tr><td>' + esc(l.label) + '</td><td style="color:var(--danger);font-weight:700;">' + (l.side === 'debit' ? l.amount.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '') + '</td><td style="color:var(--success);font-weight:700;">' + (l.side === 'credit' ? l.amount.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '') + '</td></tr>').join('') +
                 '<tr style="font-weight:800;border-top:2px solid var(--border);"><td>الإجمالي</td><td>' + debitTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '</td><td>' + creditTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '</td></tr>' +
                 '</tbody></table>' +
                 (Math.abs(debitTotal - creditTotal) < 0.01 ? '<div style="font-size:0.78rem;color:var(--success);margin-top:4px;">✅ القيد متوازن</div>' : '<div style="font-size:0.78rem;color:var(--danger);margin-top:4px;">⚠️ القيد غير متوازن</div>');
@@ -18925,7 +18925,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             history.innerHTML = dists.length
                 ? dists.map(d => '<div class="card" style="padding:8px 10px;margin-bottom:6px;font-size:0.82rem;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;">' +
                     '<span>' + (d.method === 'cash_injection' ? '💵 ضخ أموال' : d.method === 'asset_contribution' ? '📦 أصل عيني' : '🔁 شراء حصة') + ' — <strong>' + esc(d.newPartnerName) + '</strong></span>' +
-                    '<span>' + (d.newPercent || 0).toFixed(2) + '%</span>' +
+                    '<span>' + (d.newPercent || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</span>' +
                     '<span style="color:var(--text-muted);">' + new Date(d.date).toLocaleDateString('ar-EG-u-nu-latn') + '</span>' +
                     '<button class="btn-sm btn-outline" onclick="showPartnerAdmissionDetails(\'' + esc(d.id) + '\')">عرض القيد</button>' +
                 '</div>').join('')
@@ -18978,7 +18978,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
         const overlay = document.getElementById('partnerAdmissionOverlay');
         if (overlay) overlay.remove();
         renderPartners(); renderTransactions(); renderDashboard();
-        showToast('✅ تم دخول ' + res.record.newPartnerName + ' بنسبة ' + res.newPercent.toFixed(2) + '%');
+        showToast('✅ تم دخول ' + res.record.newPartnerName + ' بنسبة ' + res.newPercent.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%');
         window.showPartnerAdmissionDetails(res.admissionId);
     };
 
@@ -19031,7 +19031,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
                 '<h4 style="font-size:0.9rem;margin:12px 0 6px;">🧾 قيد اليومية</h4>' +
                 (journal.length
                     ? '<table class="merchant-statement-table" style="font-size:0.83rem;"><thead><tr><th>البيان</th><th>مدين</th><th>دائن</th></tr></thead><tbody>' +
-                        journal.map(l => '<tr><td>' + esc(l.label) + '</td><td style="color:var(--danger);font-weight:700;">' + (l.side === 'debit' ? (parseFloat(l.amount) || 0).toFixed(2) : '') + '</td><td style="color:var(--success);font-weight:700;">' + (l.side === 'credit' ? (parseFloat(l.amount) || 0).toFixed(2) : '') + '</td></tr>').join('') +
+                        journal.map(l => '<tr><td>' + esc(l.label) + '</td><td style="color:var(--danger);font-weight:700;">' + (l.side === 'debit' ? (parseFloat(l.amount) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) : '') + '</td><td style="color:var(--success);font-weight:700;">' + (l.side === 'credit' ? (parseFloat(l.amount) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) : '') + '</td></tr>').join('') +
                         '<tr style="font-weight:800;border-top:2px solid var(--border);"><td>الإجمالي</td><td>' + debitTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '</td><td>' + creditTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '</td></tr>' +
                       '</tbody></table>' + (Math.abs(debitTotal - creditTotal) < 0.01 ? '<div style="font-size:0.78rem;color:var(--success);margin-top:4px;">✅ القيد متوازن</div>' : '<div style="font-size:0.78rem;color:var(--danger);margin-top:4px;">⚠️ القيد غير متوازن</div>')
                     : '<div style="color:var(--text-muted);">لا توجد بنود قيد محفوظة.</div>') +
@@ -19049,7 +19049,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             'سيتم عكس عملية دخول «' + rec.newPartnerName + '» بالكامل:\n' +
             '• حذف كل قيود العملية (' + (Array.isArray(rec.journal) ? rec.journal.length : 0) + ' بند)\n' +
             '• استرجاع أرصدة رأس المال إلى ما قبل الدخول\n' +
-            '• استرجاع النسب السابقة (' + (rec.oldPercents || []).map(p => p.name + ' ' + (parseFloat(p.percent) || 0).toFixed(2) + '%').join(' | ') + ')\n\n' +
+            '• استرجاع النسب السابقة (' + (rec.oldPercents || []).map(p => p.name + ' ' + (parseFloat(p.percent) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%').join(' | ') + ')\n\n' +
             'لا يمكن التراجع عن هذا الإجراء إلا بالتراجع العام. هل تريد المتابعة؟',
             '⚠️ تأكيد عكس العملية');
         if (!ok) return;
@@ -19102,7 +19102,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             '<td style="font-weight:800;color:var(--primary);">' + r.pct.toFixed(4) + '%</td>' +
             '<td>' + (parseFloat(r.p.balance) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</td>' +
             '<td style="color:' + (r.net >= 0 ? 'var(--success)' : 'var(--danger)') + ';font-weight:700;">' + (r.net >= 0 ? '+' : '') + r.net.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</td>' +
-            '<td style="color:' + (r.roi >= 0 ? 'var(--success)' : 'var(--danger)') + ';">' + r.roi.toFixed(2) + '%</td>' +
+            '<td style="color:' + (r.roi >= 0 ? 'var(--success)' : 'var(--danger)') + ';">' + r.roi.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</td>' +
             '<td>' + (r.valued === null ? '—' : r.valued.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج') + '</td>' +
             '</tr>').join('')
             : '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);">لا يوجد شركاء مسجلون</td></tr>';
@@ -19113,14 +19113,14 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
                 '<span>' + new Date(d.date).toLocaleDateString('ar-EG-u-nu-latn') + '</span>' +
                 '<span>' + (d.method === 'cash_injection' ? '💵 ضخ أموال' : d.method === 'asset_contribution' ? '📦 أصل عيني' : '🔁 شراء حصة') + '</span>' +
                 '<strong>' + esc(d.newPartnerName) + '</strong>' +
-                '<span style="color:var(--success);font-weight:700;">' + (parseFloat(d.newPercent) || 0).toFixed(2) + '%</span>' +
+                '<span style="color:var(--success);font-weight:700;">' + (parseFloat(d.newPercent) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</span>' +
                 '<span style="color:var(--text-muted);">' + (parseFloat(d.amountPaid) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</span>' +
                 '</div>').join('')
             : '<div style="text-align:center;color:var(--text-muted);font-size:0.82rem;padding:8px;">لا توجد عمليات دخول مسجلة</div>';
 
         const warnings = [];
-        if (totalPct > 100.01) warnings.push('⚠️ مجموع النسب يتجاوز 100% (' + totalPct.toFixed(2) + '%)');
-        if (remainder > 0.01) warnings.push('ℹ️ ' + remainder.toFixed(2) + '% غير مسندة (لصاحب النشاط)');
+        if (totalPct > 100.01) warnings.push('⚠️ مجموع النسب يتجاوز 100% (' + totalPct.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%)');
+        if (remainder > 0.01) warnings.push('ℹ️ ' + remainder.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '% غير مسندة (لصاحب النشاط)');
         if (rows.some(r => r.p.balance < 0)) warnings.push('⚠️ يوجد شريك برصيد سالب — راجع حركاته');
 
         const overlay = document.createElement('div');
@@ -19139,13 +19139,13 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             '<div class="customer-statement-body">' +
                 '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">' +
                     '<div class="stat-card" style="flex:1;min-width:140px;"><div class="stat-label">إجمالي رأس المال</div><div class="stat-value primary">' + totalCapital.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</div></div>' +
-                    '<div class="stat-card" style="flex:1;min-width:140px;"><div class="stat-label">مجموع النسب المسجلة</div><div class="stat-value ' + (totalPct > 100.01 ? 'danger' : 'success') + '">' + totalPct.toFixed(2) + '%</div></div>' +
-                    '<div class="stat-card" style="flex:1;min-width:140px;"><div class="stat-label">حصة صاحب النشاط</div><div class="stat-value">' + Math.max(0, remainder).toFixed(2) + '%</div></div>' +
+                    '<div class="stat-card" style="flex:1;min-width:140px;"><div class="stat-label">مجموع النسب المسجلة</div><div class="stat-value ' + (totalPct > 100.01 ? 'danger' : 'success') + '">' + totalPct.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</div></div>' +
+                    '<div class="stat-card" style="flex:1;min-width:140px;"><div class="stat-label">حصة صاحب النشاط</div><div class="stat-value">' + Math.max(0, remainder).toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</div></div>' +
                     '<div class="stat-card" style="flex:1;min-width:140px;"><div class="stat-label">آخر تقييم للمشروع</div><div class="stat-value">' + (lastValuation > 0 ? lastValuation.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج' : '—') + '</div></div>' +
                 '</div>' +
                 (warnings.length ? '<div style="font-size:0.82rem;margin-bottom:10px;color:var(--text-muted);">' + warnings.join('<br>') + '</div>' : '') +
                 '<table class="merchant-statement-table" style="font-size:0.84rem;"><thead><tr><th>الشريك</th><th>النسبة</th><th>رأس المال</th><th>صافي الموزع</th><th>العائد ROI</th><th>قيمة الحصة بالتقييم</th></tr></thead><tbody>' + rowsHtml +
-                '<tr style="font-weight:800;border-top:2px solid var(--border);"><td>صاحب النشاط (غير مسند)</td><td>' + Math.max(0, remainder).toFixed(2) + '%</td><td>—</td><td>—</td><td>—</td><td>' + (lastValuation > 0 ? (lastValuation * Math.max(0, remainder) / 100).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج' : '—') + '</td></tr>' +
+                '<tr style="font-weight:800;border-top:2px solid var(--border);"><td>صاحب النشاط (غير مسند)</td><td>' + Math.max(0, remainder).toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</td><td>—</td><td>—</td><td>—</td><td>' + (lastValuation > 0 ? (lastValuation * Math.max(0, remainder) / 100).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج' : '—') + '</td></tr>' +
                 '</tbody></table>' +
                 '<h4 style="font-size:0.9rem;margin:16px 0 6px;">🕒 تاريخ تغيرات الملكية</h4>' + timeline +
                 '<div style="font-size:0.75rem;color:var(--text-muted);margin-top:10px;">ROI = صافي الأرباح/الخسائر الموزعة ÷ رأس المال الحالي. قيمة الحصة = النسبة × آخر تقييم مسجل عند دخول شريك.</div>' +
@@ -19176,11 +19176,11 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             '<div class="sub">' + new Date().toLocaleString('ar-EG-u-nu-latn') + '</div>' +
             '<div class="stat">' +
                 '<div><div class="lbl">إجمالي رأس المال</div><div class="val">' + totalCapital.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</div></div>' +
-                '<div><div class="lbl">النسب المسجلة</div><div class="val">' + totalPct.toFixed(2) + '%</div></div>' +
-                '<div><div class="lbl">حصة صاحب النشاط</div><div class="val">' + Math.max(0, 100 - totalPct).toFixed(2) + '%</div></div>' +
+                '<div><div class="lbl">النسب المسجلة</div><div class="val">' + totalPct.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</div></div>' +
+                '<div><div class="lbl">حصة صاحب النشاط</div><div class="val">' + Math.max(0, 100 - totalPct).toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</div></div>' +
             '</div>' +
             '<table><thead><tr><th>الشريك</th><th>النسبة</th><th>رأس المال</th><th>صافي الموزع</th><th>قيمة الحصة</th></tr></thead><tbody>' + rows +
-            '<tr style="font-weight:800;"><td>صاحب النشاط (غير مسند)</td><td>' + Math.max(0, 100 - totalPct).toFixed(2) + '%</td><td>—</td><td>—</td><td>' +
+            '<tr style="font-weight:800;"><td>صاحب النشاط (غير مسند)</td><td>' + Math.max(0, 100 - totalPct).toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</td><td>—</td><td>—</td><td>' +
             (lastValuation > 0 ? (lastValuation * Math.max(0, 100 - totalPct) / 100).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج' : '—') + '</td></tr></tbody></table>' +
             '</div>';
         printHtmlDoc('هيكل الملكية', body);
@@ -19615,8 +19615,8 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
                 '<td style="font-weight:700;">' + (parseFloat(p.percent) || 0).toFixed(4) + '%</td></tr>';
         }).join('');
         const journalRows = journal.map(l => '<tr><td>' + esc(l.label) + '</td>' +
-            '<td style="color:#ef4444;font-weight:700;">' + (l.side === 'debit' ? (parseFloat(l.amount) || 0).toFixed(2) : '') + '</td>' +
-            '<td style="color:#059669;font-weight:700;">' + (l.side === 'credit' ? (parseFloat(l.amount) || 0).toFixed(2) : '') + '</td></tr>').join('');
+            '<td style="color:#ef4444;font-weight:700;">' + (l.side === 'debit' ? (parseFloat(l.amount) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) : '') + '</td>' +
+            '<td style="color:#059669;font-weight:700;">' + (l.side === 'credit' ? (parseFloat(l.amount) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) : '') + '</td></tr>').join('');
         const body =
             '<div class="doc">' +
             '<h1>🤝 محضر دخول شريك</h1>' +
@@ -19629,7 +19629,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             '</div>' +
             '<div class="card"><table><tr><td><strong>الشريك الجديد:</strong> ' + esc(rec.newPartnerName) + '</td>' +
                 '<td><strong>رأس المال الدفتري:</strong> ' + (rec.bookEquityBefore || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' → ' + (rec.bookEquityAfter || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</td></tr>' +
-                (rec.sellerName ? '<tr><td><strong>الشريك البائع:</strong> ' + esc(rec.sellerName) + ' (' + (rec.sellerOldPercent || 0).toFixed(2) + '%)</td>' +
+                (rec.sellerName ? '<tr><td><strong>الشريك البائع:</strong> ' + esc(rec.sellerName) + ' (' + (rec.sellerOldPercent || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%)</td>' +
                     '<td><strong>الحصة المنقولة:</strong> ' + (rec.capitalTransferred || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</td></tr>' : '') +
                 '<tr><td colspan="2"><strong>شهرة / إعادة تقييم:</strong> ' + (rec.goodwillRecorded ? (rec.goodwill || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج' : 'غير مسجلة') +
                 (rec.assetName ? ' | <strong>الأصل العيني:</strong> ' + esc(rec.assetName) : '') + '</td></tr>' +
@@ -19661,11 +19661,11 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
         });
         const capital = parseFloat(running.toFixed(2));
         const profit = parseFloat(transactions.filter(t => t.partnerId == partnerId && t.type === 'partner_profit')
-            .reduce((s, t) => s + BusinessLogic.toNum(t.amount), 0).toFixed(2));
+            .reduce((s, t) => s + BusinessLogic.toNum(t.amount), 0).toLocaleString('en-US', { maximumFractionDigits: 0 }));
         const loss = parseFloat(transactions.filter(t => t.partnerId == partnerId && t.type === 'partner_loss')
-            .reduce((s, t) => s + BusinessLogic.toNum(t.amount), 0).toFixed(2));
+            .reduce((s, t) => s + BusinessLogic.toNum(t.amount), 0).toLocaleString('en-US', { maximumFractionDigits: 0 }));
         const total = parseFloat(transactions.filter(t => t.partnerId == partnerId)
-            .reduce((s, t) => s + BusinessLogic.partnerBalanceDelta(t.type, t.amount), 0).toFixed(2));
+            .reduce((s, t) => s + BusinessLogic.partnerBalanceDelta(t.type, t.amount), 0).toLocaleString('en-US', { maximumFractionDigits: 0 }));
         return { p, rows, capital, profit, loss, total, balance: BusinessLogic.toNum(p.balance) };
     }
 
@@ -20890,7 +20890,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             rows: Object.entries(prodMap).sort((a, b) => b[1].revenue - a[1].revenue).map(([id, d], i) => {
                 const profit = d.revenue - d.costTotal;
                 const margin = d.revenue ? (profit / d.revenue * 100) : 0;
-                return [i + 1, d.name, d.qty, d.costTotal.toFixed(2), d.revenue.toFixed(2), profit.toFixed(2), margin.toFixed(1)];
+                return [i + 1, d.name, d.qty, d.costTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }), d.revenue.toLocaleString('en-US', { maximumFractionDigits: 0 }), profit.toLocaleString('en-US', { maximumFractionDigits: 0 }), margin.toFixed(1)];
             })
         });
         if (employees.length) {
@@ -20905,7 +20905,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
                     const paid = getCommissionPaidForEmp(emp.id, range);
                     const remaining = Math.max(commission - paid, 0);
                     const base = emp.commissionType === 'percent' ? (emp.commissionValue||0) + '%' : emp.commissionType === 'fixed' ? (emp.commissionValue||0) + ' ج/عملية' : '—';
-                    return [emp.name, base, empEvents.length, totalProfit.toFixed(2), commission.toFixed(2), paid.toFixed(2), remaining.toLocaleString('en-US', { maximumFractionDigits: 0 })];
+                    return [emp.name, base, empEvents.length, totalProfit.toLocaleString('en-US', { maximumFractionDigits: 0 }), commission.toLocaleString('en-US', { maximumFractionDigits: 0 }), paid.toLocaleString('en-US', { maximumFractionDigits: 0 }), remaining.toLocaleString('en-US', { maximumFractionDigits: 0 })];
                 })
             });
         }
@@ -24437,7 +24437,7 @@ const backup = {
           '<div class="es-card"><div class="lbl">🧮 المبلغ المحسوب</div><div class="val" id="esQuotedVal">' + money(quote.final) + ' ج</div></div>' +
         '</div>' +
         '<div class="es-card main"><div class="lbl">✅ المبلغ المطلوب — ' + (mayDiscount ? 'قابل للتعديل' : 'تعديل الزيادة فقط') + '</div>' +
-          '<input type="number" step="0.01" min="' + (mayDiscount ? '0.01' : quote.final.toFixed(2)) + '" id="esAmount" value="' + quote.final.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '" oninput="esSyncAmount()">' +
+          '<input type="number" step="0.01" min="' + (mayDiscount ? '0.01' : quote.final.toLocaleString('en-US', { maximumFractionDigits: 0 })) + '" id="esAmount" value="' + quote.final.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '" oninput="esSyncAmount()">' +
           '<div class="lbl" id="esAdjustText" style="margin-top:6px;">لا يوجد تعديل</div>' +
           '<div class="lbl" style="margin-top:4px;font-size:.75rem;">الحد الآمن للتعديل: ' + money(safeCap) + ' ج — ما زاد يحتاج تأكيدًا</div>' +
         '</div>' +

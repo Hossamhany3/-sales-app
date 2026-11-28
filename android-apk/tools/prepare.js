@@ -8505,14 +8505,48 @@ function injectWholeNumberDisplay(input) {
 })();
 </script>`;
 
-  // Display .toFixed(2) calls are the ones concatenated into UI text or used
-  // as cells in report/CSV rows. Calculation calls (parseFloat(...), unary +,
-  // assignments to numeric fields) are deliberately left untouched.
-  let out = input.replace(/\.toFixed\(2\)(?=\s*\+|\s*\])/g, function (match, offset, str) {
+  // Every .toFixed(2) that feeds UI text, a report cell or a printed message
+  // becomes whole-number display formatting. Only genuine numeric contexts
+  // stay at two decimals: parseFloat/Number/Math wrappers, unary plus,
+  // input .value assignments and arithmetic/comparison operands.
+  function operandStart(str, idx) {
+    let i = idx - 1;
+    while (i >= 0 && /\s/.test(str[i])) i--;
+    if (str[i] === ')') {
+      let depth = 0;
+      for (; i >= 0; i--) {
+        if (str[i] === ')') depth++;
+        else if (str[i] === '(') { depth--; if (depth === 0) break; }
+      }
+      i--;
+      while (i >= 0 && /\s/.test(str[i])) i--;
+      while (i >= 0 && /[A-Za-z_$]/.test(str[i])) i--;
+    }
+    while (i >= 0 && /[\w$.]/.test(str[i])) i--;
+    return i + 1;
+  }
+  function isNumericContext(str, idx, after) {
+    const start = operandStart(str, idx);
+    let j = start - 1;
+    while (j >= 0 && /\s/.test(str[j])) j--;
+    const wrapper = str.slice(Math.max(0, j - 34), j + 1);
+    if (/(?:parseFloat|parseInt|Number|Math\.(?:abs|round|floor|ceil|max|min))\($/.test(wrapper)) return true;
+    if (str[j] === '+') {
+      let k = j - 1;
+      while (k >= 0 && /\s/.test(str[k])) k--;
+      const prev = str[k];
+      if (prev === undefined || /[(,:=[\?!]/.test(prev)
+        || /return\s*$/.test(str.slice(Math.max(0, k - 8), k + 1))) return true;
+    }
+    if (/\.value\s*=\s*[^;]*$/.test(str.slice(Math.max(0, idx - 180), idx))) return true;
+    if (/^\s*[*/]/.test(after) || /^\s*[-+]\s*[^\s'"`]/.test(after)
+      || /^\s*[<>]=?/.test(after) || /^\s*[=!]==?/.test(after)) return true;
+    return false;
+  }
+  const wholeCall = ".toLocaleString('en-US', { maximumFractionDigits: 0 })";
+  let out = input.replace(/\.toFixed\(2\)/g, function (match, offset, str) {
     const after = str.slice(offset + match.length);
-    if (/^\s*\+\s*['"]%/.test(after)) return match; // percentages keep decimals
-    if (!/^\s*\+\s*['"`]|^\s*\]/.test(after)) return match;
-    return ".toLocaleString('en-US', { maximumFractionDigits: 0 })";
+    return isNumericContext(str, offset, after) ? match : wholeCall;
   });
 
   const headIdx = out.indexOf('</head>');
