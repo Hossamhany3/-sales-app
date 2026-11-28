@@ -4688,7 +4688,10 @@ function injectPhaseOneRuntime(input) {
   return input.slice(0, idx) + code + input.slice(idx);
 }
 
-let html = fs.readFileSync(source, 'utf8');
+// Work internally in CRLF: the historic patches were written against a
+// Windows checkout. The exact Git source stays LF and the final bundle is
+// normalised back to LF before writing.
+let html = fs.readFileSync(source, 'utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n');
 const before = html;
 
 html = html.replace(
@@ -7158,7 +7161,8 @@ function patchGLTrialBalanceUI(input) {
 /* migrated automatically; an explicit test-only flag is required.     */
 /* ------------------------------------------------------------------ */
 function patchPhaseTwoSaveSafety(input) {
-  const eol = input.indexOf('\r\n') >= 0 ? '\r\n' : '\n';
+  // The source may be LF (exact Git blob) or CRLF (Windows checkout), and earlier
+  // patches can leave mixed EOLs. Try both forms instead of guessing from input.
   const from = [
     '        ensureContractNumbers();',
     '        migrateTransactionNotes();',
@@ -7166,7 +7170,7 @@ function patchPhaseTwoSaveSafety(input) {
     '        migrateLegacyMerchantTransactionIds();',
     '        convertReducingContractsToFlat();',
     '        repairInstallments();'
-  ].join(eol);
+  ].join('\n');
   const to = [
     '        /* phase2-save-safety: legacy rewrites frozen by default */',
     '        if (window.__phase2AllowLegacyRepairs === true) {',
@@ -7177,7 +7181,9 @@ function patchPhaseTwoSaveSafety(input) {
     '            convertReducingContractsToFlat();',
     '            repairInstallments();',
     '        }'
-  ].join(eol);
+  ].join('\n');
+  const crlfFrom = from.replace(/\n/g, '\r\n');
+  const crlfTo = to.replace(/\n/g, '\r\n');
   // Generated boot block has mixed EOLs: CRLF from the base injection, LF from patchArabonArchive.
   const bootRe = / {8}try \{ if \(typeof repairSplitLegAccounts === 'function'\) repairSplitLegAccounts\(\); \} catch \(e\) \{ console\.warn\('split leg repair failed', e\); \}\r?\n {8}try \{ repairAccountOpeningBalances\(\); \} catch \(e\) \{ console\.warn\('account opening repair failed', e\); \}\r?\n {8}try \{ repairArabonArchives\(\); \} catch \(e\) \{ console\.warn\('arabon archive repair failed', e\); \}/;
   const bootTo = [
@@ -7189,8 +7195,9 @@ function patchPhaseTwoSaveSafety(input) {
     '        }'
   ].join('\n');
   let out = input;
-  if (out.indexOf(from) < 0) throw new Error('phase2 startup migration anchor missing');
-  out = out.replace(from, to);
+  if (out.indexOf(from) >= 0) out = out.replace(from, to);
+  else if (out.indexOf(crlfFrom) >= 0) out = out.replace(crlfFrom, crlfTo);
+  else throw new Error('phase2 startup migration anchor missing');
   if (!bootRe.test(out)) throw new Error('phase2 generated boot repair anchor missing');
   out = out.replace(bootRe, bootTo);
   return out;
@@ -8473,6 +8480,10 @@ html = injectThemeModeSupport(html);
 html = injectPayrollStatement(html);
 html = injectDashboardDirection(html);
 html = injectAccessibility(html);
+
+// Keep the generated bundle in LF, matching the Git blobs, even when the
+// source checkout is CRLF or an injected block used CRLF literals.
+html = html.replace(/\r\n/g, '\n');
 
 fs.mkdirSync(path.dirname(target), { recursive: true });
 fs.writeFileSync(target, html, 'utf8');
