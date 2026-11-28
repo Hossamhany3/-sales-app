@@ -43,14 +43,25 @@ if (pid) {
   sleep(1200);
   run(adb, ['forward', '--remove-all']);
   run(adb, ['forward', 'tcp:9222', 'localabstract:webview_devtools_remote_' + pid]);
-  const probe = run(process.execPath, [path.join(__dirname, 'cdp-eval.js'), path.join(__dirname, 'device-state-probe.js')], { timeout: 180000 });
   let state = null;
-  try {
-    state = JSON.parse((probe.stdout || '').trim());
-    if (typeof state === 'string') state = JSON.parse(state);
-  } catch (e) {
-    check('CDP probe parsed', false, (probe.stderr || probe.stdout || '').trim().slice(0, 240));
+  let probeError = '';
+  // The legacy contract-sales adjustment posts asynchronously after data load;
+  // wait for it to settle before judging the trial balance.
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const probe = run(process.execPath, [path.join(__dirname, 'cdp-eval.js'), path.join(__dirname, 'device-state-probe.js')], { timeout: 180000 });
+    try {
+      state = JSON.parse((probe.stdout || '').trim());
+      if (typeof state === 'string') state = JSON.parse(state);
+      probeError = '';
+    } catch (e) {
+      state = null;
+      probeError = (probe.stderr || probe.stdout || '').trim().slice(0, 240);
+    }
+    const status = state && state.correction && state.correction.status;
+    if (status === 'applied' || status === 'already-applied' || status === 'not-applicable') break;
+    sleep(500);
   }
+  if (!state && probeError) check('CDP probe parsed', false, probeError);
   if (state) {
     const tb = state.tb || {};
     const legacy = state.legacyTb || {};

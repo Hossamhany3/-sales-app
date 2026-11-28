@@ -5062,6 +5062,95 @@ function patchAccountingStores(input) {
     return natureOf(row.accountCode) === 'credit' ? (row.credit - row.debit) : (row.debit - row.credit);
   }
 
+  // Legacy contract sales were posted only as cash receipts (cash dr / AR cr).
+  // The missing sale and cost legs are posted once as an adjusting entry; old
+  // entries are never rewritten. The same plan feeds reconciliation so the
+  // adjustment is a documented GL source rather than an unexplained extra.
+  var CONTRACT_CORRECTION_KEY = 'contract-sales-correction|legacy-credit-sales|v1';
+
+  function contractReceivableSource(row) {
+    var st = String((row && row.sourceType) || '');
+    return st === 'installment' || st === 'installment_payment'
+      || st === 'arabon' || st === 'arabon_payment'
+      || /^legacy-transaction:(installment|installment_payment|arabon|arabon_payment)$/.test(st);
+  }
+
+  function isPostedCorrectionRow(row) {
+    return !!row && String(row.sourceType || '') === 'contract-sales-correction'
+      && String(row.sourceId || '') === 'legacy-credit-sales';
+  }
+
+  function contractSalesCorrectionPlan() {
+    var s = stores();
+    // Once posted, derive the expected amount from the adjustment itself. New
+    // contract activity added later must not change this one-time correction.
+    var postedRevenueMinor = 0;
+    var postedCogsMinor = 0;
+    var postedRows = 0;
+    s.gl.forEach(function (row) {
+      if (!isPostedCorrectionRow(row)) return;
+      postedRows += 1;
+      if (String(row.accountCode) === '115-AR') postedRevenueMinor += Number(row.debit) || 0;
+      if (String(row.accountCode) === '511-COGS') postedCogsMinor += Number(row.debit) || 0;
+    });
+    if (postedRows > 0) {
+      return {
+        sourceType: 'contract-sales-correction',
+        sourceId: 'legacy-credit-sales',
+        operationType: 'v1',
+        sourceKey: CONTRACT_CORRECTION_KEY,
+        revenueMinor: postedRevenueMinor,
+        cogsMinor: postedCogsMinor,
+        rows: [
+          { accountCode: '115-AR', debit: postedRevenueMinor, credit: 0 },
+          { accountCode: '411-SAL', debit: 0, credit: postedRevenueMinor },
+          { accountCode: '511-COGS', debit: postedCogsMinor, credit: 0 },
+          { accountCode: '114-INV', debit: 0, credit: postedCogsMinor }
+        ],
+        date: new Date().toISOString()
+      };
+    }
+    var arCreditMinor = 0;
+    s.gl.forEach(function (row) {
+      if (!row || String(row.accountCode) !== '115-AR' || !contractReceivableSource(row)) return;
+      arCreditMinor += (Number(row.credit) || 0) - (Number(row.debit) || 0);
+    });
+    var outstandingMinor = 0;
+    var cogsMinor = 0;
+    try {
+      (typeof installments !== 'undefined' && Array.isArray(installments) ? installments : []).forEach(function (i) {
+        if (!i) return;
+        outstandingMinor += decimalToMinor(i.remainingBalance);
+        cogsMinor += decimalToMinor(i.unitCost);
+      });
+      (typeof arabonSales !== 'undefined' && Array.isArray(arabonSales) ? arabonSales : []).forEach(function (a) {
+        if (!a) return;
+        var remain = a.remainingAmount != null ? a.remainingAmount : a.remainingBalance;
+        outstandingMinor += decimalToMinor(remain);
+        cogsMinor += decimalToMinor(a.unitCost);
+      });
+    } catch (e) {
+      return null;
+    }
+    var revenueMinor = arCreditMinor + outstandingMinor;
+    if (revenueMinor <= 0 || cogsMinor <= 0) return null;
+    return {
+      sourceType: 'contract-sales-correction',
+      sourceId: 'legacy-credit-sales',
+      operationType: 'v1',
+      sourceKey: CONTRACT_CORRECTION_KEY,
+      revenueMinor: revenueMinor,
+      cogsMinor: cogsMinor,
+      rows: [
+        { accountCode: '115-AR', debit: revenueMinor, credit: 0 },
+        { accountCode: '411-SAL', debit: 0, credit: revenueMinor },
+        { accountCode: '511-COGS', debit: cogsMinor, credit: 0 },
+        { accountCode: '114-INV', debit: 0, credit: cogsMinor }
+      ],
+      date: new Date().toISOString()
+    };
+  }
+
   function audit(action, ref, detail) {
     try {
       if (typeof logAudit === 'function') logAudit(action, 'محاسبة', String(ref || ''), String(detail || ''));
@@ -5944,6 +6033,16 @@ function patchAccountingStores(input) {
       ], true, purchase.date);
     });
 
+    // The one-time contract-sales adjustment is a documented GL source. Adding
+    // it to expected keeps 1د reconciliation balanced after the correction is
+    // posted, and lets backfill recreate it if it is ever missing.
+    var contractPlan = null;
+    try { contractPlan = contractSalesCorrectionPlan(); } catch (e) { }
+    if (contractPlan) {
+      addExpected(contractPlan.sourceKey, 'legacy-contract-sales-correction', 'legacy-credit-sales',
+        contractPlan.rows, true, contractPlan.date);
+    }
+
     var s = stores();
     var entryById = {};
     s.je.forEach(function (e) { if (e) entryById[String(e.id)] = e; });
@@ -6099,6 +6198,8 @@ function patchAccountingStores(input) {
     backfillLegacyGL: backfillLegacyGL,
     statement: statement,
     buildGLTrialBalance: buildGLTrialBalance,
+    contractSalesCorrectionPlan: contractSalesCorrectionPlan,
+    CONTRACT_CORRECTION_KEY: CONTRACT_CORRECTION_KEY,
     migrate: migrate,
     stores: stores
   };
@@ -6111,6 +6212,91 @@ function patchAccountingStores(input) {
   };
   window.__glReconciled = false;
   window.__accountingReady = true;
+
+  // One-time adjusting entry for legacy credit sales. It waits for real data
+  // init and the Phase 2 save gate, posts through the async path (so success is
+  // only returned after IDB commits), and is idempotent by its fixed sourceKey.
+  (function postContractSalesCorrection() {
+    var attempts = 0;
+    var MAX_ATTEMPTS = 60;
+
+    function alreadyPosted() {
+      return stores().meta.some(function (m) {
+        return m && String(m.id) === CONTRACT_CORRECTION_KEY;
+      });
+    }
+
+    function ready() {
+      return window.__contractCorrectionDataReady === true
+        && window.__phase2SaveGateReady === true
+        && typeof window.saveData === 'function';
+    }
+
+    async function apply() {
+      try {
+        if (alreadyPosted()) {
+          window.__contractSalesCorrection = {
+            status: 'already-applied', sourceKey: CONTRACT_CORRECTION_KEY
+          };
+          return;
+        }
+        var plan = contractSalesCorrectionPlan();
+        if (!plan) {
+          // If the adjustment is already visible in GL but its meta marker was
+          // lost, treat it as applied rather than posting it a second time.
+          var hasCorrectionGL = stores().gl.some(isPostedCorrectionRow);
+          window.__contractSalesCorrection = {
+            status: hasCorrectionGL ? 'already-applied' : 'not-applicable',
+            sourceKey: CONTRACT_CORRECTION_KEY
+          };
+          return;
+        }
+        var entry = await post({
+          sourceType: plan.sourceType,
+          sourceId: plan.sourceId,
+          operationType: plan.operationType,
+          sourceKey: plan.sourceKey,
+          date: plan.date,
+          branch: 'MAIN',
+          memo: 'تسوية مبيعات التقسيط والعربون — إثبات الإيراد والتكلفة',
+          actor: 'system',
+          lines: plan.rows.map(function (row) {
+            return {
+              accountCode: row.accountCode,
+              debit: minorToAmount(row.debit),
+              credit: minorToAmount(row.credit)
+            };
+          })
+        });
+        window.__contractSalesCorrection = {
+          status: 'applied', sourceKey: CONTRACT_CORRECTION_KEY, entryId: entry.id,
+          revenue: minorToAmount(plan.revenueMinor), cogs: minorToAmount(plan.cogsMinor)
+        };
+        audit('contract_sales_correction', CONTRACT_CORRECTION_KEY,
+          'revenue=' + minorToAmount(plan.revenueMinor) + ' cogs=' + minorToAmount(plan.cogsMinor));
+      } catch (e) {
+        window.__contractSalesCorrection = {
+          status: 'error', reason: String((e && e.message) || e), sourceKey: CONTRACT_CORRECTION_KEY
+        };
+        audit('contract_sales_correction_failed', CONTRACT_CORRECTION_KEY,
+          String((e && e.message) || e));
+      }
+    }
+
+    function tick() {
+      if (ready()) { apply(); return; }
+      if (attempts >= MAX_ATTEMPTS) {
+        window.__contractSalesCorrection = {
+          status: 'not-ready', sourceKey: CONTRACT_CORRECTION_KEY
+        };
+        return;
+      }
+      attempts += 1;
+      setTimeout(tick, 500);
+    }
+    // Node-based static harnesses evaluate the engine without a timer API.
+    if (typeof setTimeout === 'function') setTimeout(tick, 500);
+  })();
 
   // Native backups: merge the new stores into the Android JSON payloads.
   (function hookNativeBackup() {
@@ -6782,12 +6968,24 @@ function patchPhaseTwoSaveSafety(input) {
   return out;
 }
 
+// The correction must only run after initializeData() has finished replacing
+// the in-memory GL arrays; otherwise a late IDB load could overwrite it.
+function patchContractCorrectionDataReady(input) {
+  return repOnce(
+    input,
+    '    initializeData().then(() => {',
+    '    initializeData().then(() => {\n        window.__contractCorrectionDataReady = true;',
+    'contract correction data-ready'
+  );
+}
+
 html = patchArabonArchive(html);
 html = patchAuditExtras(html);
 html = patchRoles(html);
 html = patchAccountsToolbar(html);
 html = patchPhaseOneSecurity(html);
 html = patchPhaseTwoSaveSafety(html);
+html = patchContractCorrectionDataReady(html);
 html = injectPhaseOneRuntime(html);
 html = patchAccountingStores(html);
 html = patchGLTrialBalanceUI(html);
@@ -7430,6 +7628,13 @@ const checks = [
     && html.indexOf('window.__glUiAdapter') !== -1
     && html.indexOf("BL.buildTrialBalance = function ()") !== -1
     && html.indexOf("window.__glUiAdapter.source = 'GL'") !== -1],
+  ['legacy contract-sales correction', html.indexOf('CONTRACT_CORRECTION_KEY') !== -1
+    && html.indexOf('function contractSalesCorrectionPlan') !== -1
+    && html.indexOf('function isPostedCorrectionRow') !== -1
+    && html.indexOf('window.__contractSalesCorrection') !== -1
+    && html.indexOf('window.__contractCorrectionDataReady = true;') !== -1
+    && html.indexOf("'legacy-contract-sales-correction'") !== -1
+    && html.indexOf('contract-sales-correction|legacy-credit-sales|v1') !== -1],
   ['R9 canonical sync endpoint', html.indexOf('https://sales-manager-sync.hossamhany2842002.workers.dev') !== -1
     && html.indexOf('https://sales-manager-sync-yssc74-preview.freebuff.site') === -1],
   ['R13 device sourceId suffix', html.indexOf('/* accounting-r13:') !== -1
