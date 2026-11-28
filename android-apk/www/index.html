@@ -1395,6 +1395,56 @@ html[data-theme=""] .skeleton { background: linear-gradient(90deg, rgba(15,23,42
 #payrollStatementCard .es-payroll-row > *{min-width:0;}
 #payrollStatementStatus{min-height:24px;}
 </style>
+<style id="dashboardDirectionCss">
+/* dashboard-direction-v1: RTL text on the right, numeric values isolated on the left */
+#dashboard .cc-kpi-row { direction: rtl !important; }
+#dashboard .cc-kpi-row .stat-card {
+    flex-direction: row !important;
+    justify-content: space-between !important;
+    text-align: right !important;
+}
+#dashboard .cc-kpi-row .stat-card > div:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-direction: row-reverse !important;
+    justify-content: flex-end !important;
+    text-align: right !important;
+}
+#dashboard .cc-kpi-row .stat-card > .value {
+    flex: 0 0 auto;
+    text-align: left !important;
+    direction: ltr !important;
+    unicode-bidi: isolate !important;
+    font-variant-numeric: tabular-nums;
+}
+#dashboard #ccDataSummary > div { text-align: right !important; }
+#dashboard #ccDataSummary > div > div:last-child {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto !important;
+    align-items: center;
+    column-gap: 8px;
+    direction: rtl !important;
+}
+#dashboard #ccDataSummary > div > div:last-child > div:first-child {
+    text-align: right !important;
+}
+#dashboard #ccDataSummary > div > div:last-child > div:last-child {
+    text-align: left !important;
+    direction: ltr !important;
+    unicode-bidi: isolate !important;
+    font-variant-numeric: tabular-nums;
+}
+#dashboard #ccRecentActivity strong {
+    text-align: left !important;
+    direction: ltr !important;
+    unicode-bidi: isolate !important;
+    font-variant-numeric: tabular-nums;
+}
+@media (max-width: 380px) {
+    #dashboard .cc-kpi-row .stat-card > .value { font-size: 0.92rem !important; }
+    #dashboard #ccDataSummary > div > div:last-child > div:last-child { font-size: 0.78rem !important; }
+}
+</style>
 <style id="a11yCss">
 html,body{direction:rtl;text-align:right;}
 button,[role="button"],summary,.menu-icon,.pagination button,.sale-actions button,.ms-sale-actions button{box-sizing:border-box;min-height:44px;min-width:44px;touch-action:manipulation;}

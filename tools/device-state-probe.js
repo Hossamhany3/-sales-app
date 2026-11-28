@@ -71,6 +71,29 @@
       } catch (e) { }
       return ready && !!lightBg && lightBg !== darkBg;
     })(),
+    dashboardDirection: (function () {
+      var card = document.querySelector('#dashboard .cc-kpi-row .stat-card');
+      var sum = document.querySelector('#ccDataSummary > div > div:last-child');
+      if (!card || !sum || !document.getElementById('dashboardDirectionCss')) return false;
+      var label = card.children && card.children[0];
+      var value = card.querySelector('.value');
+      var sumLabel = sum.children && sum.children[0];
+      var sumValue = sum.children && sum.children[1];
+      if (!label || !value || !sumLabel || !sumValue) return false;
+      var lr = label.getBoundingClientRect();
+      var vr = value.getBoundingClientRect();
+      var slr = sumLabel.getBoundingClientRect();
+      var svr = sumValue.getBoundingClientRect();
+      var cs = getComputedStyle(card);
+      var vs = getComputedStyle(value);
+      var ss = getComputedStyle(sum);
+      return getComputedStyle(document.documentElement).direction === 'rtl'
+        && cs.direction === 'rtl' && cs.flexDirection === 'row'
+        && vs.direction === 'ltr' && vs.textAlign === 'left'
+        && ss.display === 'grid'
+        && lr.left >= vr.right - 2
+        && slr.left >= svr.right - 2;
+    })(),
     a11y: a11y,
     viewport: {
       clientWidth: document.documentElement.clientWidth,

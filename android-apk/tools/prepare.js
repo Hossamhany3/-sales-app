@@ -8407,8 +8407,71 @@ function injectPayrollStatement(input) {
   return out.slice(0, bodyIdx) + script + '\n' + out.slice(bodyIdx);
 }
 
+/* ------------------------------------------------------------------ */
+/* Smart dashboard layout: keep the document RTL, put the Arabic label  */
+/* on the right and isolate each numeric value on the left. Inline      */
+/* styles in the source use row-reverse, so the card override is        */
+/* intentionally !important. No source file is edited.                  */
+/* ------------------------------------------------------------------ */
+function injectDashboardDirection(input) {
+  const style = String.raw`<style id="dashboardDirectionCss">
+/* dashboard-direction-v1: RTL text on the right, numeric values isolated on the left */
+#dashboard .cc-kpi-row { direction: rtl !important; }
+#dashboard .cc-kpi-row .stat-card {
+    flex-direction: row !important;
+    justify-content: space-between !important;
+    text-align: right !important;
+}
+#dashboard .cc-kpi-row .stat-card > div:first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-direction: row-reverse !important;
+    justify-content: flex-end !important;
+    text-align: right !important;
+}
+#dashboard .cc-kpi-row .stat-card > .value {
+    flex: 0 0 auto;
+    text-align: left !important;
+    direction: ltr !important;
+    unicode-bidi: isolate !important;
+    font-variant-numeric: tabular-nums;
+}
+#dashboard #ccDataSummary > div { text-align: right !important; }
+#dashboard #ccDataSummary > div > div:last-child {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) auto !important;
+    align-items: center;
+    column-gap: 8px;
+    direction: rtl !important;
+}
+#dashboard #ccDataSummary > div > div:last-child > div:first-child {
+    text-align: right !important;
+}
+#dashboard #ccDataSummary > div > div:last-child > div:last-child {
+    text-align: left !important;
+    direction: ltr !important;
+    unicode-bidi: isolate !important;
+    font-variant-numeric: tabular-nums;
+}
+#dashboard #ccRecentActivity strong {
+    text-align: left !important;
+    direction: ltr !important;
+    unicode-bidi: isolate !important;
+    font-variant-numeric: tabular-nums;
+}
+@media (max-width: 380px) {
+    #dashboard .cc-kpi-row .stat-card > .value { font-size: 0.92rem !important; }
+    #dashboard #ccDataSummary > div > div:last-child > div:last-child { font-size: 0.78rem !important; }
+}
+</style>`;
+  const headIdx = input.indexOf('</head>');
+  if (headIdx < 0) throw new Error('dashboard direction head anchor missing');
+  return input.slice(0, headIdx) + style + '\n' + input.slice(headIdx);
+}
+
 html = injectThemeModeSupport(html);
 html = injectPayrollStatement(html);
+html = injectDashboardDirection(html);
 html = injectAccessibility(html);
 
 fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -8715,6 +8778,12 @@ const checks = [
     && html.indexOf('await saveData();') !== -1
     && html.indexOf('window.__payrollStatementReady = true') !== -1
     && html.indexOf('getCommissionRows(info.range)') !== -1],
+  ['smart dashboard text right / numbers left', html.indexOf('<style id="dashboardDirectionCss">') !== -1
+    && html.indexOf('/* dashboard-direction-v1:') !== -1
+    && html.indexOf('#dashboard .cc-kpi-row .stat-card > .value') !== -1
+    && html.indexOf('direction: ltr !important;') !== -1
+    && html.indexOf('#ccDataSummary > div > div:last-child') !== -1
+    && html.indexOf('#ccRecentActivity strong') !== -1],
 ];
 
 console.log('index.html written: ' + target);

@@ -43,7 +43,12 @@ const markers = {
   themeMode: html.includes('<style id="themeLightCss">')
     && html.includes('html[data-theme=""]')
     && html.includes("localStorage.getItem('themeMode') || 'dark'")
-    && html.includes('window.__themeModeReady = true')
+    && html.includes('window.__themeModeReady = true'),
+  dashboardDirection: html.includes('<style id="dashboardDirectionCss">')
+    && html.includes('/* dashboard-direction-v1:')
+    && html.includes('#dashboard .cc-kpi-row .stat-card > .value')
+    && html.includes('#ccDataSummary > div > div:last-child')
+    && html.includes('#ccRecentActivity strong')
 };
 Object.keys(markers).forEach(k => {
   console.log(k, markers[k]);
