@@ -55,7 +55,10 @@ const markers = {
     && html.includes("setTxt('ccCash', (fin.liquid != null ? fin.liquid : fin.cash).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج')"),
   reportAccountDisplay: html.includes('window.__esReportAccountCode = reportAccountCode')
     && html.includes("if (type === 'cash') prefix = '111-CASH';")
-    && html.includes("rows.push([reportAccountCode(l), l.name || '', money(l.debit || 0), money(l.credit || 0)]);")
+    && html.includes("rows.push([reportAccountCode(l), l.name || '', money(l.debit || 0), money(l.credit || 0)]);"),
+  coaAccountCodes: html.includes('esc(window.__esReportAccountCode(n))')
+    && html.includes('esc(window.__esReportAccountCode(l))')
+    && html.includes('rows.push([window.__esReportAccountCode(l), l.name, ')
 };
 Object.keys(markers).forEach(k => {
   console.log(k, markers[k]);

@@ -52,6 +52,7 @@ n('tools/payroll-theme-test.js');
 n('tools/dashboard-direction-test.js');
 n('tools/whole-number-display-test.js');
 n('tools/report-account-display-test.js');
+n('tools/coa-account-code-test.js');
 n('tools/check-real-quote.js');
 n('tests/accounting.test.js');
 

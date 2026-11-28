@@ -96,6 +96,10 @@ if (pid) {
     check('report account codes organised', codes.length > 0
       && codes.every(c => c.indexOf('ACC-') !== 0 && c.indexOf('ERROR:') !== 0)
       && JSON.stringify(codes) === JSON.stringify(sortedCodes), JSON.stringify(codes));
+    const coaCodes = Array.isArray(state.coaCodes) ? state.coaCodes : [];
+    check('chart of accounts codes organised', coaCodes.length > 0
+      && coaCodes.every(c => c.indexOf('ACC-') !== 0 && c.indexOf('ERROR:') !== 0),
+      JSON.stringify(coaCodes));
     const a11y = state.a11y || {};
     check('RTL document unified', a11y.css === true && a11y.dir === 'rtl' && a11y.lang === 'ar',
       JSON.stringify({ css: a11y.css, dir: a11y.dir, lang: a11y.lang }));

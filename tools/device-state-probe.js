@@ -117,6 +117,17 @@
       window.__esLastReport = previous;
       return codes;
     })(),
+    coaCodes: (function () {
+      var codes = [];
+      try {
+        if (typeof window.renderChartOfAccounts !== 'function') throw new Error('no render function');
+        window.renderChartOfAccounts();
+        codes = Array.prototype.slice.call(document.querySelectorAll('#coaContent table td:first-child'))
+          .map(function (td) { return String(td.textContent || '').trim(); })
+          .filter(function (c) { return c && c !== 'الإجمالي' && c !== 'الحالة'; });
+      } catch (e) { codes = ['ERROR:' + String((e && e.message) || e)]; }
+      return codes;
+    })(),
     a11y: a11y,
     viewport: {
       clientWidth: document.documentElement.clientWidth,

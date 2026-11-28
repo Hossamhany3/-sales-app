@@ -11449,7 +11449,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             const icon = isRoot ? '📁 ' : (n.level === 2 ? '📂 ' : '• ');
             const balColor = bal > 0.005 ? '#dc2626' : (bal < -0.005 ? '#059669' : 'var(--text-muted)');
             return '<tr style="background:' + (isRoot ? 'var(--background)' : 'transparent') + ';border-bottom:1px solid var(--border);">' +
-                '<td style="padding:8px 6px;direction:ltr;text-align:right;font-size:0.76rem;color:var(--text-muted);font-weight:700;white-space:nowrap;">' + esc(n.code) + '</td>' +
+                '<td style="padding:8px 6px;direction:ltr;text-align:right;font-size:0.76rem;color:var(--text-muted);font-weight:700;white-space:nowrap;">' + esc(window.__esReportAccountCode(n)) + '</td>' +
                 '<td style="padding:8px 6px;padding-right:' + (6 + pad) + 'px;font-weight:' + weight + ';font-size:' + (isRoot ? '0.95rem' : '0.85rem') + ';">' + icon + esc(n.name) + '</td>' +
                 '<td style="padding:8px 6px;text-align:left;color:#dc2626;font-weight:600;white-space:nowrap;' + (isGroup ? 'opacity:0.85;' : '') + '">' + (n.debit > 0.005 ? coaMoney(n.debit) : '—') + '</td>' +
                 '<td style="padding:8px 6px;text-align:left;color:#059669;font-weight:600;white-space:nowrap;' + (isGroup ? 'opacity:0.85;' : '') + '">' + (n.credit > 0.005 ? coaMoney(n.credit) : '—') + '</td>' +
@@ -11467,7 +11467,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 ? ' <button class="btn-sm btn-outline" style="width:auto;padding:0 6px;font-size:0.7rem;vertical-align:middle;" onclick="coaDrillDown(\'' + esc(l.code) + '\')" title="تفصيل مكوّنات هذا البند">🔍</button>'
                 : '';
             return '<tr style="border-bottom:1px solid var(--border);">' +
-                '<td style="padding:7px 6px;direction:ltr;text-align:right;font-size:0.78rem;color:var(--text-muted);font-weight:700;white-space:nowrap;">' + esc(l.code) + '</td>' +
+                '<td style="padding:7px 6px;direction:ltr;text-align:right;font-size:0.78rem;color:var(--text-muted);font-weight:700;white-space:nowrap;">' + esc(window.__esReportAccountCode(l)) + '</td>' +
                 '<td style="padding:7px 6px;white-space:nowrap;">' + esc(l.name) + drill + '</td>' +
                 '<td style="padding:7px 6px;text-align:left;color:#dc2626;font-weight:600;white-space:nowrap;">' + (l.debit > 0.005 ? coaMoney(l.debit) : '—') + '</td>' +
                 '<td style="padding:7px 6px;text-align:left;color:#059669;font-weight:600;white-space:nowrap;">' + (l.credit > 0.005 ? coaMoney(l.credit) : '—') + '</td>' +
@@ -12315,7 +12315,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         const tb = coaLoad();
         if (tb.error) { showToast('تعذر بناء ميزان المراجعة', 'error'); return; }
         const rows = [['الكود', 'اسم الحساب', 'مدين', 'دائن', 'الصافي']];
-        tb.leaves.forEach(l => rows.push([l.code, l.name, l.debit.toLocaleString('en-US', { maximumFractionDigits: 0 }), l.credit.toLocaleString('en-US', { maximumFractionDigits: 0 }), l.balance.toLocaleString('en-US', { maximumFractionDigits: 0 })]));
+        tb.leaves.forEach(l => rows.push([window.__esReportAccountCode(l), l.name, l.debit.toLocaleString('en-US', { maximumFractionDigits: 0 }), l.credit.toLocaleString('en-US', { maximumFractionDigits: 0 }), l.balance.toLocaleString('en-US', { maximumFractionDigits: 0 })]));
         rows.push([]);
         rows.push(['الإجمالي', '', tb.totals.debit.toLocaleString('en-US', { maximumFractionDigits: 0 }), tb.totals.credit.toLocaleString('en-US', { maximumFractionDigits: 0 }), tb.totals.difference.toLocaleString('en-US', { maximumFractionDigits: 0 })]);
         if (Math.abs(tb.totals.explained || 0) >= 0.01) rows.push(['فروق تقييم مخزون (شراء تاجر) — مفسَّرة', '', '', '', (tb.totals.explained).toLocaleString('en-US', { maximumFractionDigits: 0 })]);
@@ -12334,7 +12334,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             const bal = n.debit - n.credit;
             const pad = (n.level - 1) * 14;
             return '<tr style="border-bottom:1px solid #e2e8f0;' + (n.level === 1 ? 'background:#eef2ff;' : '') + '">' +
-                '<td style="padding:6px;direction:ltr;text-align:right;font-size:0.78rem;color:#64748b;">' + esc(n.code) + '</td>' +
+                '<td style="padding:6px;direction:ltr;text-align:right;font-size:0.78rem;color:#64748b;">' + esc(window.__esReportAccountCode(n)) + '</td>' +
                 '<td style="padding:6px;padding-right:' + (6 + pad) + 'px;font-weight:' + (n.level === 1 ? 800 : (n.level === 2 ? 700 : 400)) + ';">' + esc(n.name) + '</td>' +
                 '<td style="padding:6px;text-align:left;color:#dc2626;">' + (n.debit > 0.005 ? money(n.debit) : '—') + '</td>' +
                 '<td style="padding:6px;text-align:left;color:#059669;">' + (n.credit > 0.005 ? money(n.credit) : '—') + '</td>' +
@@ -12342,7 +12342,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         }).join('');
         const trialRows = tb.leaves.map(l =>
             '<tr style="border-bottom:1px solid #e2e8f0;">' +
-            '<td style="padding:6px;direction:ltr;text-align:right;font-size:0.78rem;color:#64748b;">' + esc(l.code) + '</td>' +
+            '<td style="padding:6px;direction:ltr;text-align:right;font-size:0.78rem;color:#64748b;">' + esc(window.__esReportAccountCode(l)) + '</td>' +
             '<td style="padding:6px;">' + esc(l.name) + '</td>' +
             '<td style="padding:6px;text-align:left;color:#dc2626;">' + (l.debit > 0.005 ? money(l.debit) : '—') + '</td>' +
             '<td style="padding:6px;text-align:left;color:#059669;">' + (l.credit > 0.005 ? money(l.credit) : '—') + '</td></tr>'

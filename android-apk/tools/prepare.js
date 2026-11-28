@@ -6977,6 +6977,25 @@ function patchAccountingStores(input) {
   return s;
 }
 
+// عرض أكواد شجرة الحسابات: نفس خريطة الأكواد المستخدمة في التقرير تُطبَّق
+// على الشجرة والطباعة وCSV. أكواد GL المخزّنة وأكواد القيود لا تُلمس.
+function patchCoaAccountCodes(input) {
+  let s = input;
+  s = repCount(s,
+    "' + esc(n.code) + '</td>'",
+    "' + esc(window.__esReportAccountCode(n)) + '</td>'",
+    2, 'coa tree code cells');
+  s = repCount(s,
+    "' + esc(l.code) + '</td>'",
+    "' + esc(window.__esReportAccountCode(l)) + '</td>'",
+    2, 'coa trial code cells');
+  s = repOnce(s,
+    'rows.push([l.code, l.name, ',
+    'rows.push([window.__esReportAccountCode(l), l.name, ',
+    'coa csv code column');
+  return s;
+}
+
 // المرحلة 1هـ: محوّل توافق يجعل مزوّد الميزان في الواجهة يقرأ من GL فقط،
 // مع الإبقاء على الميزان القديم كمسار احتياطي إذا لم تتحقق بوابة 1د.
 function patchGLTrialBalanceUI(input) {
@@ -7269,6 +7288,7 @@ html = patchContractCorrectionDataReady(html);
 html = injectPhaseOneRuntime(html);
 html = patchAccountingStores(html);
 html = patchGLTrialBalanceUI(html);
+html = patchCoaAccountCodes(html);
 
 // Harden renderProducts against malformed records
 function replaceAnyEol(str, from, to) {
