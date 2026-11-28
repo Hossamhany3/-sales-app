@@ -48,6 +48,7 @@ n('tools/es-trial-test.js');
 n('tools/es-tb-test.js');
 n('tools/ui-responsive-test.js');
 n('tools/accessibility-test.js');
+n('tools/payroll-theme-test.js');
 n('tools/check-real-quote.js');
 n('tests/accounting.test.js');
 

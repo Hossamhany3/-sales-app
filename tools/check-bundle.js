@@ -33,7 +33,17 @@ const markers = {
     && html.includes('window.esSetCompanyName') && html.includes('esc(esCompany())'),
   autoBackups: html.includes('ES_BACKUP_PREFIX') && html.includes("before_settlement_") && html.includes("before_reversal_"),
   safeCap: html.includes('large_adjustment_confirm_required') && html.includes('الحد الآمن للتعديل'),
-  compactCardsCss: html.includes('.es-mini-card{') && html.includes('min-height:32px')
+  compactCardsCss: html.includes('.es-mini-card{') && html.includes('min-height:32px'),
+  payrollStatement: html.includes("var CARD_ID = 'payrollStatementCard';")
+    && html.includes("var STATUS_ID = 'payrollStatementStatus';")
+    && html.includes('window.esApprovePayrollStatement = async function')
+    && html.includes('window.esPrintApprovedPayrollStatement = function')
+    && html.includes('commission_statement_approve')
+    && html.includes('await saveData();'),
+  themeMode: html.includes('<style id="themeLightCss">')
+    && html.includes('html[data-theme=""]')
+    && html.includes("localStorage.getItem('themeMode') || 'dark'")
+    && html.includes('window.__themeModeReady = true')
 };
 Object.keys(markers).forEach(k => {
   console.log(k, markers[k]);

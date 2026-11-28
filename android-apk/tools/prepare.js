@@ -7913,6 +7913,504 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
 }
 html = injectAccessibility(html);
 
+/* ------------------------------------------------------------------ */
+/* Addition 38: manual light/dark mode. The app already persists        */
+/* 'themeMode' and represents light as data-theme=""; this layer adds    */
+/* the missing light palette, applies it before first paint and guards   */
+/* the existing toggle against unrecognised values.                      */
+/* ------------------------------------------------------------------ */
+function injectThemeModeSupport(input) {
+  const style = String.raw`<style id="themeLightCss">
+/* theme-mode-toggle-v1: light is data-theme="" (dark keeps data-theme="dark") */
+html[data-theme=""] {
+    --primary: #0F766E;
+    --primary-hover: #0B5F59;
+    --primary-light: rgba(15,118,110,0.12);
+    --primary-glow: rgba(15,118,110,0.22);
+    --secondary: #334155;
+    --accent: #6D28D9;
+    --accent-light: rgba(109,40,217,0.12);
+    --accent-glow: rgba(109,40,217,0.20);
+    --success: #047857;
+    --success-light: rgba(4,120,87,0.12);
+    --danger: #B91C1C;
+    --danger-light: rgba(185,28,28,0.10);
+    --warning: #B45309;
+    --warning-light: rgba(180,83,9,0.12);
+    --background: #F8FAFC;
+    --card-bg: rgba(255,255,255,0.94);
+    --card-bg-solid: #FFFFFF;
+    --card-border: rgba(15,23,42,0.12);
+    --glass-bg: rgba(255,255,255,0.86);
+    --glass-blur: blur(10px);
+    --glass-border: 1px solid rgba(15,23,42,0.10);
+    --text-main: #0F172A;
+    --text-muted: #64748B;
+    --border: rgba(15,23,42,0.14);
+    --border-strong: rgba(15,23,42,0.24);
+    --header-bg: linear-gradient(135deg, #FFFFFF 0%, #EEF2FF 50%, #F8FAFC 100%);
+    --header-text: #0F172A;
+    --sidebar-bg: linear-gradient(180deg, #FFFFFF, #F1F5F9);
+    --sidebar-text: #334155;
+    --gradient-primary: linear-gradient(135deg, #0F766E, #2563EB, #6D28D9);
+    --gradient-subtle: linear-gradient(135deg, rgba(15,118,110,0.10), rgba(109,40,217,0.10));
+    --gradient-surface: linear-gradient(135deg, rgba(255,255,255,0.96), rgba(241,245,249,0.94));
+    --shadow-card: 0 4px 24px rgba(15,23,42,0.10), 0 1px 2px rgba(15,23,42,0.06);
+    --shadow-hover: 0 4px 12px rgba(15,23,42,0.12);
+    --shadow-glow: 0 0 12px rgba(15,118,110,0.18);
+    --shadow-accent-glow: 0 0 20px rgba(109,40,217,0.14), 0 0 40px rgba(109,40,217,0.04);
+    --neon-cyan: #0F766E;
+    --neon-blue: #2563EB;
+    --neon-purple: #6D28D9;
+    --neon-green: #047857;
+    --neon-red: #B91C1C;
+}
+html[data-theme=""][data-color="emerald"] { --primary: #047857; --primary-hover: #0369A1; --primary-light: rgba(4,120,87,0.12); --primary-glow: rgba(4,120,87,0.22); --neon-cyan: #047857; }
+html[data-theme=""][data-color="ocean"] { --primary: #1D4ED8; --primary-hover: #1E40AF; --primary-light: rgba(29,78,216,0.12); --primary-glow: rgba(29,78,216,0.22); --neon-cyan: #1D4ED8; }
+html[data-theme=""][data-color="warm"] { --primary: #B45309; --primary-hover: #92400E; --primary-light: rgba(180,83,9,0.12); --primary-glow: rgba(180,83,9,0.22); --neon-cyan: #B45309; }
+html[data-theme=""][data-color="crypto"] { --primary: #A16207; --primary-hover: #854D0E; --primary-light: rgba(161,98,7,0.12); --primary-glow: rgba(161,98,7,0.22); --accent: #1D4ED8; --neon-cyan: #A16207; }
+html[data-theme=""] body::before,
+html[data-theme=""] body::after { opacity: 0.35; }
+html[data-theme=""] .menu-icon { color: var(--text-main); }
+html[data-theme=""] .menu-icon:hover { background: rgba(15,23,42,0.06); }
+html[data-theme=""] .app-header,
+html[data-theme=""] .app-header-modern { box-shadow: 0 4px 18px rgba(15,23,42,0.10); }
+html[data-theme=""] input,
+html[data-theme=""] select,
+html[data-theme=""] textarea,
+html[data-theme=""] .form-control { background: #FFFFFF; color: #0F172A; }
+html[data-theme=""] input:focus,
+html[data-theme=""] select:focus,
+html[data-theme=""] textarea:focus { background: #FFFFFF; }
+html[data-theme=""] input[readonly] { background: var(--primary-light); color: var(--primary); }
+html[data-theme=""] .card:hover { border-color: var(--border-strong); }
+html[data-theme=""] .side-nav button:not(.close-nav),
+html[data-theme=""] .side-nav-modern .nav-item { background: rgba(15,23,42,0.05); border-color: rgba(15,23,42,0.10); color: #0F172A; }
+html[data-theme=""] .side-nav button:not(.close-nav):hover,
+html[data-theme=""] .side-nav-modern .nav-item:hover { color: var(--primary); }
+html[data-theme=""] .side-nav .close-nav { color: #475569; }
+html[data-theme=""] .btn-success { background: linear-gradient(135deg, #047857, #059669) !important; }
+html[data-theme=""] .btn-danger { background: linear-gradient(135deg, #B91C1C, #991B1B) !important; }
+html[data-theme=""] .skeleton { background: linear-gradient(90deg, rgba(15,23,42,0.06) 25%, rgba(15,23,42,0.10) 50%, rgba(15,23,42,0.06) 75%); }
+</style>`;
+
+  const early = String.raw`<script>
+/* theme-mode-early-v1: apply the saved mode before the first paint */
+(function () {
+  'use strict';
+  try {
+    var mode = localStorage.getItem('themeMode') || 'dark';
+    document.documentElement.setAttribute('data-theme', mode === 'dark' ? 'dark' : '');
+  } catch (e) { }
+})();
+</script>`;
+
+  const runtime = String.raw`<script>
+/* theme-mode-toggle-v1: persisted manual light/dark mode */
+(function () {
+  'use strict';
+  function savedMode() {
+    try { return localStorage.getItem('themeMode') || 'dark'; } catch (e) { return 'dark'; }
+  }
+  function persist(mode) {
+    var value = mode === 'light' ? 'light' : 'dark';
+    try { localStorage.setItem('themeMode', value); } catch (e) { }
+    return value;
+  }
+  function apply(mode) {
+    var value = persist(mode);
+    document.documentElement.setAttribute('data-theme', value === 'dark' ? 'dark' : '');
+    window.__themeMode = value;
+    return value;
+  }
+  var baseSet = window.setThemeMode;
+  if (typeof baseSet === 'function') {
+    window.setThemeMode = function (mode) { return baseSet(mode === 'light' ? 'light' : 'dark'); };
+  }
+  window.__themeModeApply = apply;
+  window.addEventListener('storage', function (e) {
+    if (e && e.key === 'themeMode') apply(e.newValue || 'dark');
+  });
+  apply(savedMode());
+  window.__themeModeReady = true;
+})();
+</script>`;
+
+  const meta = '<meta name="theme-color" content="#070B14">';
+  const metaIdx = input.indexOf(meta);
+  if (metaIdx < 0) throw new Error('theme meta anchor missing');
+  const lineEnd = input.indexOf('\n', metaIdx);
+  const insertAt = lineEnd >= 0 ? lineEnd + 1 : metaIdx + meta.length;
+  let out = input.slice(0, insertAt) + early + '\n' + input.slice(insertAt);
+
+  const headIdx = out.indexOf('</head>');
+  if (headIdx < 0) throw new Error('theme style head anchor missing');
+  out = out.slice(0, headIdx) + style + '\n' + out.slice(headIdx);
+
+  const bodyIdx = out.lastIndexOf('</body>');
+  if (bodyIdx < 0) throw new Error('theme runtime body anchor missing');
+  return out.slice(0, bodyIdx) + runtime + '\n' + out.slice(bodyIdx);
+}
+
+/* ------------------------------------------------------------------ */
+/* Addition 37: admin-only, audited commission statement approval.      */
+/* The statement is derived from existing commission helpers; approval   */
+/* is appended to the audit log only. No sale, payout, stock or GL row   */
+/* is created, changed or deleted, and IDB stays at version 8.           */
+/* ------------------------------------------------------------------ */
+function injectPayrollStatement(input) {
+  const style = String.raw`<style id="payrollStatementCss">
+/* payroll-statement-approval-v1: responsive, RTL-safe approval card */
+#payrollStatementCard{max-width:100%;overflow:hidden;}
+#payrollStatementCard .es-payroll-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
+#payrollStatementCard .es-payroll-row > *{min-width:0;}
+#payrollStatementStatus{min-height:24px;}
+</style>`;
+
+  const script = String.raw`<script>
+/* payroll-statement-approval-v1: admin-only approval, append-only audit */
+(function () {
+  'use strict';
+  var SCHEMA = 'commission-statement-approval-v1';
+  var ACTION = 'commission_statement_approve';
+  var CARD_ID = 'payrollStatementCard';
+  var STATUS_ID = 'payrollStatementStatus';
+  var NOTE_ID = 'payrollStatementNote';
+
+  function n(value) {
+    var x = Number(value);
+    return isFinite(x) ? Math.round(x * 100) / 100 : 0;
+  }
+  function fmt(value) {
+    return n(value).toLocaleString('ar-EG-u-nu-latn', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function escHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function hash(value) {
+    var h = 0x811c9dc5, s = String(value);
+    for (var i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return ('00000000' + h.toString(16)).slice(-8);
+  }
+  function day(value) {
+    if (!value) return '';
+    var d = new Date(value);
+    return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+  }
+  function dateLabel(value) {
+    var d = new Date(value);
+    if (isNaN(d.getTime())) return '';
+    try { return d.toLocaleString('ar-EG-u-nu-latn'); } catch (e) { return d.toISOString(); }
+  }
+  function auditList() {
+    return (typeof auditLog !== 'undefined' && Array.isArray(auditLog)) ? auditLog : null;
+  }
+  function elementValue(id) {
+    var el = document.getElementById(id);
+    return el ? String(el.value || '') : '';
+  }
+
+  function rangeInfo() {
+    var fromInput = document.getElementById('reportDateFrom');
+    var toInput = document.getElementById('reportDateTo');
+    var range = (typeof getDateRange === 'function') ? getDateRange() : { from: null, to: null };
+    var from = (fromInput && fromInput.value) || day(range && range.from);
+    var to = (toInput && toInput.value) || day(range && range.to);
+    return {
+      from: from || '', to: to || '', range: range,
+      label: (from || 'البداية') + ' ← ' + (to || 'الآن')
+    };
+  }
+
+  function statementData() {
+    var info = rangeInfo();
+    var rows = (typeof getCommissionRows === 'function') ? (getCommissionRows(info.range) || []) : [];
+    rows = rows.filter(function (r) { return r && r.emp && r.emp.commissionType !== 'none'; })
+      .map(function (r) {
+        return {
+          empId: String(r.emp.id), name: String(r.emp.name || ''),
+          type: String(r.emp.commissionType || ''), value: n(r.emp.commissionValue),
+          count: n(r.count), totalProfit: n(r.totalProfit),
+          due: n(r.due), paid: n(r.paid), remaining: n(r.remaining)
+        };
+      })
+      .sort(function (a, b) { return a.empId.localeCompare(b.empId); });
+    var totals = { due: 0, paid: 0, remaining: 0 };
+    rows.forEach(function (r) {
+      totals.due = n(totals.due + r.due);
+      totals.paid = n(totals.paid + r.paid);
+      totals.remaining = n(totals.remaining + r.remaining);
+    });
+    var basis = info.from + '|' + info.to + '|' + rows.map(function (r) {
+      return [r.empId, r.name, r.type, r.value, r.count, r.totalProfit, r.due, r.paid, r.remaining].join('~');
+    }).join(';');
+    return {
+      from: info.from, to: info.to, label: info.label, rows: rows, totals: totals,
+      periodKey: info.from + '..' + info.to,
+      fingerprint: 'cs1-' + hash(basis)
+    };
+  }
+
+  function parseApproval(detail) {
+    try {
+      var value = JSON.parse(String(detail || ''));
+      return (value && value.schema === SCHEMA) ? value : null;
+    } catch (e) { return null; }
+  }
+  function getApprovals() {
+    var log = auditList() || [];
+    var out = [];
+    log.forEach(function (entry) {
+      if (!entry || entry.action !== ACTION) return;
+      var approval = parseApproval(entry.detail);
+      if (!approval) return;
+      out.push({
+        id: entry.id, at: entry.ts, actor: entry.actor || approval.actor || '',
+        approvalId: approval.approvalId || '', periodKey: approval.periodKey || '',
+        from: approval.from || '', to: approval.to || '', label: approval.label || '',
+        fingerprint: approval.fingerprint || '', totals: approval.totals || {},
+        employeeCount: Number(approval.employeeCount) || 0,
+        note: approval.note || ''
+      });
+    });
+    return out;
+  }
+  function currentApproval() {
+    var statement = statementData();
+    var approved = null, stale = null;
+    getApprovals().forEach(function (a) {
+      if (a.periodKey !== statement.periodKey) return;
+      if (a.fingerprint === statement.fingerprint) {
+        if (!approved || String(a.at) > String(approved.at)) approved = a;
+      } else if (!stale || String(a.at) > String(stale.at)) {
+        stale = a;
+      }
+    });
+    return {
+      statement: statement, approval: approved, stale: stale,
+      status: approved ? 'approved' : (stale ? 'stale' : 'draft')
+    };
+  }
+
+  function statusHtml(state) {
+    if (state.approval) {
+      return '<span style="color:var(--success);font-weight:800;">✅ معتمد — ' + escHtml(state.approval.actor)
+        + ' — ' + escHtml(dateLabel(state.approval.at)) + '</span>';
+    }
+    if (state.stale) {
+      return '<span style="color:var(--danger);font-weight:800;">⚠️ تغيرت البيانات بعد الاعتماد — يلزم اعتماد جديد</span>';
+    }
+    return '<span style="color:var(--text-muted);">مسودة — غير معتمدة بعد</span>';
+  }
+
+  function renderCard() {
+    var box = document.getElementById(CARD_ID);
+    if (!box) return;
+    var note = elementValue(NOTE_ID);
+    var state = currentApproval();
+    var s = state.statement;
+    box.innerHTML =
+      '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">' +
+        '<strong style="font-size:0.95rem;">🧾 اعتماد كشف العمولات</strong>' +
+        '<span style="font-size:0.75rem;color:var(--text-muted);">الفترة: ' + escHtml(s.label) + '</span>' +
+      '</div>' +
+      '<div id="' + STATUS_ID + '" role="status" aria-live="polite" aria-relevant="additions text" style="font-size:0.85rem;margin-bottom:8px;">'
+        + statusHtml(state) + '</div>' +
+      '<div class="es-payroll-row" style="font-size:0.8rem;margin-bottom:10px;">' +
+        '<span>المستحق: <strong style="color:var(--primary);">' + fmt(s.totals.due) + ' ج</strong></span>' +
+        '<span>المصروف: <strong style="color:var(--danger);">' + fmt(s.totals.paid) + ' ج</strong></span>' +
+        '<span>المتبقي: <strong>' + fmt(s.totals.remaining) + ' ج</strong></span>' +
+        '<span>الموظفون: <strong>' + s.rows.length + '</strong></span>' +
+      '</div>' +
+      '<div class="es-payroll-row" style="margin-bottom:8px;">' +
+        '<label for="' + NOTE_ID + '" style="font-size:0.75rem;margin:0;">ملاحظة الاعتماد (اختياري)</label>' +
+        '<input id="' + NOTE_ID + '" type="text" maxlength="300" aria-label="ملاحظة اعتماد كشف العمولات" placeholder="مثال: راجعت الأرقام مع المحاسب" value="' + escHtml(note) + '" style="flex:1 1 220px;font-size:0.85rem;">' +
+      '</div>' +
+      '<div class="es-payroll-row">' +
+        '<button type="button" class="btn-sm" onclick="esApprovePayrollStatement()">✅ اعتماد الكشف</button>' +
+        '<button type="button" class="btn-sm btn-outline" onclick="esPrintApprovedPayrollStatement()">🖨️ طباعة الكشف المعتمد</button>' +
+      '</div>' +
+      (state.stale ? '<div style="font-size:0.75rem;color:var(--text-muted);margin-top:8px;">الاعتماد السابق محفوظ في سجل التدقيق ولم يُعدَّل.</div>' : '');
+  }
+
+  function removeApproval(detail) {
+    var log = auditList();
+    if (!log) return;
+    for (var i = log.length - 1; i >= 0; i -= 1) {
+      if (log[i] && log[i].detail === detail) log.splice(i, 1);
+    }
+  }
+
+  window.esApprovePayrollStatement = async function () {
+    if (typeof requireAdmin === 'function' && !requireAdmin()) return false;
+    var state = currentApproval();
+    var s = state.statement;
+    if (!s.rows.length) {
+      if (typeof showToast === 'function') showToast('لا توجد عمولات في الفترة المختارة', 'error');
+      return false;
+    }
+    if (state.approval) {
+      if (typeof showToast === 'function') showToast('الكشف معتمد بالفعل لهذه الفترة', 'warning');
+      return false;
+    }
+    if (typeof logAudit !== 'function' || typeof saveData !== 'function') {
+      if (typeof showToast === 'function') showToast('❌ تعذّر حفظ الاعتماد — وظيفة الحفظ غير متاحة', 'error');
+      return false;
+    }
+    var note = elementValue(NOTE_ID).trim().slice(0, 300);
+    var actor = ((typeof currentSession !== 'undefined' && currentSession && (currentSession.name || currentSession.employeeName))
+      || (typeof esRole === 'function' ? esRole() : '') || 'مدير');
+    var id = 'PA-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+    var payload = {
+      schema: SCHEMA, approvalId: id, periodKey: s.periodKey,
+      from: s.from, to: s.to, label: s.label, fingerprint: s.fingerprint,
+      totals: s.totals, employeeCount: s.rows.length, note: note,
+      actor: String(actor), approvedAt: new Date().toISOString()
+    };
+    var detail = JSON.stringify(payload);
+    var beforeCount = getApprovals().length;
+    var dbBefore = (typeof window.__phase2DbFailMark === 'function') ? window.__phase2DbFailMark() : 0;
+
+    logAudit(ACTION, 'كشف العمولات', s.periodKey, detail);
+    try {
+      await saveData();
+    } catch (e) {
+      removeApproval(detail);
+      renderCard();
+      if (typeof showToast === 'function') showToast('❌ فشل حفظ قاعدة البيانات — لم يُعتمد الكشف', 'error');
+      return false;
+    }
+    var after = getApprovals();
+    var dbAfter = (typeof window.__phase2DbFailMark === 'function') ? window.__phase2DbFailMark() : 0;
+    var saved = after.length > beforeCount && after.some(function (a) { return a.approvalId === id; });
+    if (!saved || dbAfter > dbBefore) {
+      removeApproval(detail);
+      try { await saveData(); } catch (e2) { }
+      renderCard();
+      if (typeof showToast === 'function') showToast('❌ فشل تأكيد حفظ الاعتماد — لم يُعتمد الكشف', 'error');
+      return false;
+    }
+    renderCard();
+    if (typeof showToast === 'function') showToast('✅ تم اعتماد كشف العمولات وحفظه في سجل التدقيق', 'success');
+    return true;
+  };
+
+  window.esPrintApprovedPayrollStatement = function () {
+    if (typeof requireAdmin === 'function' && !requireAdmin()) return false;
+    var state = currentApproval();
+    if (!state.approval) {
+      if (typeof showToast === 'function') showToast('اعتمد الكشف أولاً قبل طباعته', 'error');
+      return false;
+    }
+    var s = state.statement, approval = state.approval;
+    var rowsHtml = s.rows.map(function (r) {
+      return '<tr style="border-bottom:1px solid #e2e8f0;">' +
+        '<td style="padding:9px;text-align:right;">' + escHtml(r.name) + '</td>' +
+        '<td style="padding:9px;text-align:center;">' + escHtml(r.count) + '</td>' +
+        '<td style="padding:9px;text-align:center;">' + fmt(r.due) + ' ج</td>' +
+        '<td style="padding:9px;text-align:center;">' + fmt(r.paid) + ' ج</td>' +
+        '<td style="padding:9px;text-align:center;">' + fmt(r.remaining) + ' ج</td>' +
+        '</tr>';
+    }).join('');
+    var html = '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>كشف عمولات معتمد '
+      + escHtml(s.periodKey) + '</title><style>'
+      + '*{box-sizing:border-box}body{background:#f8fafc;font-family:Cairo,Tahoma,Arial,sans-serif;padding:26px;color:#0f172a;}'
+      + '@media print{body{background:#fff}@page{margin:1cm;size:A4}}'
+      + 'table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #cbd5e1;}'
+      + 'th{background:#0f766e;color:#fff;padding:10px 8px;text-align:right;}'
+      + '.stamp{border:2px solid #047857;color:#047857;padding:6px 12px;border-radius:10px;font-weight:800;display:inline-block;}'
+      + '</style></head><body>'
+      + '<div style="text-align:center;border-bottom:3px solid #0f766e;padding-bottom:12px;margin-bottom:16px;">'
+        + '<div style="font-size:1.35rem;font-weight:800;">🧾 كشف العمولات المعتمد</div>'
+        + '<div style="color:#64748b;font-size:0.85rem;">نظام إدارة المشروع</div>'
+      + '</div>'
+      + '<div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px;font-size:0.9rem;">'
+        + '<div>الفترة: <strong>' + escHtml(s.label) + '</strong></div>'
+        + '<div class="stamp">✅ معتمد</div>'
+        + '<div>المعتمد: <strong>' + escHtml(approval.actor) + '</strong></div>'
+        + '<div>رقم الاعتماد: <strong>' + escHtml(approval.approvalId || approval.id) + '</strong></div>'
+        + '<div>التاريخ: <strong>' + escHtml(dateLabel(approval.at)) + '</strong></div>'
+      + '</div>'
+      + (approval.note ? '<div style="margin-bottom:14px;font-size:0.85rem;">ملاحظة الاعتماد: ' + escHtml(approval.note) + '</div>' : '')
+      + '<table><thead><tr><th>الموظف</th><th>العمليات</th><th>المستحق</th><th>المصروف</th><th>المتبقي</th></tr></thead><tbody>'
+      + rowsHtml
+      + '</tbody><tfoot><tr style="background:#ecfdf5;font-weight:800;">'
+        + '<td colspan="2" style="padding:10px;text-align:left;">الإجمالي</td>'
+        + '<td style="padding:10px;text-align:center;">' + fmt(s.totals.due) + ' ج</td>'
+        + '<td style="padding:10px;text-align:center;">' + fmt(s.totals.paid) + ' ج</td>'
+        + '<td style="padding:10px;text-align:center;">' + fmt(s.totals.remaining) + ' ج</td>'
+      + '</tr></tfoot></table>'
+      + '<div style="display:flex;justify-content:space-between;margin-top:50px;gap:20px;">'
+        + '<div style="flex:1;border-top:1px solid #94a3b8;padding-top:6px;text-align:center;color:#64748b;">توقيع المحاسب</div>'
+        + '<div style="flex:1;border-top:1px solid #94a3b8;padding-top:6px;text-align:center;color:#64748b;">توقيع المدير</div>'
+      + '</div>'
+      + '<div style="text-align:center;margin-top:32px;color:#94a3b8;font-size:0.75rem;">اعتماد إضافي فقط — لا يُغيّر أي حركة مالية أو مخزونية</div>'
+      + '<div style="position:fixed;top:12px;left:12px;"><button onclick="window.print()" style="padding:9px 16px;background:#0f766e;color:#fff;border:0;border-radius:8px;font-weight:700;">🖨️ طباعة / حفظ PDF</button></div>'
+      + '</body></html>';
+    var win = window.open('', '_blank', 'width=900,height=650');
+    if (!win || !win.document) {
+      if (typeof showToast === 'function') showToast('يرجى السماح بفتح النوافذ المنبثقة لطباعة الكشف', 'error');
+      return false;
+    }
+    win.document.write(html);
+    win.document.close();
+    if (typeof showToast === 'function') showToast('تم فتح كشف العمولات المعتمد');
+    return true;
+  };
+
+  function injectCard() {
+    var tab = document.getElementById('tabCommissions');
+    if (!tab) return;
+    if (!document.getElementById(CARD_ID)) {
+      var box = document.createElement('div');
+      box.className = 'card';
+      box.id = CARD_ID;
+      var anchor = document.getElementById('commissionsContent');
+      if (anchor && anchor.parentNode === tab) tab.insertBefore(box, anchor);
+      else tab.insertBefore(box, tab.firstChild);
+    }
+    renderCard();
+  }
+  function refresh() { setTimeout(function () { renderCard(); }, 60); }
+  function boot(attempt) {
+    injectCard();
+    if ((attempt || 0) < 20 && !document.getElementById(CARD_ID)) {
+      setTimeout(function () { boot((attempt || 0) + 1); }, 300);
+    }
+  }
+
+  var tabButton = document.querySelector ? document.querySelector('.rs-item[data-tab="tabCommissions"]') : null;
+  if (tabButton && tabButton.addEventListener) tabButton.addEventListener('click', refresh);
+  ['reportDateFrom', 'reportDateTo'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el && el.addEventListener) el.addEventListener('change', refresh);
+  });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { boot(0); });
+  else boot(0);
+
+  window.__payrollStatement = {
+    data: statementData, approvals: getApprovals, state: currentApproval,
+    approve: window.esApprovePayrollStatement, print: window.esPrintApprovedPayrollStatement,
+    render: renderCard
+  };
+  window.__payrollStatementReady = true;
+})();
+</script>`;
+
+  const headIdx = input.indexOf('</head>');
+  if (headIdx < 0) throw new Error('payroll style head anchor missing');
+  let out = input.slice(0, headIdx) + style + '\n' + input.slice(headIdx);
+  const bodyIdx = out.lastIndexOf('</body>');
+  if (bodyIdx < 0) throw new Error('payroll runtime body anchor missing');
+  return out.slice(0, bodyIdx) + script + '\n' + out.slice(bodyIdx);
+}
+
+html = injectThemeModeSupport(html);
+html = injectPayrollStatement(html);
+html = injectAccessibility(html);
+
 fs.mkdirSync(path.dirname(target), { recursive: true });
 fs.writeFileSync(target, html, 'utf8');
 
@@ -8197,6 +8695,26 @@ const checks = [
     && html.indexOf('window.__a11yStats') !== -1
     && html.indexOf("container.setAttribute('aria-live', 'polite')") !== -1
     && html.indexOf("toast.setAttribute('role', attention ? 'alert' : 'status')") !== -1],
+  ['addition 38 light/dark theme', html.indexOf('<style id="themeLightCss">') !== -1
+    && html.indexOf('/* theme-mode-toggle-v1:') !== -1
+    && html.indexOf('html[data-theme=""]') !== -1
+    && html.indexOf('--background: #F8FAFC;') !== -1
+    && html.indexOf("--primary-light: rgba(15,118,110,0.12)") !== -1
+    && html.indexOf("localStorage.getItem('themeMode') || 'dark'") !== -1
+    && html.indexOf("setAttribute('data-theme', mode === 'dark' ? 'dark' : '')") !== -1
+    && html.indexOf('window.__themeModeReady = true') !== -1
+    && html.indexOf("window.addEventListener('storage'") !== -1],
+  ['addition 37 payroll statement approval', html.indexOf('<style id="payrollStatementCss">') !== -1
+    && html.indexOf('/* payroll-statement-approval-v1:') !== -1
+    && html.indexOf("var CARD_ID = 'payrollStatementCard';") !== -1
+    && html.indexOf("var STATUS_ID = 'payrollStatementStatus';") !== -1
+    && html.indexOf('window.esApprovePayrollStatement = async function') !== -1
+    && html.indexOf('window.esPrintApprovedPayrollStatement = function') !== -1
+    && html.indexOf("ACTION = 'commission_statement_approve'") !== -1
+    && html.indexOf("logAudit(ACTION, 'كشف العمولات'") !== -1
+    && html.indexOf('await saveData();') !== -1
+    && html.indexOf('window.__payrollStatementReady = true') !== -1
+    && html.indexOf('getCommissionRows(info.range)') !== -1],
 ];
 
 console.log('index.html written: ' + target);

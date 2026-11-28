@@ -49,6 +49,28 @@
     bankReconciliation: typeof window.__openBankReconciliation === 'function' && typeof window.esReadBankFile === 'function',
     trialBalanceReport: typeof window.esShowTrialBalanceReport === 'function' && typeof window.esCompany === 'function',
     backups: typeof window.esListBackups === 'function' && typeof window.esRestoreBackup === 'function',
+    payrollStatement: window.__payrollStatementReady === true
+      && typeof window.esApprovePayrollStatement === 'function'
+      && typeof window.esPrintApprovedPayrollStatement === 'function'
+      && !!document.getElementById('payrollStatementCard'),
+    themeMode: (function () {
+      var ready = window.__themeModeReady === true && typeof window.setThemeMode === 'function'
+        && !!document.getElementById('themeLightCss');
+      var root = document.documentElement;
+      var old = root.getAttribute('data-theme');
+      var lightBg = '', darkBg = '';
+      try {
+        root.setAttribute('data-theme', '');
+        lightBg = getComputedStyle(document.body).backgroundColor;
+        root.setAttribute('data-theme', 'dark');
+        darkBg = getComputedStyle(document.body).backgroundColor;
+      } catch (e) { }
+      try {
+        if (old == null) root.removeAttribute('data-theme');
+        else root.setAttribute('data-theme', old);
+      } catch (e) { }
+      return ready && !!lightBg && lightBg !== darkBg;
+    })(),
     a11y: a11y,
     viewport: {
       clientWidth: document.documentElement.clientWidth,

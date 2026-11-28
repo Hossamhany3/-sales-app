@@ -85,6 +85,8 @@ if (pid) {
     check('bank reconciliation available', state.bankReconciliation === true, state.bankReconciliation);
     check('trial balance report available', state.trialBalanceReport === true, state.trialBalanceReport);
     check('backup/restore available', state.backups === true, state.backups);
+    check('payroll statement approval available', state.payrollStatement === true, state.payrollStatement);
+    check('light/dark theme toggle available', state.themeMode === true, state.themeMode);
     const a11y = state.a11y || {};
     check('RTL document unified', a11y.css === true && a11y.dir === 'rtl' && a11y.lang === 'ar',
       JSON.stringify({ css: a11y.css, dir: a11y.dir, lang: a11y.lang }));
