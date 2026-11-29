@@ -41,8 +41,16 @@ check('report and message amounts use whole display',
 check('input values keep two decimals for safe parsing',
   html.indexOf('bankInput.value = Math.max(total - cash, 0).toFixed(2);') !== -1
   && html.indexOf("document.getElementById('monthlyInstallment').value = monthly.toFixed(2) + ' ج';") !== -1);
+check('numeric input attributes are never grouped',
+  !/type="number"[^;\n]{0,220}?(?:value|min)="'[^;\n]{0,160}?toLocaleString\('en-US'/.test(html));
+check('settlement confirm amount keeps two decimals',
+  /id="esAmount" value="' \+ quote\.final\.toFixed\(2\)/.test(html)
+  && /id="esCash" value="' \+ quote\.final\.toFixed\(2\)/.test(html));
+check('payment modal amounts keep two decimals',
+  /id="payAmount-' \+ instId \+ '" value="' \+ remaining\.toFixed\(2\)/.test(html)
+  && /id="arabonPayAmount" value="' \+ remaining\.toFixed\(2\)/.test(html));
 check('remaining .toFixed(2) are calculation contexts only',
-  (html.match(/\.toFixed\(2\)/g) || []).length <= 110
+  (html.match(/\.toFixed\(2\)/g) || []).length <= 115
   && !/\.toFixed\(2\)\s*\+\s*' ج—/.test(html)
   && (html.match(/\.toFixed\(2\)\s*\+\s*' ج'/g) || []).length <= 2);
 

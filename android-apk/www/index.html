@@ -16288,7 +16288,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             html += '<div class="inst-pay-info"><span>العميل: <b>' + mName + '</b></span><span>الجهاز: <b>' + deviceName + '</b></span></div>';
             html += '<div class="inst-pay-info"><span>المستحق: <b>' + slotAmount.toLocaleString('ar-EG-u-nu-latn') + ' ج</b></span><span>المتبقي لهذا القسط: <b>' + remaining.toLocaleString('ar-EG-u-nu-latn') + ' ج</b></span></div>';
             html += '<div class="grid-2">';
-            html += '<div class="form-group"><label>💵 المبلغ</label><input type="number" step="any" id="payAmount-' + instId + '" value="' + remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '"></div>';
+            html += '<div class="form-group"><label>💵 المبلغ</label><input type="number" step="any" id="payAmount-' + instId + '" value="' + remaining.toFixed(2) + '"></div>';
             html += '<div class="form-group"><label>📅 تاريخ الدفع</label><input type="date" id="payDate-' + instId + '" value="' + todayLocalKey() + '"></div>';
             html += '</div>';
             html += '<div class="form-group"><label>🏦 الحساب (اختياري)</label><select id="payAccount-' + instId + '"><option value="">💵 بدون حساب</option>' + accounts.filter(a => !a.archived || a.id == inst.accountId).map(a => '<option value="' + a.id + '">' + (a.type === 'bank' ? '🏦' : a.type === 'vodafone' ? '📱' : '💵') + ' ' + a.name + '</option>').join('') + '</select></div>';
@@ -17088,7 +17088,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 '<div style="margin-bottom:12px;"><strong>الجهاز:</strong> ' + (a.deviceName || '') + '</div>' +
                 '<div style="margin-bottom:12px;"><strong>المتبقي:</strong> <span style="color:var(--danger);font-weight:700;">' + remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</span></div>' +
                 '<div style="margin-bottom:12px;"><label style="display:block;font-weight:600;margin-bottom:4px;">💵 المبلغ المدفوع:</label>' +
-                '<input type="number" step="any" id="arabonPayAmount" value="' + remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '" min="0.01" max="' + remaining + '" style="width:100%;padding:10px;border-radius:8px;border:2px solid var(--border);font-size:1rem;background:var(--card-bg);color:var(--text-main);box-sizing:border-box;" oninput="window._syncArabonPayAmount()"></div>' +
+                '<input type="number" step="any" id="arabonPayAmount" value="' + remaining.toFixed(2) + '" min="0.01" max="' + remaining + '" style="width:100%;padding:10px;border-radius:8px;border:2px solid var(--border);font-size:1rem;background:var(--card-bg);color:var(--text-main);box-sizing:border-box;" oninput="window._syncArabonPayAmount()"></div>' +
                 '<div style="margin-bottom:12px;"><label style="display:block;font-weight:600;margin-bottom:4px;">💳 طريقة السداد:</label>' +
                 '<select id="arabonPayMethodSelect" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;" onchange="window._toggleArabonPayMethod()">' +
                 '<option value="cash">💵 كاش</option><option value="bank">🏦 حساب بنكي</option><option value="vodafone">📱 فودافون كاش</option><option value="split">💰💵 تقسيم كاش + بنك</option><option value="installments">📅 أقساط (عقد تقسيط)</option></select></div>' +
@@ -24654,7 +24654,7 @@ const backup = {
           '<div class="es-card"><div class="lbl">🧮 المبلغ المحسوب</div><div class="val" id="esQuotedVal">' + money(quote.final) + ' ج</div></div>' +
         '</div>' +
         '<div class="es-card main"><div class="lbl">✅ المبلغ المطلوب — ' + (mayDiscount ? 'قابل للتعديل' : 'تعديل الزيادة فقط') + '</div>' +
-          '<input type="number" step="0.01" min="' + (mayDiscount ? '0.01' : quote.final.toLocaleString('en-US', { maximumFractionDigits: 0 })) + '" id="esAmount" value="' + quote.final.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '" oninput="esSyncAmount()">' +
+          '<input type="number" step="0.01" min="' + (mayDiscount ? '0.01' : quote.final.toFixed(2)) + '" id="esAmount" value="' + quote.final.toFixed(2) + '" oninput="esSyncAmount()">' +
           '<div class="lbl" id="esAdjustText" style="margin-top:6px;">لا يوجد تعديل</div>' +
           '<div class="lbl" style="margin-top:4px;font-size:.75rem;">الحد الآمن للتعديل: ' + money(safeCap) + ' ج — ما زاد يحتاج تأكيدًا</div>' +
         '</div>' +
@@ -24662,7 +24662,7 @@ const backup = {
         inputCard('🏦 الحساب', '<select id="esAccount"><option value="">💵 الخزينة الافتراضية</option>' + accountsHtml + '</select>') +
         '<details class="es-input-card"><summary>💰💵 تقسيم كاش + بنك (اختياري)</summary>' +
           '<div class="es-card-grid" style="margin-top:8px;">' +
-            inputCard('💵 كاش', '<input type="number" step="0.01" id="esCash" value="' + quote.final.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '" oninput="esSyncSplit(\'cash\')">') +
+            inputCard('💵 كاش', '<input type="number" step="0.01" id="esCash" value="' + quote.final.toFixed(2) + '" oninput="esSyncSplit(\'cash\')">') +
             inputCard('🏦 بنك', '<input type="number" step="0.01" id="esBank" value="0" oninput="esSyncSplit(\'bank\')">') +
             inputCard('حساب كاش', '<select id="esCashAccount">' + accountsHtml + '</select>') +
             inputCard('حساب بنك', '<select id="esBankAccount">' + accountsHtml + '</select>') +

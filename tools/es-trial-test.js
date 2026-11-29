@@ -647,6 +647,30 @@ function settle(ctx, inst, date) {
   check('26-1 receipt shows settlement method', ui.includes('طريقة الحساب') && ui.includes('قاعدة 78'), ui.slice(0, 90));
 }
 
+// 27) The generated settle screen's confirm button must be able to read the
+//     amount. Grouped input values ("9,404") make <input type="number"> empty.
+{
+  const c = makeContext([contract({ id: 36, contractNo: 'ES-36', paidThrough: 5 })]);
+  const inst = c.installments[0];
+  c.todayLocalKey = function () { return '2026-06-15'; };
+  c.settleInstallmentFull(inst.id);
+  const overlay = c.elements.esOverlay ? c.elements.esOverlay.innerHTML : '';
+  const amt = overlay.match(/id="esAmount" value="([^"]*)"/);
+  const dt = overlay.match(/id="esDate" value="([^"]*)"/);
+  check('27-1 settle amount input renders a parseable number', !!amt && /^\d+\.\d{2}$/.test(amt[1]), amt && amt[1]);
+  c.elements.esDate = { value: dt ? dt[1] : '2026-11-25' };
+  c.elements.esMethod = { value: 'actuarial' };
+  c.elements.esAmount = { value: amt ? amt[1] : '' };
+  c.elements.esCash = { value: '' };
+  c.elements.esBank = { value: '' };
+  c.elements.esReason = { value: '' };
+  c.elements.esAccount = { value: '' };
+  c.esConfirmSettlement(inst.id);
+  check('27-2 confirm button settles the contract', inst.contractStatus === 'CLOSED_EARLY'
+    && c.toasts.some(t => /تمت تسوية العقد/.test(t.message)),
+    inst.contractStatus + '/' + c.toasts.map(t => t.message).join(' | ').slice(0, 120));
+}
+
 const failed = results.filter(r => !r.pass);
 results.forEach(r => console.log((r.pass ? 'PASS  ' : 'FAIL  ') + r.name + (r.detail ? '  [' + r.detail + ']' : '')));
 console.log('\n' + (results.length - failed.length) + '/' + results.length + ' checks passed');

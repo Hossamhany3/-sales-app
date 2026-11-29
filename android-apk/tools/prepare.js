@@ -8815,6 +8815,13 @@ function injectWholeNumberDisplay(input) {
     return i + 1;
   }
   function isNumericContext(str, idx, after) {
+    // Values written into a numeric HTML input attribute must stay at two
+    // decimals. A grouped string such as "9,404" is rejected by
+    // <input type="number">, leaving .value empty — the settle/confirm and
+    // payment buttons then read a zero amount and appear not to work.
+    const near = str.slice(Math.max(0, idx - 360), idx);
+    if (/<input\b[^;\n]{0,320}$/.test(near)) return true;
+
     const start = operandStart(str, idx);
     let j = start - 1;
     while (j >= 0 && /\s/.test(str[j])) j--;
