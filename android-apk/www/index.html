@@ -23921,6 +23921,44 @@ const backup = {
     return '';
   }
 
+  // Human-readable cause for blocking methods 2 and 3. Kept in the same
+  // module as esIrregularReason so the notice and the guard cannot drift.
+  function esIrregularText(inst, date, reason) {
+    var sched = Array.isArray(inst.schedule) ? inst.schedule : [];
+    if (reason === 'rescheduled') return 'العقد معاد جدولته بلا أساس حساب محفوظ.';
+    if (reason === 'contract_missing') return 'بيانات العقد غير متاحة.';
+    var i, sl, due, paidAt, amount, paid;
+    for (i = 0; i < sched.length; i++) {
+      sl = sched[i];
+      if (!sl || sl.cancelled) continue;
+      due = esKey(sl.dueDate) || '';
+      amount = esSlotAmount(inst, sl);
+      paid = Math.max(0, esNum(sl.paidAmount));
+      paidAt = esKey(sl.paidDate) || '';
+      if (reason === 'partial_payment' && !sl.isPaid && paid > 0) {
+        return 'سداد جزئي في القسط المستحق ' + due + ': ' + money(paid) + ' ج من ' + money(amount) + ' ج.';
+      }
+      if (reason === 'late_payment' && sl.isPaid && due && paidAt && paidAt > due) {
+        return 'سداد متأخر في القسط المستحق ' + due + ' بتاريخ ' + paidAt + '.';
+      }
+      if (reason === 'overdue_slot' && !sl.isPaid && due && date && due < date) {
+        return 'القسط المستحق ' + due + ' لم يُسدَّد حتى تاريخ التسوية ' + date + '.';
+      }
+    }
+    return 'الجدول غير منتظم.';
+  }
+
+  function esMethodHint(inst, date, methodNote) {
+    var reason = esIrregularReason(inst, date);
+    var hint = methodNote || esMethodNote('actuarial');
+    if (!reason) return hint;
+    return hint + ' ⚠️ الطريقتان 2 و3 غير متاحتين: ' + esIrregularText(inst, date, reason);
+  }
+
+  function esMethodBlockToast(inst, date) {
+    return '⚠️ الطريقتان 2 و3 غير متاحتين: ' + esIrregularText(inst, date, esIrregularReason(inst, date));
+  }
+
   function esQuoteBase(inst, when, method) {
     var meta = esQuoteMeta(method);
     if (!inst || esClosed(inst)) return Object.assign({ ok: false, reason: 'contract_closed' }, meta);
@@ -24584,7 +24622,7 @@ const backup = {
       if (methodEl) methodEl.value = 'actuarial';
       method = 'actuarial';
       q = esQuote(inst, dateEl.value, method);
-      showToast('الطريقتان 2 و3 تتطلبان جدولاً منتظماً؛ استخدم الطريقة 1.', 'error');
+      showToast(esMethodBlockToast(inst, dateEl.value), 'error');
     }
     if (!q || !q.ok) { showToast('تعذر حساب التسوية للتاريخ المختار: ' + (q ? q.reason : 'unknown'), 'error'); return; }
     ctx.quote = q;
@@ -24597,7 +24635,7 @@ const backup = {
     var quoted = document.getElementById('esQuotedVal');
     if (quoted) quoted.textContent = money(q.final) + ' ج';
     var note = document.getElementById('esMethodNote');
-    if (note) note.textContent = q.methodNote || '';
+    if (note) note.textContent = esMethodHint(inst, dateEl.value, q.methodNote);
     var cashEl = document.getElementById('esCash');
     if (cashEl) cashEl.value = q.final.toFixed(2);
     var bankEl = document.getElementById('esBank');
@@ -24642,7 +24680,7 @@ const backup = {
         '</div>' +
         '<div style="font-size:.85rem;color:var(--text-muted,#888);margin-bottom:10px;">عقد رقم ' + esc(inst.contractNo || inst.id) + ' — ' + esc(esCustomer(inst)) + '</div>' +
         inputCard('⚙️ طريقة الحساب', '<select id="esMethod" aria-label="طريقة حساب التسوية" onchange="esRefreshQuote()">' + methodOptions + '</select>' +
-          '<div class="lbl" id="esMethodNote" aria-live="polite" style="margin-top:6px;font-size:.75rem;">' + esc(quote.methodNote) + '</div>') +
+          '<div class="lbl" id="esMethodNote" aria-live="polite" style="margin-top:6px;font-size:.75rem;">' + esc(esMethodHint(inst, quote.date, quote.methodNote)) + '</div>') +
         '<div class="es-card-grid">' +
           card('📅 تاريخ إنشاء العقد', esc(esKey(inst.date) || '—'), '', false) +
           card('📆 تاريخ التسوية', '<input type="date" id="esDate" value="' + quote.date + '" onchange="esRefreshQuote()">', '', false) +
@@ -24691,7 +24729,9 @@ const backup = {
       var method = methodEl ? methodEl.value : 'actuarial';
       var quote = esQuote(inst, date, method);
       if ((!quote || !quote.ok) && method !== 'actuarial' && quote && quote.reason === 'method_requires_regular_schedule') {
-        showToast('الطريقتان 2 و3 تتطلبان جدولاً منتظماً؛ استخدم الطريقة 1.', 'error');
+        showToast(esMethodBlockToast(inst, date), 'error');
+        var hint = document.getElementById('esMethodNote');
+        if (hint) hint.textContent = esMethodHint(inst, date, esMethodNote('actuarial'));
         return;
       }
       if (!quote || !quote.ok) { showToast('تعذر إعادة حساب التسوية: ' + (quote ? quote.reason : 'unknown'), 'error'); return; }

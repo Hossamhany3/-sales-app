@@ -671,6 +671,28 @@ function settle(ctx, inst, date) {
     inst.contractStatus + '/' + c.toasts.map(t => t.message).join(' | ').slice(0, 120));
 }
 
+// 28) The block notice names the exact irregular slot, not a generic message
+{
+  const c = makeContext([contract({ id: 37, contractNo: 'ES-37', paidThrough: 3 })]);
+  const inst = c.installments[0];
+  inst.schedule[3].paidAmount = 100;
+  c.todayLocalKey = function () { return '2026-06-20'; };
+  c.settleInstallmentFull(inst.id);
+  const overlay = c.elements.esOverlay ? c.elements.esOverlay.innerHTML : '';
+  check('28-1 opening notice names the partial slot', overlay.indexOf('سداد جزئي في القسط المستحق') !== -1
+    && overlay.indexOf('الطريقتان 2 و3 غير متاحتين') !== -1, overlay.slice(0, 120));
+  c.elements.esMethod = { value: 'rule78' };
+  c.elements.esDate = { value: '2026-06-20' };
+  c.elements.esMethodNote = { textContent: '' };
+  c.toasts.length = 0;
+  c.esConfirmSettlement(inst.id);
+  check('28-2 confirm still refuses method 2', c.toasts.some(t => /سداد جزئي في القسط المستحق/.test(t.message)),
+    c.toasts.map(t => t.message).join(' | ').slice(0, 140));
+  check('28-3 live note shows the reason', /سداد جزئي في القسط المستحق/.test(String(c.elements.esMethodNote.textContent || '')),
+    c.elements.esMethodNote.textContent);
+  check('28-4 contract was not settled', inst.contractStatus !== 'CLOSED_EARLY', inst.contractStatus);
+}
+
 const failed = results.filter(r => !r.pass);
 results.forEach(r => console.log((r.pass ? 'PASS  ' : 'FAIL  ') + r.name + (r.detail ? '  [' + r.detail + ']' : '')));
 console.log('\n' + (results.length - failed.length) + '/' + results.length + ' checks passed');

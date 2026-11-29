@@ -37,6 +37,8 @@ const markers = {
     && html.includes('id="esMethod"')
     && html.includes('window.esSettlementMethods = ES_SETTLEMENT_METHODS')
     && html.includes('method_requires_regular_schedule')
+    && html.includes('سداد جزئي في القسط المستحق')
+    && html.includes('esMethodHint')
     && html.includes("row('طريقة الحساب'"),
   compactCardsCss: html.includes('.es-mini-card{') && html.includes('min-height:32px'),
   payrollStatement: html.includes("var CARD_ID = 'payrollStatementCard';")
