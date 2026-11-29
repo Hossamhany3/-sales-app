@@ -70,7 +70,10 @@ const markers = {
     && html.includes("rows.push([reportAccountCode(l), l.name || '', money(l.debit || 0), money(l.credit || 0)]);"),
   coaAccountCodes: html.includes('esc(window.__esReportAccountCode(n))')
     && html.includes('esc(window.__esReportAccountCode(l))')
-    && html.includes('rows.push([window.__esReportAccountCode(l), l.name, ')
+    && html.includes('rows.push([window.__esReportAccountCode(l), l.name, '),
+  coaGroupsOnly: html.includes('return tb.tree.filter(n => n.level <= 2).map(n => {')
+    && html.includes('const treeRows = tb.tree.filter(n => n.level <= 2).map(n => {')
+    && html.includes('🌳 الهيكل (المجموعات فقط)')
 };
 Object.keys(markers).forEach(k => {
   console.log(k, markers[k]);

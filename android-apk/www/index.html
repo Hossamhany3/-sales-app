@@ -11441,7 +11441,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
     }
 
     function coaTreeRowsHtml(tb) {
-        return tb.tree.map(n => {
+        return tb.tree.filter(n => n.level <= 2).map(n => {
             const bal = n.debit - n.credit;
             const isRoot = n.level === 1;
             const isGroup = n.level <= 2;
@@ -12279,7 +12279,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             '</div>';
 
         const treeHtml = '<div class="card" style="padding:12px 10px;margin-bottom:16px;overflow-x:auto;">' +
-            '<h4 style="margin:0 0 8px 0;font-size:0.95rem;">🌳 الهيكل (5 مجموعات / 3 مستويات)</h4>' +
+            '<h4 style="margin:0 0 8px 0;font-size:0.95rem;">🌳 الهيكل (المجموعات فقط)</h4>' +
             '<table style="width:100%;border-collapse:collapse;min-width:520px;">' +
             '<thead><tr style="border-bottom:2px solid var(--border);">' +
             '<th style="padding:6px;text-align:right;font-size:0.78rem;color:var(--text-muted);">الكود</th>' +
@@ -12331,7 +12331,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         const tb = coaLoad();
         if (tb.error) { showToast('تعذر بناء ميزان المراجعة', 'error'); return; }
         const money = coaMoney;
-        const treeRows = tb.tree.map(n => {
+        const treeRows = tb.tree.filter(n => n.level <= 2).map(n => {
             const bal = n.debit - n.credit;
             const pad = (n.level - 1) * 14;
             return '<tr style="border-bottom:1px solid #e2e8f0;' + (n.level === 1 ? 'background:#eef2ff;' : '') + '">' +
@@ -12373,7 +12373,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             '<p style="font-size:0.82rem;color:' + (tb.totals.balanced ? '#059669' : (tb.totals.explainedFully ? '#b45309' : '#dc2626')) + ';font-weight:700;margin-top:10px;">' +
             (tb.totals.balanced ? '✅ الميزان متوازن' : (tb.totals.explainedFully ? '⚠️ فرق مفسَّر: فروق تقييم مخزون (شراء تاجر) ' + money(tb.totals.explained) : '⚠️ الميزان غير متوازن — الفرق ' + money(tb.totals.difference))) + '</p>' +
             (Math.abs(tb.totals.unexplained || 0) >= 0.01 ? '<p style="font-size:0.82rem;color:#dc2626;font-weight:700;margin-top:4px;">غير المفسر: ' + money(tb.totals.unexplained) + '</p>' : '') +
-            '<h2>🌳 الهيكل (5 مجموعات / 3 مستويات)</h2>' +
+            '<h2>🌳 الهيكل (المجموعات فقط)</h2>' +
             '<table><thead><tr><th>الكود</th><th>الحساب</th><th>مدين</th><th>دائن</th><th>الصافي</th></tr></thead><tbody>' + treeRows + '</tbody></table>' +
             '</body></html>';
 

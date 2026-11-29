@@ -28,6 +28,11 @@ check('drill-down still targets the stored account code',
 check('stored GL codes untouched',
   html.indexOf("var code = String(r.accountCode || '');") !== -1
   && html.indexOf('code: code, name: code, nature: nature, source: \'GL\'') !== -1);
+check('tree lists groups only; accounts stay once in the trial balance',
+  count('return tb.tree.filter(n => n.level <= 2).map(n => {') === 1
+  && count('const treeRows = tb.tree.filter(n => n.level <= 2).map(n => {') === 1
+  && count('🌳 الهيكل (المجموعات فقط)') === 2
+  && count('🌳 الهيكل (5 مجموعات / 3 مستويات)') === 0);
 
 console.log('\n' + passed + '/' + (passed + failed) + ' chart-of-accounts code checks passed');
 if (failed) process.exitCode = 1;

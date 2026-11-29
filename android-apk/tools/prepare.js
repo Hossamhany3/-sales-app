@@ -7259,6 +7259,25 @@ function patchCoaAccountCodes(input) {
   return s;
 }
 
+// شجرة الحسابات تعرض المجموعات فقط؛ أوراق الحسابات تظهر مرة واحدة في
+// ميزان المراجعة (والطباعة/CSV). مكوّنات الميزان وأكواد GL لا تُلمس.
+function patchCoaGroupsOnly(input) {
+  let s = input;
+  s = repOnce(s,
+    'return tb.tree.map(n => {',
+    'return tb.tree.filter(n => n.level <= 2).map(n => {',
+    'coa screen tree groups only');
+  s = repOnce(s,
+    'const treeRows = tb.tree.map(n => {',
+    'const treeRows = tb.tree.filter(n => n.level <= 2).map(n => {',
+    'coa print tree groups only');
+  s = repCount(s,
+    '🌳 الهيكل (5 مجموعات / 3 مستويات)',
+    '🌳 الهيكل (المجموعات فقط)',
+    2, 'coa tree headers');
+  return s;
+}
+
 // المرحلة 1هـ: محوّل توافق يجعل مزوّد الميزان في الواجهة يقرأ من GL فقط،
 // مع الإبقاء على الميزان القديم كمسار احتياطي إذا لم تتحقق بوابة 1د.
 function patchGLTrialBalanceUI(input) {
@@ -7552,6 +7571,7 @@ html = injectPhaseOneRuntime(html);
 html = patchAccountingStores(html);
 html = patchGLTrialBalanceUI(html);
 html = patchCoaAccountCodes(html);
+html = patchCoaGroupsOnly(html);
 
 // Harden renderProducts against malformed records
 function replaceAnyEol(str, from, to) {
