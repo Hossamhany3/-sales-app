@@ -23796,8 +23796,19 @@ const backup = {
 (function () {
   'use strict';
 
+  /* settlement-methods-v1: actuarial / rule78 / simple daily */
   function esNum(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
   function es2(v) { return Math.round((esNum(v) + Number.EPSILON) * 100) / 100; }
+  var ES_SETTLEMENT_METHODS = [
+    { id: 'actuarial', label: '١) رصيد متناقص اكتوارية (الحالي)', note: 'إعادة بناء الأصل من الدفعات الفعلية؛ الفائدة المستحقة حتى التاريخ فقط.' },
+    { id: 'rule78', label: '٢) قاعدة 78', note: 'الفائدة غير المكتسبة تُحسب من مجموع أرقام الأشهر المتبقية؛ لا فائدة إضافية عند التسوية.' },
+    { id: 'simple_daily', label: '٣) فائدة بسيطة يومية (Actual/365)', note: 'فائدة يومية على الرصيد المتناقص بمعدل سنوي معاير لإجمالي الفائدة التعاقدية.' }
+  ];
+  function esValidMethod(m) { return ES_SETTLEMENT_METHODS.some(function (x) { return x.id === m; }); }
+  function esMethod(m) { return esValidMethod(m) ? m : 'actuarial'; }
+  function esMethodLabel(m) { var x = ES_SETTLEMENT_METHODS.find(function (v) { return v.id === esMethod(m); }); return x ? x.label : ES_SETTLEMENT_METHODS[0].label; }
+  function esMethodNote(m) { var x = ES_SETTLEMENT_METHODS.find(function (v) { return v.id === esMethod(m); }); return x ? x.note : ES_SETTLEMENT_METHODS[0].note; }
+  window.esSettlementMethods = ES_SETTLEMENT_METHODS;
   function esClone(v) { try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; } }
   function esKey(v) { if (v == null || v === '') return ''; var x = String(v); if (/^\d{4}-\d{2}-\d{2}$/.test(x)) return x; var d = new Date(x); return isNaN(d.getTime()) ? x.slice(0, 10) : localDateKey(d); }
   function esToday() { try { return todayLocalKey(); } catch (e) { return new Date().toISOString().slice(0, 10); } }
@@ -23849,13 +23860,16 @@ const backup = {
     if (!inst) return null;
     var b = inst.settlementBasis;
     if (b && esNum(b.principal) > 0 && esNum(b.numInstallments) > 0) {
+      var rate0 = b.rate != null ? esNum(b.rate) : esRate(b.principal, b.monthlyAmount || inst.monthlyAmount, b.numInstallments);
       return {
         principal: es2(b.principal),
         totalInterest: es2(b.totalInterest),
         monthlyAmount: es2(b.monthlyAmount || inst.monthlyAmount),
         numInstallments: Math.floor(esNum(b.numInstallments)),
         startDate: esKey(b.startDate) || esAddMonths(inst.firstDueDate || esToday(), -1),
-        rate: b.rate != null ? esNum(b.rate) : esRate(b.principal, b.monthlyAmount || inst.monthlyAmount, b.numInstallments)
+        rate: rate0,
+        rateBasis: b.rateBasis || 'period',
+        annualRate: b.annualRate != null ? esNum(b.annualRate) : undefined
       };
     }
     if (Number(inst.scheduleVersion) > 1 || (inst.rescheduleHistory && inst.rescheduleHistory.length)) return null;
@@ -23865,13 +23879,16 @@ const backup = {
     var monthly = es2(inst.monthlyAmount);
     var months = Math.floor(esNum(inst.numInstallments));
     if (!(monthly > 0) || !(months > 0)) return null;
+    var rate1 = esRate(principal, monthly, months);
     return {
       principal: principal,
       totalInterest: Math.max(0, totalInterest),
       monthlyAmount: monthly,
       numInstallments: months,
       startDate: esAddMonths(inst.firstDueDate || esToday(), -1),
-      rate: esRate(principal, monthly, months)
+      rate: rate1,
+      rateBasis: 'period',
+      annualRate: undefined
     };
   }
 
@@ -23884,19 +23901,52 @@ const backup = {
     return (inst.schedule || []).filter(function (sl) { return sl && !sl.isPaid && !sl.cancelled; });
   }
 
-  // Actuarial reconstruction using the actual paid amounts and paid dates.
-  function esQuote(inst, when) {
-    if (!inst || esClosed(inst)) return { ok: false, reason: 'contract_closed' };
+  function esQuoteMeta(method) {
+    return { method: method, methodLabel: esMethodLabel(method), methodNote: esMethodNote(method) };
+  }
+
+  function esIrregularReason(inst, date) {
+    if (!inst) return 'contract_missing';
+    if (Number(inst.scheduleVersion) > 1 || (inst.rescheduleHistory && inst.rescheduleHistory.length)) return 'rescheduled';
+    var sched = Array.isArray(inst.schedule) ? inst.schedule : [];
+    for (var i = 0; i < sched.length; i++) {
+      var sl = sched[i];
+      if (!sl || sl.cancelled) continue;
+      var due = esKey(sl.dueDate) || '';
+      if (!sl.isPaid && esNum(sl.paidAmount) > 0) return 'partial_payment';
+      var paidAt = esKey(sl.paidDate) || '';
+      if (sl.isPaid && due && paidAt && paidAt > due) return 'late_payment';
+      if (!sl.isPaid && due && date && due < date) return 'overdue_slot';
+    }
+    return '';
+  }
+
+  function esQuoteBase(inst, when, method) {
+    var meta = esQuoteMeta(method);
+    if (!inst || esClosed(inst)) return Object.assign({ ok: false, reason: 'contract_closed' }, meta);
     var basis = esBasis(inst);
-    if (!basis) return { ok: false, reason: 'basis_missing' };
+    if (!basis) return Object.assign({ ok: false, reason: 'basis_missing' }, meta);
     var date = esKey(when) || esToday();
     var sched = Array.isArray(inst.schedule) ? inst.schedule : [];
     var unpaidSlots = esUnpaid(inst);
     var unpaidContract = es2(unpaidSlots.reduce(function (a, sl) {
       return a + Math.max(0, es2(esSlotAmount(inst, sl) - esNum(sl.paidAmount)));
     }, 0));
-    if (!(unpaidContract > 0)) return { ok: false, reason: 'already_paid' };
+    if (!(unpaidContract > 0)) return Object.assign({ ok: false, reason: 'already_paid' }, meta);
+    return Object.assign({
+      ok: true, date: date, basis: basis, sched: sched,
+      unpaidSlots: unpaidSlots, unpaidContract: unpaidContract
+    }, meta);
+  }
 
+  // Method 1 — actuarial reconstruction using actual paid amounts and paid dates.
+  function esQuoteActuarial(inst, when) {
+    var method = 'actuarial';
+    var base = esQuoteBase(inst, when, method);
+    if (!base.ok) return base;
+    var basis = base.basis;
+    var date = base.date;
+    var sched = base.sched;
     var bal = basis.principal;
     var accruedTotal = 0;
     var unpaidInterest = 0;
@@ -23943,25 +23993,25 @@ const backup = {
     // few piasters because the source stores flat amounts rounded per slot.
     // Absorb that residual in the excluded future interest so the journal ties
     // exactly to the contractual receivable being written off.
-    if (Math.abs(expected - unpaidContract) <= 0.05 && Math.abs(expected - unpaidContract) > 0.001) {
-      future = Math.max(0, es2(unpaidContract - principal - accrued));
+    if (Math.abs(expected - base.unpaidContract) <= 0.05 && Math.abs(expected - base.unpaidContract) > 0.001) {
+      future = Math.max(0, es2(base.unpaidContract - principal - accrued));
       expected = es2(principal + accrued + future);
     }
     var deferred = es2(accrued + future);
     var fees = 0;
     var final = es2(principal + accrued + fees);
 
-    if (Math.abs(expected - unpaidContract) > 0.05) {
-      return {
+    if (Math.abs(expected - base.unpaidContract) > 0.05) {
+      return Object.assign({
         ok: false, reason: 'quote_mismatch',
-        unpaidContract: unpaidContract, expected: expected,
+        unpaidContract: base.unpaidContract, expected: expected,
         principal: principal, accrued: accrued, future: future, deferred: deferred
-      };
+      }, esQuoteMeta(method));
     }
-    return {
+    return Object.assign({
       ok: true, date: date,
-      remainingInstallments: unpaidContract,
-      remainingCount: unpaidSlots.length,
+      remainingInstallments: base.unpaidContract,
+      remainingCount: base.unpaidSlots.length,
       principal: principal,
       accrued: accrued,
       futureExcluded: future,
@@ -23970,7 +24020,145 @@ const backup = {
       final: final,
       totalInterest: es2(basis.totalInterest),
       basis: basis
-    };
+    }, esQuoteMeta(method));
+  }
+
+  // Method 2 — Rule of 78 rebate. Valid only for a regular, unpaid schedule.
+  function esQuoteRule78(inst, when) {
+    var method = 'rule78';
+    var base = esQuoteBase(inst, when, method);
+    if (!base.ok) return base;
+    var n = base.basis.numInstallments;
+    var left = base.unpaidSlots.length;
+    var totalInterest = es2(base.basis.totalInterest);
+    if (!(n > 0) || !(left > 0)) return Object.assign({ ok: false, reason: 'basis_missing' }, esQuoteMeta(method));
+    var future = es2(totalInterest * left * (left + 1) / (n * (n + 1)));
+    var principal = es2(Math.max(0, base.unpaidContract - future));
+    future = es2(Math.max(0, base.unpaidContract - principal));
+    var expected = es2(principal + future);
+    if (Math.abs(expected - base.unpaidContract) > 0.05) {
+      return Object.assign({
+        ok: false, reason: 'quote_mismatch',
+        unpaidContract: base.unpaidContract, expected: expected,
+        principal: principal, future: future
+      }, esQuoteMeta(method));
+    }
+    return Object.assign({
+      ok: true, date: base.date,
+      remainingInstallments: base.unpaidContract,
+      remainingCount: left,
+      principal: principal,
+      accrued: 0,
+      futureExcluded: future,
+      deferred: future,
+      fees: 0,
+      final: principal,
+      totalInterest: totalInterest,
+      basis: base.basis
+    }, esQuoteMeta(method));
+  }
+
+  // Simple-daily engine. fullTerm treats every slot as paid on its due date so
+  // the annual rate can be calibrated to the contractual finance charge.
+  function esDailyState(inst, basis, annualRate, date, fullTerm) {
+    var sched = Array.isArray(inst.schedule) ? inst.schedule : [];
+    var bal = basis.principal;
+    var accruedTotal = 0;
+    var unpaidInterest = 0;
+    var boundary = basis.startDate;
+    for (var i = 0; i < sched.length; i++) {
+      var sl = sched[i];
+      if (!sl || sl.cancelled) continue;
+      var end = esKey(sl.dueDate) || boundary;
+      var cutoff = (date && date < end) ? date : end;
+      var paidAt = fullTerm ? end : (esKey(sl.paidDate) || end);
+      if (paidAt < boundary) paidAt = boundary;
+      if (paidAt > cutoff) paidAt = cutoff;
+      var d1 = esDays(boundary, paidAt);
+      if (d1 > 0 && bal > 0) {
+        var interest1 = es2(bal * annualRate * d1 / 365);
+        accruedTotal = es2(accruedTotal + interest1);
+        unpaidInterest = es2(unpaidInterest + interest1);
+      }
+      var cash = fullTerm ? esSlotAmount(inst, sl) : Math.max(0, esNum(sl.paidAmount));
+      if (cash > 0) {
+        var interestPaid = Math.min(unpaidInterest, cash);
+        unpaidInterest = es2(unpaidInterest - interestPaid);
+        var principalPart = Math.min(bal, Math.max(0, es2(cash - interestPaid)));
+        bal = es2(bal - principalPart);
+        var d2 = esDays(paidAt, cutoff);
+        if (d2 > 0 && bal > 0) {
+          var interest2 = es2(bal * annualRate * d2 / 365);
+          accruedTotal = es2(accruedTotal + interest2);
+          unpaidInterest = es2(unpaidInterest + interest2);
+        }
+      }
+      boundary = end;
+      if (!fullTerm && date && date < end) break;
+    }
+    return { principal: Math.max(0, es2(bal)), accrued: Math.max(0, es2(unpaidInterest)), accruedTotal: es2(accruedTotal) };
+  }
+
+  function esDailyAnnualRate(inst, basis) {
+    var target = es2(basis.totalInterest);
+    if (!(target > 0)) return 0;
+    var lo = 0, hi = 1, mid = 0, total = 0;
+    for (var i = 0; i < 100; i++) {
+      mid = (lo + hi) / 2;
+      total = esDailyState(inst, basis, mid, '9999-12-31', true).accruedTotal;
+      if (total < target) lo = mid; else hi = mid;
+    }
+    return (lo + hi) / 2;
+  }
+
+  // Method 3 — simple daily interest on the declining balance (Actual/365).
+  function esQuoteSimpleDaily(inst, when) {
+    var method = 'simple_daily';
+    var base = esQuoteBase(inst, when, method);
+    if (!base.ok) return base;
+    var annualRate = base.basis.annualRate != null ? esNum(base.basis.annualRate) : esDailyAnnualRate(inst, base.basis);
+    var st = esDailyState(inst, base.basis, annualRate, base.date, false);
+    var principal = st.principal;
+    var accrued = st.accrued;
+    var future = Math.max(0, es2(base.unpaidContract - principal - accrued));
+    var expected = es2(principal + accrued + future);
+    if (Math.abs(expected - base.unpaidContract) > 0.05) {
+      return Object.assign({
+        ok: false, reason: 'quote_mismatch',
+        unpaidContract: base.unpaidContract, expected: expected,
+        principal: principal, accrued: accrued, future: future
+      }, esQuoteMeta(method), { annualRate: annualRate });
+    }
+    return Object.assign({
+      ok: true, date: base.date,
+      remainingInstallments: base.unpaidContract,
+      remainingCount: base.unpaidSlots.length,
+      principal: principal,
+      accrued: accrued,
+      futureExcluded: future,
+      deferred: es2(accrued + future),
+      fees: 0,
+      final: es2(principal + accrued),
+      totalInterest: es2(base.basis.totalInterest),
+      annualRate: annualRate,
+      basis: base.basis
+    }, esQuoteMeta(method));
+  }
+
+  function esQuote(inst, when, method) {
+    var m = esMethod(method);
+    if (!inst || esClosed(inst)) return Object.assign({ ok: false, reason: 'contract_closed' }, esQuoteMeta(m));
+    if (m !== 'actuarial') {
+      var irregular = esIrregularReason(inst, esKey(when) || esToday());
+      if (irregular) {
+        return Object.assign({
+          ok: false, reason: 'method_requires_regular_schedule', irregular: irregular
+        }, esQuoteMeta(m));
+      }
+    }
+    if (m === 'rule78') return esQuoteRule78(inst, when);
+    if (m === 'simple_daily') return esQuoteSimpleDaily(inst, when);
+    return esQuoteActuarial(inst, when);
   }
   window.esQuote = esQuote;
 
@@ -24080,8 +24268,13 @@ const backup = {
     if (!inst || esClosed(inst)) return { success: false, reason: 'contract_closed' };
     var date = esKey(opts.date) || esToday();
     try { if (BusinessLogic.isDateLocked(date)) return { success: false, reason: 'period_locked' }; } catch (e) {}
-    var quote = opts.quote || esQuote(inst, date);
+    var method = opts.method == null ? 'actuarial' : String(opts.method);
+    if (!esValidMethod(method)) return { success: false, reason: 'invalid_method' };
+    var quote = opts.quote || esQuote(inst, date, method);
     if (!quote || !quote.ok) return { success: false, reason: quote ? quote.reason : 'invalid_quote' };
+    if (String(quote.method || 'actuarial') !== method) return { success: false, reason: 'quote_method_mismatch' };
+    if (!esValidMethod(String(quote.method || 'actuarial'))) return { success: false, reason: 'invalid_method' };
+    var methodLabel = esMethodLabel(method);
     // المبلغ المطلوب قابل للتعديل: الفرق يُسجَّل ضبطًا محاسبيًا كاملًا.
     var amount = es2(opts.amount);
     if (!(amount > 0)) return { success: false, reason: 'invalid_amount' };
@@ -24200,7 +24393,8 @@ const backup = {
       inst.settlement = {
         opId: opId, receiptNo: opId, cashReceiptNo: rSeqNo, date: txnDate,
         actor: esActor(), final: quote.final, amount: amount, adjustment: adjustment,
-        discount: discount, extraInterest: extraInterest, reason: reasonText, quote: quote
+        discount: discount, extraInterest: extraInterest, reason: reasonText,
+        method: method, methodLabel: methodLabel, quote: quote
       };
 
       var linked = (arabonSales || []).find(function (a) { return a && a.instId == inst.id; });
@@ -24215,13 +24409,14 @@ const backup = {
         customer: esCustomer(inst), device: inst.deviceName || '',
         amount: amount, quotedAmount: quote.final, adjustment: adjustment,
         discount: discount, extraInterest: extraInterest, reason: reasonText, quote: quote, date: txnDate,
+        method: method, methodLabel: methodLabel,
         actor: esActor(), createdAt: new Date().toISOString(),
         txnIds: made.map(function (t) { return t.id; }),
         cashReceiptNo: rSeqNo, receiptNo: opId, before: before
       }, opts.approval ? { approval: opts.approval } : {});
       settlementEvents.push(ev);
 
-      try { logAudit('settlement', 'تسوية العقد', inst.id, 'إيصال ' + opId + ' — ' + money(amount) + ' ج' + (adjustment ? ' (تعديل ' + money(adjustment) + ' ج — ' + reasonText + ')' : '')); } catch (e) {}
+      try { logAudit('settlement', 'تسوية العقد', inst.id, 'إيصال ' + opId + ' — ' + money(amount) + ' ج — ' + methodLabel + (adjustment ? ' (تعديل ' + money(adjustment) + ' ج — ' + reasonText + ')' : '')); } catch (e) {}
       saveData();
       try { renderInstallments(); renderTransactions(); renderDashboard(); renderAccounts(); } catch (e) {}
       return { success: true, opId: opId, receiptNo: opId, cashReceiptNo: rSeqNo, event: ev };
@@ -24382,15 +24577,31 @@ const backup = {
     if (!ctx || !dateEl) return;
     var inst = installments.find(function (i) { return i.id == ctx.id; });
     if (!inst) return;
-    var q = esQuote(inst, dateEl.value);
+    var methodEl = document.getElementById('esMethod');
+    var method = methodEl ? methodEl.value : 'actuarial';
+    var q = esQuote(inst, dateEl.value, method);
+    if ((!q || !q.ok) && method !== 'actuarial' && q && q.reason === 'method_requires_regular_schedule') {
+      if (methodEl) methodEl.value = 'actuarial';
+      method = 'actuarial';
+      q = esQuote(inst, dateEl.value, method);
+      showToast('الطريقتان 2 و3 تتطلبان جدولاً منتظماً؛ استخدم الطريقة 1.', 'error');
+    }
     if (!q || !q.ok) { showToast('تعذر حساب التسوية للتاريخ المختار: ' + (q ? q.reason : 'unknown'), 'error'); return; }
     ctx.quote = q;
+    ctx.method = method;
     window.__esBaseAmount = q.final;
     window.__esLastAmount = q.final;
+    window.__esLargeConfirmed = false;
     var amountEl = document.getElementById('esAmount');
     if (amountEl) amountEl.value = q.final.toFixed(2);
     var quoted = document.getElementById('esQuotedVal');
     if (quoted) quoted.textContent = money(q.final) + ' ج';
+    var note = document.getElementById('esMethodNote');
+    if (note) note.textContent = q.methodNote || '';
+    var cashEl = document.getElementById('esCash');
+    if (cashEl) cashEl.value = q.final.toFixed(2);
+    var bankEl = document.getElementById('esBank');
+    if (bankEl) bankEl.value = '0';
     esSyncAmount();
   };
 
@@ -24415,6 +24626,9 @@ const backup = {
       var accountsHtml = (accounts || []).filter(function (a) { return a && !a.archived; }).map(function (a) {
         return '<option value="' + a.id + '">' + esc((a.type === 'bank' ? '🏦 ' : a.type === 'vodafone' ? '📱 ' : '💵 ') + a.name) + '</option>';
       }).join('');
+      var methodOptions = ES_SETTLEMENT_METHODS.map(function (m) {
+        return '<option value="' + m.id + '">' + esc(m.label) + '</option>';
+      }).join('');
       var card = function (label, value, cls, unit) {
         return '<div class="es-card ' + (cls || '') + '"><div class="lbl">' + label + '</div><div class="val">' + value + (unit === false ? '' : ' ج') + '</div></div>';
       };
@@ -24427,6 +24641,8 @@ const backup = {
           '<button class="es-close-card" onclick="esCloseOverlay()">إغلاق</button>' +
         '</div>' +
         '<div style="font-size:.85rem;color:var(--text-muted,#888);margin-bottom:10px;">عقد رقم ' + esc(inst.contractNo || inst.id) + ' — ' + esc(esCustomer(inst)) + '</div>' +
+        inputCard('⚙️ طريقة الحساب', '<select id="esMethod" aria-label="طريقة حساب التسوية" onchange="esRefreshQuote()">' + methodOptions + '</select>' +
+          '<div class="lbl" id="esMethodNote" aria-live="polite" style="margin-top:6px;font-size:.75rem;">' + esc(quote.methodNote) + '</div>') +
         '<div class="es-card-grid">' +
           card('📅 تاريخ إنشاء العقد', esc(esKey(inst.date) || '—'), '', false) +
           card('📆 تاريخ التسوية', '<input type="date" id="esDate" value="' + quote.date + '" onchange="esRefreshQuote()">', '', false) +
@@ -24456,7 +24672,7 @@ const backup = {
           '<button class="primary" onclick="esConfirmSettlement(' + inst.id + ')">✅ تحصيل وإغلاق العقد</button>' +
           '<button class="ghost" onclick="esCloseOverlay()">إلغاء</button>' +
         '</div>';
-      window.__esSettleCtx = { id: inst.id, quote: quote };
+      window.__esSettleCtx = { id: inst.id, quote: quote, method: 'actuarial' };
       window.__esBaseAmount = quote.final;
       window.__esLastAmount = quote.final;
       window.__esMayDiscount = mayDiscount;
@@ -24471,7 +24687,13 @@ const backup = {
     try {
       var inst = installments.find(function (i) { return i.id == id; });
       var date = document.getElementById('esDate') ? document.getElementById('esDate').value : esToday();
-      var quote = esQuote(inst, date);
+      var methodEl = document.getElementById('esMethod');
+      var method = methodEl ? methodEl.value : 'actuarial';
+      var quote = esQuote(inst, date, method);
+      if ((!quote || !quote.ok) && method !== 'actuarial' && quote && quote.reason === 'method_requires_regular_schedule') {
+        showToast('الطريقتان 2 و3 تتطلبان جدولاً منتظماً؛ استخدم الطريقة 1.', 'error');
+        return;
+      }
       if (!quote || !quote.ok) { showToast('تعذر إعادة حساب التسوية: ' + (quote ? quote.reason : 'unknown'), 'error'); return; }
       var amount = esCurrentAmount();
       if (!(amount > 0)) { showToast('المبلغ المطلوب يجب أن يكون أكبر من صفر', 'error'); return; }
@@ -24488,7 +24710,7 @@ const backup = {
       var bank = document.getElementById('esBank') ? esNum(document.getElementById('esBank').value) : 0;
       var split = cash > 0 || bank > 0;
       var res = esSettle(inst, {
-        date: date, amount: amount, quote: quote, reason: reason,
+        date: date, amount: amount, method: method, quote: quote, reason: reason,
         confirmLarge: window.__esLargeConfirmed === true,
         accountId: document.getElementById('esAccount') ? document.getElementById('esAccount').value : null,
         cashAmount: split ? cash : 0,
@@ -24518,6 +24740,7 @@ const backup = {
       row('رقم العقد', esc(ev.contractNo || ev.contractId)) +
       row('العميل', esc(ev.customer || 'عميل')) +
       row('التاريخ', esc(String(ev.date || '').slice(0, 10))) +
+      row('طريقة الحساب', esc(ev.methodLabel || q.methodLabel || esMethodLabel(ev.method || q.method || 'actuarial'))) +
       row('المتبقي قبل التسوية', money(q.remainingInstallments) + ' ج') +
       row('أصل المديونية', money(q.principal) + ' ج') +
       row('العائد المستحق', money(q.accrued) + ' ج') +

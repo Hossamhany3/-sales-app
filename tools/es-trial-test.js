@@ -554,6 +554,99 @@ function settle(ctx, inst, date) {
   check('21-4 company header setting', typeof c.esCompany === 'function' && c.esCompany() === 'إدارة المشروع', c.esCompany && c.esCompany());
 }
 
+// 22) Settlement method registry and backward-compatible default
+{
+  const c = makeContext([contract({ id: 30, contractNo: 'ES-30', paidThrough: 5 })]);
+  const inst = c.installments[0];
+  const a = c.esQuote(inst, '2026-06-15');
+  const d = c.esQuote(inst, '2026-06-15', 'actuarial');
+  check('22-1 default method is actuarial', a.ok && a.method === 'actuarial' && d.final === a.final, a.method + '/' + a.final);
+  check('22-2 three methods exposed', c.esSettlementMethods.length === 3
+    && c.esSettlementMethods.map(m => m.id).join(',') === 'actuarial,rule78,simple_daily',
+    c.esSettlementMethods.map(m => m.id).join(','));
+}
+
+// 23) Rule of 78 on a regular 12-month contract after 6 payments
+{
+  const c = makeContext([contract({ id: 31, contractNo: 'ES-31', paidThrough: 6 })]);
+  const inst = c.installments[0];
+  const q = c.esQuote(inst, '2026-06-15', 'rule78');
+  check('23-1 rule78 quote ok', q.ok, q.reason || 'final=' + q.final);
+  check('23-2 rule78 rebate', q.ok && q.futureExcluded === 323.08 && q.principal === 6276.92,
+    q.futureExcluded + '/' + q.principal);
+  check('23-3 rule78 has no extra accrued interest', q.ok && q.accrued === 0 && q.final === q.principal, q.accrued + '/' + q.final);
+  const res = c.esSettle(inst, { date: '2026-06-15', amount: q.final, method: 'rule78', quote: q });
+  check('23-4 rule78 settlement succeeds', res.success, res.reason || res.opId);
+  const ev = res.event || {};
+  check('23-5 method stored on event and contract', ev.method === 'rule78' && !!ev.methodLabel
+    && inst.settlement && inst.settlement.method === 'rule78', ev.method + '/' + (inst.settlement && inst.settlement.method));
+  const lines = c.settlementLedger.filter(l => l && l.sourceOpId === res.opId);
+  const dr = lines.reduce((s, l) => r2(s + Number(l.debit || 0)), 0);
+  const cr = lines.reduce((s, l) => r2(s + Number(l.credit || 0)), 0);
+  check('23-6 rule78 journal balanced', lines.length > 0 && Math.abs(dr - cr) <= 0.01, dr + '/' + cr);
+}
+
+// 24) Simple daily interest on a regular contract, explicit annual rate, 45 days
+{
+  const basis = {
+    principal: 12000, totalInterest: 1200, monthlyAmount: 1100,
+    numInstallments: 12, startDate: '2026-01-01', annualRate: 0.12
+  };
+  const c = makeContext([contract({
+    id: 32, contractNo: 'ES-32', principal: 12000, ratePct: 10,
+    firstDueDate: '2026-03-01', paidThrough: 0, settlementBasis: basis
+  })]);
+  const inst = c.installments[0];
+  const q = c.esQuote(inst, '2026-02-15', 'simple_daily');
+  check('24-1 simple daily quote ok', q.ok, q.reason || 'final=' + q.final);
+  check('24-2 actual/365 accrued 45 days', q.ok && q.accrued === 177.53 && q.final === 12177.53,
+    q.accrued + '/' + q.final);
+  check('24-3 simple daily excludes future interest', q.ok && q.futureExcluded > 0 && q.final < q.remainingInstallments,
+    q.futureExcluded + ' < ' + q.remainingInstallments);
+  const res = c.esSettle(inst, { date: '2026-02-15', amount: q.final, method: 'simple_daily', quote: q });
+  check('24-4 simple daily settlement succeeds', res.success, res.reason || res.opId);
+  const lines = c.settlementLedger.filter(l => l && l.sourceOpId === res.opId);
+  const dr = lines.reduce((s, l) => r2(s + Number(l.debit || 0)), 0);
+  const cr = lines.reduce((s, l) => r2(s + Number(l.credit || 0)), 0);
+  check('24-5 simple daily journal balanced', lines.length > 0 && Math.abs(dr - cr) <= 0.01, dr + '/' + cr);
+}
+
+// 25) Methods 2 and 3 are blocked for late or partial schedules
+{
+  const late = makeContext([contract({ id: 33, contractNo: 'ES-33', paidThrough: 3, late: true })]);
+  const lateInst = late.installments[0];
+  const q2 = late.esQuote(lateInst, '2026-06-20', 'rule78');
+  const q3 = late.esQuote(lateInst, '2026-06-20', 'simple_daily');
+  const q1 = late.esQuote(lateInst, '2026-06-20');
+  check('25-1 late blocks rule78', !q2.ok && q2.reason === 'method_requires_regular_schedule' && q2.irregular === 'late_payment', q2.reason + '/' + q2.irregular);
+  check('25-2 late blocks simple daily', !q3.ok && q3.reason === 'method_requires_regular_schedule', q3.reason);
+  check('25-3 actuarial still available', q1.ok, q1.reason);
+
+  const partial = makeContext([contract({ id: 34, contractNo: 'ES-34', paidThrough: 3 })]);
+  const partialInst = partial.installments[0];
+  partialInst.schedule[3].paidAmount = 100;
+  const pq = partial.esQuote(partialInst, '2026-06-20', 'rule78');
+  check('25-4 partial payment blocked', !pq.ok && pq.irregular === 'partial_payment', pq.irregular);
+
+  const bad = late.esSettle(lateInst, { date: '2026-06-20', amount: q1.final, quote: q1, method: 'bogus' });
+  check('25-5 invalid method rejected', !bad.success && bad.reason === 'invalid_method', bad.reason);
+  const mismatch = late.esSettle(lateInst, { date: '2026-06-20', amount: q1.final, quote: q1, method: 'rule78' });
+  check('25-6 quote/method mismatch rejected', !mismatch.success && mismatch.reason === 'quote_method_mismatch', mismatch.reason);
+}
+
+// 26) Receipt shows the selected method
+{
+  const c = makeContext([]);
+  c.esShowReceipt({
+    opId: 'SET-ES-35-001', receiptNo: 'SET-ES-35-001', contractNo: 'ES-35',
+    method: 'rule78', methodLabel: c.esSettlementMethods[1].label,
+    quote: { remainingInstallments: 6600, principal: 6276.92, accrued: 0, futureExcluded: 323.08, final: 6276.92 },
+    amount: 6276.92, actor: 'اختبار'
+  });
+  const ui = c.elements.esOverlay ? c.elements.esOverlay.innerHTML : '';
+  check('26-1 receipt shows settlement method', ui.includes('طريقة الحساب') && ui.includes('قاعدة 78'), ui.slice(0, 90));
+}
+
 const failed = results.filter(r => !r.pass);
 results.forEach(r => console.log((r.pass ? 'PASS  ' : 'FAIL  ') + r.name + (r.detail ? '  [' + r.detail + ']' : '')));
 console.log('\n' + (results.length - failed.length) + '/' + results.length + ' checks passed');

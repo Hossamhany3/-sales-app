@@ -33,6 +33,11 @@ const markers = {
     && html.includes('window.esSetCompanyName') && html.includes('esc(esCompany())'),
   autoBackups: html.includes('ES_BACKUP_PREFIX') && html.includes("before_settlement_") && html.includes("before_reversal_"),
   safeCap: html.includes('large_adjustment_confirm_required') && html.includes('الحد الآمن للتعديل'),
+  settlementMethods: html.includes('/* settlement-methods-v1: actuarial / rule78 / simple daily */')
+    && html.includes('id="esMethod"')
+    && html.includes('window.esSettlementMethods = ES_SETTLEMENT_METHODS')
+    && html.includes('method_requires_regular_schedule')
+    && html.includes("row('طريقة الحساب'"),
   compactCardsCss: html.includes('.es-mini-card{') && html.includes('min-height:32px'),
   payrollStatement: html.includes("var CARD_ID = 'payrollStatementCard';")
     && html.includes("var STATUS_ID = 'payrollStatementStatus';")
