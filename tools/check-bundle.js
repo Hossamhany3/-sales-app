@@ -53,6 +53,11 @@ const markers = {
     && html.includes('window.__wholeNumberDisplayReady = true')
     && html.includes("new Intl.NumberFormat('en-US', { useGrouping: true, maximumFractionDigits: 0 })")
     && html.includes("setTxt('ccCash', (fin.liquid != null ? fin.liquid : fin.cash).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج')"),
+  treasuryTransactionDisplay: html.includes('/* whole-number-display-v2: grouped display for toFixed(0) labels */')
+    && html.includes("dayTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</span>'")
+    && html.includes("sign + t.amount.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</strong>'")
+    && html.includes("totalBank.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</div></div>'")
+    && html.includes("bal.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</div>'"),
   reportAccountDisplay: html.includes('window.__esReportAccountCode = reportAccountCode')
     && html.includes("if (type === 'cash') prefix = '111-CASH';")
     && html.includes("rows.push([reportAccountCode(l), l.name || '', money(l.debit || 0), money(l.credit || 0)]);"),

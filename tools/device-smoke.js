@@ -91,6 +91,14 @@ if (pid) {
     const wn = state.wholeNumberDisplay || {};
     check('whole-number money display', wn.ready === true && wn.formatted === '490,401'
       && wn.noDecimals === true && wn.grouped === true, JSON.stringify(wn));
+    const tt = state.treasuryTransactions || {};
+    check('treasury and transactions grouped amounts',
+      tt.ready === true && tt.allGrouped === true
+      && Array.isArray(tt.dayTotals) && tt.dayTotals.length > 0
+      && Array.isArray(tt.amounts) && tt.amounts.length > 0
+      && Array.isArray(tt.accountTotals) && tt.accountTotals.length > 0
+      && Array.isArray(tt.accountBalances) && tt.accountBalances.length > 0,
+      JSON.stringify(tt));
     const codes = Array.isArray(state.reportCodes) ? state.reportCodes : [];
     const sortedCodes = codes.slice().sort((a, b) => a.localeCompare(b));
     check('report account codes organised', codes.length > 0

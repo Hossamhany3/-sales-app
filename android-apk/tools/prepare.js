@@ -8550,6 +8550,7 @@ function injectDashboardDirection(input) {
 /* ------------------------------------------------------------------ */
 function injectWholeNumberDisplay(input) {
   const runtime = String.raw`<script id="wholeNumberDisplayRuntime">
+/* whole-number-display-v2: grouped display for toFixed(0) labels */
 (function () {
   if (window.__wholeNumberDisplayReady === true) return;
   var nativeToLocale = Number.prototype.toLocaleString;
@@ -8612,6 +8613,21 @@ function injectWholeNumberDisplay(input) {
   let out = input.replace(/\.toFixed\(2\)/g, function (match, offset, str) {
     const after = str.slice(offset + match.length);
     return isNumericContext(str, offset, after) ? match : wholeCall;
+  });
+
+  // The treasury/transaction screens (and other display labels) already used
+  // toFixed(0), which rounds but does not group. Rewrite only text labels —
+  // string concatenations and canvas labels — and leave numeric/audit values
+  // (for example the stored stock mismatch value) exactly as they were.
+  function isDisplayText(str, idx, after) {
+    if (/^\s*\+\s*['"`]/.test(after)) return true;
+    const before = str.slice(Math.max(0, idx - 160), idx);
+    return /(?:ctx\.)?fillText\(\s*[^()]*$/.test(before);
+  }
+  out = out.replace(/\.toFixed\(0\)/g, function (match, offset, str) {
+    const after = str.slice(offset + match.length);
+    if (isNumericContext(str, offset, after) || !isDisplayText(str, offset, after)) return match;
+    return wholeCall;
   });
 
   const headIdx = out.indexOf('</head>');

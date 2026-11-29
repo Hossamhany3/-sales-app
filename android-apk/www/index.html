@@ -1446,6 +1446,7 @@ html[data-theme=""] .skeleton { background: linear-gradient(90deg, rgba(15,23,42
 }
 </style>
 <script id="wholeNumberDisplayRuntime">
+/* whole-number-display-v2: grouped display for toFixed(0) labels */
 (function () {
   if (window.__wholeNumberDisplayReady === true) return;
   var nativeToLocale = Number.prototype.toLocaleString;
@@ -9556,7 +9557,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         if (!(sizeKB >= 3072)) return;
         if (Date.now() - __lastStorageWarnAt < 6 * 60 * 60 * 1000) return;
         __lastStorageWarnAt = Date.now();
-        showToast('⚠️ حجم بياناتك ' + sizeKB.toFixed(0) + ' كيلوبايت — يقترب من حد التخزين. صدّر نسخة احتياطية من الإعدادات.', 'error');
+        showToast('⚠️ حجم بياناتك ' + sizeKB.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' كيلوبايت — يقترب من حد التخزين. صدّر نسخة احتياطية من الإعدادات.', 'error');
     }
 
     function getSearchTerm(prefix) {
@@ -10061,7 +10062,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 if (!p.name || p.name.trim() === '') this.addIssue('inventory','medium','Product missing name','',String(p.id),'name','Present','Empty','INV_MISSING_NAME');
                 if (movCounts[String(p.id)]) {
                     let calcStock = BusinessLogic.calculateStockFromMovements(p.id);
-                    if (Math.abs(calcStock - p.stock) > 0.5) this.addIssue('inventory','critical','Stock mismatch: '+p.name,'Expected '+calcStock.toFixed(0)+' but stored '+p.stock, String(p.id),'stock',calcStock.toFixed(0),String(p.stock),'INV_STOCK_MISMATCH');
+                    if (Math.abs(calcStock - p.stock) > 0.5) this.addIssue('inventory','critical','Stock mismatch: '+p.name,'Expected '+calcStock.toLocaleString('en-US', { maximumFractionDigits: 0 })+' but stored '+p.stock, String(p.id),'stock',calcStock.toFixed(0),String(p.stock),'INV_STOCK_MISMATCH');
                 }
             });
             stockMovements.forEach(sm => {
@@ -10895,7 +10896,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                     '<div style="font-size:0.85rem;font-weight:600;color:var(--text-main);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(t.notes || 'حركة مالية') + '</div>' +
                     '<div style="font-size:0.72rem;color:var(--text-muted);">' + new Date(t.date).toLocaleDateString('ar-EG-u-nu-latn', { month: 'short', day: 'numeric' }) + '</div>' +
                     '</div>' +
-                    '<strong style="color:' + color + ';font-size:0.95rem;white-space:nowrap;">' + sign + (Number(t.amount) || 0).toFixed(0) + ' ج</strong></div>';
+                    '<strong style="color:' + color + ';font-size:0.95rem;white-space:nowrap;">' + sign + (Number(t.amount) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</strong></div>';
             }).join(''));
         }
 
@@ -12623,22 +12624,22 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                         '</div>' +
                         '<div style="padding:8px;border:1px solid var(--border);border-radius:8px;text-align:center;background:var(--background);">' +
                             '<div style="font-size:0.7rem;color:var(--text-muted);">' + (r.totalProfit >= 0 ? 'إجمالي الربح (قاعدة الحساب)' : 'إجمالي الخسارة (قاعدة الحساب)') + '</div>' +
-                            '<div style="font-weight:700;font-size:0.95rem;">' + r.totalProfit.toFixed(0) + ' ج</div>' +
+                            '<div style="font-weight:700;font-size:0.95rem;">' + r.totalProfit.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</div>' +
                         '</div>' +
                         '<div style="padding:8px;border:1px solid var(--border);border-radius:8px;text-align:center;background:rgba(34,197,94,0.08);border-color:rgba(34,197,94,0.25);">' +
                             '<div style="font-size:0.7rem;color:var(--text-muted);">العمولة المستحقة</div>' +
-                            '<div style="font-weight:800;font-size:0.95rem;color:var(--success);">' + r.due.toFixed(0) + ' ج</div>' +
+                            '<div style="font-weight:800;font-size:0.95rem;color:var(--success);">' + r.due.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</div>' +
                         '</div>' +
                     '</div>' +
                     (r.paid > 0 || r.remaining > 0 ?
                         '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin-top:6px;">' +
                             '<div style="padding:8px;border:1px solid var(--border);border-radius:8px;text-align:center;background:var(--background);">' +
                                 '<div style="font-size:0.7rem;color:var(--text-muted);">المصروف من العمولات</div>' +
-                                '<div style="font-weight:700;font-size:0.95rem;color:var(--danger);">' + r.paid.toFixed(0) + ' ج</div>' +
+                                '<div style="font-weight:700;font-size:0.95rem;color:var(--danger);">' + r.paid.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</div>' +
                             '</div>' +
                             '<div style="padding:8px;border:1px solid var(--border);border-radius:8px;text-align:center;background:var(--background);">' +
                                 '<div style="font-size:0.7rem;color:var(--text-muted);">المتبقي للصرف</div>' +
-                                '<div style="font-weight:800;font-size:0.95rem;color:' + (r.remaining > 0 ? 'var(--danger)' : 'var(--success)') + ';">' + r.remaining.toFixed(0) + ' ج</div>' +
+                                '<div style="font-weight:800;font-size:0.95rem;color:' + (r.remaining > 0 ? 'var(--danger)' : 'var(--success)') + ';">' + r.remaining.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</div>' +
                             '</div>' +
                             '<div style="padding:8px;border:1px solid var(--border);border-radius:8px;text-align:center;background:var(--background);display:flex;align-items:center;justify-content:center;">' +
                                 (r.remaining > 0 ?
@@ -13770,7 +13771,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             ctx.font = '10px Cairo, sans-serif'; ctx.textAlign = 'center';
             ctx.fillText(m.label, x, h - 4);
             ctx.font = '9px Cairo, sans-serif'; ctx.fillStyle = primaryColor;
-            ctx.fillText(data[i].toFixed(0), x, y - 8);
+            ctx.fillText(data[i].toLocaleString('en-US', { maximumFractionDigits: 0 }), x, y - 8);
         });
     }
 
@@ -13828,7 +13829,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 const ly = cy + Math.sin(mid) * r * 0.7;
                 ctx.fillStyle = '#fff';
                 ctx.font = 'bold 9px Cairo, sans-serif'; ctx.textAlign = 'center';
-                ctx.fillText((e[1] / total * 100).toFixed(0) + '%', lx, ly + 3);
+                ctx.fillText((e[1] / total * 100).toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%', lx, ly + 3);
             }
             startAngle += slice;
         });
@@ -15460,7 +15461,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             const dayColor = dayTotal >= 0 ? 'text-success' : 'text-danger';
             html += '<div class="flex-between items-center text-sm text-muted font-bold p-1 mt-3" style="border-bottom:2px solid var(--border);">' +
                 '<span>📅 ' + day + ' <span class="text-xs font-normal" style="color:#94a3b8;">(' + groups[day].length + ')</span></span>' +
-                '<span class="' + dayColor + '">' + (dayTotal >= 0 ? '+' : '') + dayTotal.toFixed(0) + ' ج</span>' +
+                '<span class="' + dayColor + '">' + (dayTotal >= 0 ? '+' : '') + dayTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</span>' +
             '</div>';
             groups[day].forEach(t => {
                 let p = products.find(x => x.id == t.productId);
@@ -15488,7 +15489,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                                 (a ? ' · ' + (a.type === 'bank' ? '🏦' : a.type === 'vodafone' ? '📱' : '💵') + ' ' + esc(a.name) : '') +
                             '</div>' +
                         '</div>' +
-                        '<strong class="' + textClass + ' text-base ws-nowrap">' + sign + t.amount.toFixed(0) + ' ج</strong>' +
+                        '<strong class="' + textClass + ' text-base ws-nowrap">' + sign + t.amount.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</strong>' +
                         '<button class="btn-sm btn-icon" style="color:var(--text-muted);" onclick="toggleTransDetails(\'' + t.id + '\')" title="تفاصيل البند">' + (openDet ? '🔼' : '📋') + '</button>' +
                         ((t.type === 'sell_cash' || t.type === 'sell' || (t.type === 'purchase' && t.sourceType === 'purchase'))
                             ? '<button class="btn-sm btn-icon" style="color:var(--accent);" onclick="returnTransaction(\'' + t.id + '\')" title="مرتجع">↩️</button>' : '') +
@@ -20611,7 +20612,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
                 '<div class="contract-progress">' +
                     '<div style="display:flex;justify-content:space-between;font-size:0.78rem;color:var(--text-muted);margin-bottom:4px;">' +
                         '<span>' + paidCount + '/' + (inst.numInstallments || schedule.length || '؟') + ' أقساط</span>' +
-                        '<span>' + progress.toFixed(0) + '%</span>' +
+                        '<span>' + progress.toLocaleString('en-US', { maximumFractionDigits: 0 }) + '%</span>' +
                     '</div>' +
                     '<div style="background:#f1f5f9;border-radius:50px;height:6px;overflow:hidden;">' +
                         '<div style="height:100%;width:' + progress + '%;background:var(--success);border-radius:50px;transition:width 0.3s;"></div>' +

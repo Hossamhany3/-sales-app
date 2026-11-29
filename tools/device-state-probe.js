@@ -105,6 +105,40 @@
         grouped: txt === '—' || /^\d{1,3}(?:,\d{3})*\s*ج?$/.test(txt)
       };
     })(),
+    treasuryTransactions: (function () {
+      function moneyOk(value) {
+        var s = String(value == null ? '' : value).trim();
+        if (!s || /\d\.\d/.test(s)) return false;
+        return /^[+\-]?\d{1,3}(?:,\d{3})*(?:\s*ج)?$/.test(s);
+      }
+      function texts(selector) {
+        return Array.prototype.slice.call(document.querySelectorAll(selector))
+          .map(function (el) { return String(el.textContent || '').trim(); });
+      }
+      var error = '';
+      try {
+        if (typeof window.renderTransactions !== 'function') throw new Error('no renderTransactions');
+        if (typeof window.renderAccounts !== 'function') throw new Error('no renderAccounts');
+        window.renderTransactions();
+        window.renderAccounts();
+      } catch (e) { error = String((e && e.message) || e); }
+      var kpis = texts('#transCapital, #transNet, #transTotal');
+      var dayTotals = texts('#transactionsLog > div > span:last-child');
+      var amounts = texts('#transactionsLog strong');
+      var accountTotals = texts('#accountsList .stat-value');
+      var accountBalances = texts('#accountsList div[style*="font-size:1.4rem"]');
+      var all = kpis.concat(dayTotals, amounts, accountTotals, accountBalances);
+      return {
+        ready: !error && kpis.length === 3,
+        error: error,
+        kpis: kpis,
+        dayTotals: dayTotals,
+        amounts: amounts,
+        accountTotals: accountTotals,
+        accountBalances: accountBalances,
+        allGrouped: all.length > 0 && all.every(moneyOk)
+      };
+    })(),
     reportCodes: (function () {
       var previous = window.__esLastReport;
       var codes = [];

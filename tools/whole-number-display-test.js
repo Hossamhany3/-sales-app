@@ -46,5 +46,22 @@ check('remaining .toFixed(2) are calculation contexts only',
   && !/\.toFixed\(2\)\s*\+\s*' ج—/.test(html)
   && (html.match(/\.toFixed\(2\)\s*\+\s*' ج'/g) || []).length <= 2);
 
+check('treasury totals and balances use grouped whole display',
+  html.indexOf("totalBank.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</div></div>'") !== -1
+  && html.indexOf("bal.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</div>'") !== -1
+  && html.indexOf("runningBalCalc.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</td></tr>'") !== -1);
+check('transaction rows and day totals use grouped whole display',
+  html.indexOf("dayTotal.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</span>'") !== -1
+  && html.indexOf("sign + t.amount.toLocaleString('en-US', { maximumFractionDigits: 0 }) + ' ج</strong>'") !== -1
+  && !/dayTotal\.toFixed\(0\)/.test(html)
+  && !/t\.amount\.toFixed\(0\)/.test(html));
+check('grouped display rewrite is marked for bundle verification',
+  html.indexOf('/* whole-number-display-v2: grouped display for toFixed(0) labels */') !== -1);
+check('stored numeric and audit values keep their precision',
+  html.indexOf('calcStock.toFixed(0),String(p.stock)') !== -1
+  && html.indexOf('bankInput.value = Math.max(total - cash, 0).toFixed(2);') !== -1);
+check('only the audit value keeps toFixed(0)',
+  (html.match(/\.toFixed\(0\)/g) || []).length === 1);
+
 console.log('\n' + passed + '/' + (passed + failed) + ' whole-number display checks passed');
 if (failed) process.exitCode = 1;
