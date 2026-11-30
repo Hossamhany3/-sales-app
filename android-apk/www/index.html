@@ -26686,6 +26686,30 @@ const backup = {
         arGapCogsPlan.rows, true, arGapCogsPlan.date);
     }
 
+    // Contracts created after the frozen correction post their own revenue and
+    // cost legs; group those GL rows by sourceKey so reconciliation documents
+    // them instead of flagging them as unexpected sources.
+    var autoGlByEntry = {};
+    stores().gl.forEach(function (row) {
+      var eid = String((row && row.entryId) || '');
+      if (!eid) return;
+      (autoGlByEntry[eid] = autoGlByEntry[eid] || []).push({
+        accountCode: String((row && row.accountCode) || ''),
+        debit: Number((row && row.debit) || 0),
+        credit: Number((row && row.credit) || 0)
+      });
+    });
+    stores().je.forEach(function (e) {
+      if (!e) return;
+      var st = String(e.sourceType || '');
+      if (st !== 'installment_sale' && st !== 'installment_cogs') return;
+      var key = String(e.sourceKey || '');
+      var rows = autoGlByEntry[String(e.id)] || [];
+      if (!key || !rows.length) return;
+      addExpected(key, st, String(e.sourceId || ''), rows, true,
+        e.date || new Date().toISOString());
+    });
+
     // Old opening-stock credits to capital are preserved but neutralised by a
     // documented adjustment, so reconciliation expects both the historic rows
     // and the single cash-funding correction.
@@ -27450,6 +27474,41 @@ const backup = {
         });
       }
 
+      // Every new installment contract carries its own revenue and cost legs.
+      // The frozen legacy correction must never be relied on for new contracts.
+      function recordInstallmentSale(res) {
+        if (!res || res.success === false || !res.installmentId) return;
+        var inst = null;
+        try {
+          inst = findById(typeof installments !== 'undefined' ? installments : [], res.installmentId);
+        } catch (e) { return; }
+        if (!inst) return;
+        var sourceId = String(inst.id);
+        var revenueMinor = moneyMinor(inst.paidUpfront) + moneyMinor(inst.remainingBalance);
+        var costMinor = moneyMinor(inst.unitCost);
+        if (revenueMinor <= 0 || costMinor <= 0) return;
+        var date = inst.date || new Date().toISOString();
+        var label = 'بيع عقد تقسيط | ' + (inst.deviceName || sourceId);
+        postSync({
+          sourceType: 'installment_sale', sourceId: sourceId, operationType: 'create',
+          sourceKey: 'installment_sale|' + sourceId + '|create|revenue',
+          date: date, branch: 'MAIN', memo: label + ' [ذمة]',
+          lines: [
+            { accountCode: '115-AR', debit: amt(revenueMinor), credit: 0 },
+            { accountCode: '411-SAL', debit: 0, credit: amt(revenueMinor) }
+          ]
+        });
+        postSync({
+          sourceType: 'installment_cogs', sourceId: sourceId, operationType: 'create',
+          sourceKey: 'installment_cogs|' + sourceId + '|create|cost',
+          date: date, branch: 'MAIN', memo: label + ' [تكلفة]',
+          lines: [
+            { accountCode: '511-COGS', debit: amt(costMinor), credit: 0 },
+            { accountCode: '114-INV', debit: 0, credit: amt(costMinor) }
+          ]
+        });
+      }
+
       function merchantUnitCost(self, opts) {
         if (opts && opts.unitCost) return opts.unitCost;
         try {
@@ -27457,6 +27516,10 @@ const backup = {
           return prod ? self.stockUnitCost(prod) : 0;
         } catch (e) { return 0; }
       }
+
+      wrapMethod('createInstallment', function (res) {
+        recordInstallmentSale(res);
+      });
 
       wrapMethod('sellToMerchant', function (res, args) {
         var o = args[0] || {};

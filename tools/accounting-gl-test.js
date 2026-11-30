@@ -41,6 +41,7 @@ let generalLedger = [];
 let glMeta = [];
 let accounts = [{ id: 1, name: 'نقدية', type: 'cash', balance: 100 }];
 let transactions = [];
+let installments = [];
 let products = [];
 let merchantSales = [];
 let merchantPurchases = [];
@@ -74,6 +75,7 @@ function __resetStores() {
   generalLedger.length = 0;
   glMeta.length = 0;
   transactions.length = 0;
+  installments.length = 0;
   products.length = 0;
   merchantSales.length = 0;
   merchantPurchases.length = 0;
@@ -105,6 +107,19 @@ window.BusinessLogic = {
     };
     transactions.push(txn);
     return txn;
+  },
+  createInstallment: function (o) {
+    var id = 'I' + (installments.length + 1);
+    var inst = {
+      id: id, contractNo: id, deviceName: (o && o.deviceName) || 'Test',
+      purchasePrice: Number((o && o.purchasePrice) || 22000),
+      paidUpfront: Number((o && o.paidUpfront) || 10000),
+      remainingBalance: Number((o && o.remainingBalance) || 16200),
+      unitCost: Number((o && o.unitCost) || 20020),
+      date: (o && o.date) || new Date().toISOString()
+    };
+    installments.push(inst);
+    return { success: true, installmentId: inst.id, sourceId: id };
   },
   sellToMerchant: function (o) {
     if (directFailure) return { success: false, reason: 'forced_failure' };
@@ -499,6 +514,31 @@ function expectThrow(label, promise, expected) {
   check('trial balance after 1c rebuilds from GL', !!tb1c
     && tb1c.source === 'GL' && tb1c.totals.balanced === true
     && Number(tb1c.totals.difference) === 0);
+  await context.saveData();
+
+  // New installment contracts must post their own sale and cost legs; the
+  // frozen legacy correction must never be needed for future contracts.
+  context.__resetStores();
+  await context.saveData();
+  const madeInst = bl.createInstallment({ purchasePrice: 22000, paidUpfront: 10000,
+    remainingBalance: 16200, unitCost: 20020, deviceName: 'Auto Journal Test',
+    date: '2026-11-30T12:00:00.000Z' });
+  check('installment created', !!madeInst && madeInst.success === true, JSON.stringify(madeInst));
+  check('installment posts revenue and cost automatically', A.stores().je.length === 2
+    && hasGL('115-AR', 'debit', 2620000) && hasGL('411-SAL', 'credit', 2620000)
+    && hasGL('511-COGS', 'debit', 2002000) && hasGL('114-INV', 'credit', 2002000),
+    JSON.stringify({ je: A.stores().je.length,
+      keys: A.stores().je.map(function (e) { return e.sourceKey; }) }));
+  check('installment auto journals are balanced', A.reconcile().ok);
+  const reconAuto = A.reconcileLegacy();
+  check('auto installment sources are documented', !reconAuto.issues.some(function (i) {
+    return i.code === 'UNEXPECTED_GL_SOURCE' && /installment_(sale|cogs)/.test(String(i.ref || ''));
+  }), JSON.stringify(reconAuto.issues));
+  let duplicateAuto = false;
+  try { bl.createInstallment({ purchasePrice: 1, paidUpfront: 0, remainingBalance: 1, unitCost: 1 }); }
+  catch (e) { duplicateAuto = true; }
+  check('second contract gets independent source keys', A.stores().je.length === 4 && !duplicateAuto,
+    JSON.stringify(A.stores().je.map(function (e) { return e.sourceKey; })));
   await context.saveData();
 
   bl.convertArabonToInstallment({ arabonId: 'A-1' });

@@ -81,7 +81,12 @@ const markers = {
   arGapCogsCorrection: html.includes('installment-ar-gap-cogs-correction|1795972464571|v1')
     && html.includes('function arGapCogsCorrectionPlan()')
     && html.includes('window.__installmentArGapCogsCorrection')
-    && html.includes('installment_ar_gap_cogs_correction_failed')
+    && html.includes('installment_ar_gap_cogs_correction_failed'),
+  installmentAutoJournal: html.includes("wrapMethod('createInstallment'")
+    && html.includes('function recordInstallmentSale')
+    && html.includes("sourceType: 'installment_sale'")
+    && html.includes("sourceType: 'installment_cogs'")
+    && html.includes("var autoGlByEntry = {};")
 };
 Object.keys(markers).forEach(k => {
   console.log(k, markers[k]);
