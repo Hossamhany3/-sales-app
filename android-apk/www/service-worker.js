@@ -15,7 +15,7 @@
    ===================================================================== */
 'use strict';
 
-var SW_VERSION = '1.32.77';
+var SW_VERSION = '1.32.78';
 var CACHE_PREFIX = 'salesapp-static-';
 var CACHE_NAME = CACHE_PREFIX + SW_VERSION;
 

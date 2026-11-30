@@ -86,7 +86,14 @@ const markers = {
     && html.includes('function recordInstallmentSale')
     && html.includes("sourceType: 'installment_sale'")
     && html.includes("sourceType: 'installment_cogs'")
-    && html.includes("var autoGlByEntry = {};")
+    && html.includes("var autoGlByEntry = {};"),
+  neonLoanTheme: html.includes('<style id="neonLoanThemeCss">')
+    && html.includes('[data-color="neonLoan"]')
+    && html.includes('html[data-theme=""][data-color="neonLoan"]')
+    && html.includes("onclick=\"setColorTheme('neonLoan')\"")
+    && html.includes('Neon Arabic Loan Management Dashboard')
+    && html.includes("neonLoan: { light: '#F8FAFC', dark: '#000819' }")
+    && html.includes('window.__neonThemeReady = true')
 };
 Object.keys(markers).forEach(k => {
   console.log(k, markers[k]);

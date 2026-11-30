@@ -71,6 +71,34 @@
       } catch (e) { }
       return ready && !!lightBg && lightBg !== darkBg;
     })(),
+    neonTheme: (function () {
+      var ready = window.__neonThemeReady === true && !!document.getElementById('neonLoanThemeCss');
+      var btn = document.querySelector('.theme-color-btn[data-color="neonLoan"]');
+      var named = !!btn && String(btn.textContent || '').indexOf('Neon Arabic Loan Management Dashboard') !== -1;
+      var root = document.documentElement;
+      var oldColor = root.getAttribute('data-color');
+      var oldTheme = root.getAttribute('data-theme');
+      var primary = '', neonBg = '', baseBg = '';
+      try {
+        root.setAttribute('data-theme', 'dark');
+        root.removeAttribute('data-color');
+        baseBg = getComputedStyle(document.body).backgroundColor;
+        root.setAttribute('data-color', 'neonLoan');
+        neonBg = getComputedStyle(document.body).backgroundColor;
+        primary = getComputedStyle(root).getPropertyValue('--primary').trim();
+      } catch (e) { }
+      try {
+        if (oldColor == null) root.removeAttribute('data-color');
+        else root.setAttribute('data-color', oldColor);
+        if (oldTheme == null) root.removeAttribute('data-theme');
+        else root.setAttribute('data-theme', oldTheme);
+      } catch (e) { }
+      return {
+        ready: ready, named: named, primary: primary,
+        differs: !!neonBg && neonBg !== baseBg,
+        palette: window.__neonThemePalette || null
+      };
+    })(),
     dashboardDirection: (function () {
       var card = document.querySelector('#dashboard .cc-kpi-row .stat-card');
       var sum = document.querySelector('#ccDataSummary > div > div:last-child');
@@ -175,6 +203,28 @@
     capitalCorrection: window.__openingStockCapitalCorrection || null,
     arGapCorrection: window.__installmentArGapCorrection || null,
     arGapCogsCorrection: window.__installmentArGapCogsCorrection || null,
+    costLeg: (function () {
+      try {
+        var key = 'installment-ar-gap-cogs-correction|1795972464571|v1';
+        var je = (typeof journalEntries !== 'undefined' && Array.isArray(journalEntries))
+          ? journalEntries.filter(function (e) { return e && String(e.sourceKey) === key; }) : [];
+        var jl = (typeof journalLines !== 'undefined' && Array.isArray(journalLines)) ? journalLines : [];
+        var debit = 0, credit = 0;
+        if (je.length === 1) {
+          jl.forEach(function (l) {
+            if (l && String(l.entryId) === String(je[0].id)) {
+              debit += Number(l.debit) || 0;
+              credit += Number(l.credit) || 0;
+            }
+          });
+        }
+        var status = window.__installmentArGapCogsCorrection || null;
+        return {
+          status: status && status.status, entryCount: je.length, debit: debit, credit: credit,
+          balanced: je.length === 1 && Math.round(debit) === 2002000 && Math.round(credit) === 2002000
+        };
+      } catch (e) { return { error: String((e && e.message) || e) }; }
+    })(),
     netProfit: (function () {
       try { return window.BusinessLogic.buildTrialBalance().summary.netProfit; }
       catch (e) { return null; }

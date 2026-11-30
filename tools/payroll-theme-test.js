@@ -31,6 +31,8 @@ function run(script, context) {
 const themeCss = styleOf('themeLightCss');
 const themeScript = scriptAfter('/* theme-mode-toggle-v1: persisted manual light/dark mode */');
 const themeEarly = scriptAfter('/* theme-mode-early-v1: apply the saved mode before the first paint */');
+const neonCss = styleOf('neonLoanThemeCss');
+const neonScript = scriptAfter('/* neon-loan-theme-v1: palette and settings control */');
 const payrollCss = styleOf('payrollStatementCss');
 const payrollScript = scriptAfter('/* payroll-statement-approval-v1: admin-only approval, append-only audit */');
 
@@ -49,12 +51,13 @@ check('IDB version stays 8', html.includes('const DB_VERSION = 8;') && !html.inc
 function themeDocument() {
   return { documentElement: { attributes: {}, setAttribute(k, v) { this.attributes[k] = String(v); }, getAttribute(k) { return this.attributes[k] == null ? null : this.attributes[k]; } } };
 }
-function themeStorage(mode) {
+function themeStorage(mode, color) {
   const data = { themeMode: mode };
+  if (color) data.themeColor = color;
   return { getItem(k) { return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : null; }, setItem(k, v) { data[k] = String(v); }, data };
 }
-function themeContext(mode) {
-  const ctx = { localStorage: themeStorage(mode), document: themeDocument(), console, addEventListener() { } };
+function themeContext(mode, color) {
+  const ctx = { localStorage: themeStorage(mode, color), document: themeDocument(), console, addEventListener() { } };
   ctx.window = ctx;
   return ctx;
 }
@@ -76,6 +79,30 @@ runtimeCtx.window.setThemeMode('unknown');
 check('toggle normalises unknown values to dark', runtimeCtx.localStorage.data.themeMode === 'dark'
   && runtimeCtx.document.documentElement.getAttribute('data-theme') === 'dark');
 check('theme runtime ready', runtimeCtx.window.__themeModeReady === true);
+
+check('neon theme CSS present', !!neonCss
+  && neonCss.includes('[data-color="neonLoan"]')
+  && neonCss.includes('html[data-theme=""][data-color="neonLoan"]'));
+check('neon palette uses sampled colours', neonCss.includes('--background: #000819;')
+  && neonCss.includes('--primary: #00D765;')
+  && neonCss.includes('--danger: #FF433F;')
+  && neonCss.includes('--neon-purple: #9B44F7;')
+  && neonCss.includes('--warning: #F7B512;'));
+check('neon light variant stays high contrast', neonCss.includes('--background: #F8FAFC;')
+  && neonCss.includes('--text-main: #0F172A;')
+  && neonCss.includes('--primary: #047A3C;'));
+check('neon theme is named in settings', html.includes('data-color="neonLoan"')
+  && html.includes('Neon Arabic Loan Management Dashboard')
+  && html.includes('onclick="setColorTheme(\'neonLoan\')"')
+  && html.includes("neonLoan: { light: '#F8FAFC', dark: '#000819' }"));
+check('neon theme scripts syntax valid', (() => {
+  try { new Function(neonScript); return true; } catch (e) { return false; }
+})());
+const neonCtx = run(neonScript, {});
+check('neon theme runtime ready', neonCtx.window.__neonThemeReady === true
+  && neonCtx.window.__neonThemePalette.green === '#00D765');
+const neonEarlyCtx = run(themeEarly, themeContext('dark', 'neonLoan'));
+check('saved neon colour applied before paint', neonEarlyCtx.document.documentElement.getAttribute('data-color') === 'neonLoan');
 
 check('payroll CSS present and RTL-safe', !!payrollCss && payrollCss.includes('#payrollStatementCard')
   && payrollCss.includes('flex-wrap:wrap') && payrollCss.includes('max-width:100%'));

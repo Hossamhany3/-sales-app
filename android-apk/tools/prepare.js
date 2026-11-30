@@ -8784,6 +8784,151 @@ html[data-theme=""] .skeleton { background: linear-gradient(90deg, rgba(15,23,42
 }
 
 /* ------------------------------------------------------------------ */
+/* Neon theme: palette sampled from the uploaded dashboard image.       */
+/* Added only to the generated bundle; app_fixed.html is untouched.     */
+/* ------------------------------------------------------------------ */
+function injectNeonTheme(input) {
+  const style = String.raw`<style id="neonLoanThemeCss">
+/* neon-loan-theme-v1: Neon Arabic Loan Management Dashboard palette */
+[data-color="neonLoan"] {
+    --primary: #00D765;
+    --primary-hover: #00B85A;
+    --primary-light: rgba(0,215,101,0.14);
+    --primary-glow: rgba(0,215,101,0.30);
+    --secondary: #0D4C8D;
+    --accent: #9B44F7;
+    --accent-light: rgba(155,68,247,0.16);
+    --accent-glow: rgba(155,68,247,0.28);
+    --success: #00D765;
+    --success-light: rgba(0,215,101,0.12);
+    --danger: #FF433F;
+    --danger-light: rgba(255,67,63,0.14);
+    --warning: #F7B512;
+    --warning-light: rgba(247,181,18,0.12);
+    --background: #000819;
+    --card-bg: rgba(8,24,40,0.78);
+    --card-bg-solid: #081828;
+    --card-border: rgba(13,76,141,0.35);
+    --glass-bg: rgba(8,24,40,0.62);
+    --glass-blur: blur(10px);
+    --glass-border: 1px solid rgba(0,215,101,0.18);
+    --text-main: #F8F8F8;
+    --text-muted: #6E8AA8;
+    --border: rgba(13,76,141,0.32);
+    --border-strong: rgba(0,215,101,0.35);
+    --header-bg: linear-gradient(135deg, #000819 0%, #081838 50%, #180818 100%);
+    --header-text: #F8F8F8;
+    --sidebar-bg: linear-gradient(180deg, #000819, #081838);
+    --sidebar-text: #CBD9E8;
+    --gradient-primary: linear-gradient(135deg, #00D765, #0D4C8D, #9B44F7);
+    --gradient-subtle: linear-gradient(135deg, rgba(0,215,101,0.12), rgba(155,68,247,0.12));
+    --gradient-surface: linear-gradient(135deg, rgba(8,24,40,0.92), rgba(24,8,24,0.86));
+    --shadow-card: 0 4px 24px rgba(0,0,0,0.55), 0 1px 2px rgba(0,215,101,0.08);
+    --shadow-hover: 0 4px 14px rgba(0,215,101,0.18);
+    --shadow-glow: 0 0 14px rgba(0,215,101,0.28);
+    --shadow-accent-glow: 0 0 20px rgba(155,68,247,0.24), 0 0 40px rgba(13,76,141,0.18);
+    --neon-cyan: #00D765;
+    --neon-blue: #0D4C8D;
+    --neon-purple: #9B44F7;
+    --neon-green: #00D765;
+    --neon-red: #FF433F;
+}
+html[data-theme=""][data-color="neonLoan"] {
+    --primary: #047A3C;
+    --primary-hover: #03632F;
+    --primary-light: rgba(0,215,101,0.12);
+    --primary-glow: rgba(0,215,101,0.20);
+    --secondary: #334155;
+    --accent: #6D28D9;
+    --accent-light: rgba(109,40,217,0.12);
+    --accent-glow: rgba(109,40,217,0.20);
+    --success: #047A3C;
+    --success-light: rgba(0,215,101,0.10);
+    --danger: #C42B26;
+    --danger-light: rgba(196,43,38,0.10);
+    --warning: #8A6200;
+    --warning-light: rgba(138,98,0,0.12);
+    --background: #F8FAFC;
+    --card-bg: rgba(255,255,255,0.94);
+    --card-bg-solid: #FFFFFF;
+    --card-border: rgba(13,76,141,0.16);
+    --glass-bg: rgba(255,255,255,0.88);
+    --glass-border: 1px solid rgba(13,76,141,0.14);
+    --text-main: #0F172A;
+    --text-muted: #5A7186;
+    --border: rgba(13,76,141,0.18);
+    --border-strong: rgba(13,76,141,0.28);
+    --header-bg: linear-gradient(135deg, #FFFFFF 0%, #EAF7F0 50%, #EEF3FF 100%);
+    --header-text: #0F172A;
+    --sidebar-bg: linear-gradient(180deg, #FFFFFF, #F1F7FA);
+    --sidebar-text: #334155;
+    --gradient-primary: linear-gradient(135deg, #047A3C, #0D4C8D, #6D28D9);
+    --gradient-subtle: linear-gradient(135deg, rgba(0,215,101,0.10), rgba(109,40,217,0.10));
+    --gradient-surface: linear-gradient(135deg, rgba(255,255,255,0.96), rgba(241,247,250,0.94));
+    --shadow-card: 0 4px 24px rgba(13,76,141,0.10), 0 1px 2px rgba(15,23,42,0.06);
+    --shadow-hover: 0 4px 12px rgba(13,76,141,0.14);
+    --shadow-glow: 0 0 12px rgba(0,215,101,0.16);
+    --shadow-accent-glow: 0 0 20px rgba(109,40,217,0.14);
+    --neon-cyan: #047A3C;
+    --neon-blue: #0D4C8D;
+    --neon-purple: #6D28D9;
+    --neon-green: #047A3C;
+    --neon-red: #C42B26;
+}
+.neon-loan-theme-btn{font-size:.78rem;line-height:1.2;min-height:44px;}
+</style>`;
+
+  const runtime = String.raw`<script>
+/* neon-loan-theme-v1: palette and settings control */
+(function () {
+  'use strict';
+  window.__neonThemePalette = {
+    background: '#000819', green: '#00D765', red: '#FF433F',
+    blue: '#0D4C8D', violet: '#9B44F7', amber: '#F7B512', text: '#F8F8F8'
+  };
+  window.__neonThemeReady = true;
+})();
+</script>`;
+
+  let out = repOnce(input,
+    "    document.documentElement.setAttribute('data-theme', mode === 'dark' ? 'dark' : '');\n",
+    "    document.documentElement.setAttribute('data-theme', mode === 'dark' ? 'dark' : '');\n" +
+      "    try {\n" +
+      "      var savedColor = localStorage.getItem('themeColor') || 'indigo';\n" +
+      "      if (savedColor && savedColor !== 'indigo') document.documentElement.setAttribute('data-color', savedColor);\n" +
+      "    } catch (e) { }\n",
+    'neon early colour restore');
+
+  out = repOnce(out,
+    "            warm: { light: '#d97706', dark: '#070B14' }",
+    "            warm: { light: '#d97706', dark: '#070B14' },\n" +
+      "            neonLoan: { light: '#F8FAFC', dark: '#000819' }",
+    'neon theme meta');
+
+  const cryptoButton = [
+    '                        <button class="btn-sm theme-color-btn" data-color="crypto" style="flex:1;min-width:70px;background:#f5a623;color:#080d14;border:2px solid transparent;font-weight:800;" onclick="setColorTheme(\'crypto\')">',
+    '                            <span style="display:inline-block;width:14px;height:14px;background:#f5a623;border-radius:50%;border:2px solid #080d14;"></span> كريبتو',
+    '                        </button>',
+    '                    </div>'
+  ].join('\n');
+  const neonButton = [
+    '                        <button class="btn-sm theme-color-btn neon-loan-theme-btn" data-color="neonLoan" title="Neon Arabic Loan Management Dashboard" style="flex:1 1 100%;min-width:0;min-height:44px;background:linear-gradient(135deg,#00D765 0%,#0D4C8D 55%,#9B44F7 100%);color:#F8F8F8;border:2px solid transparent;font-weight:800;" onclick="setColorTheme(\'neonLoan\')">',
+    '                            <span style="display:inline-block;width:14px;height:14px;background:#00D765;border-radius:50%;border:2px solid #F8F8F8;"></span> Neon Arabic Loan Management Dashboard',
+    '                        </button>',
+    '                    </div>'
+  ].join('\n');
+  out = repOnce(out, cryptoButton, neonButton, 'neon theme settings button');
+
+  const headIdx = out.indexOf('</head>');
+  if (headIdx < 0) throw new Error('neon theme head anchor missing');
+  out = out.slice(0, headIdx) + style + '\n' + out.slice(headIdx);
+
+  const bodyIdx = out.lastIndexOf('</body>');
+  if (bodyIdx < 0) throw new Error('neon theme runtime body anchor missing');
+  return out.slice(0, bodyIdx) + runtime + '\n' + out.slice(bodyIdx);
+}
+
+/* ------------------------------------------------------------------ */
 /* Addition 37: admin-only, audited commission statement approval.      */
 /* The statement is derived from existing commission helpers; approval   */
 /* is appended to the audit log only. No sale, payout, stock or GL row   */
@@ -9303,6 +9448,7 @@ function injectWholeNumberDisplay(input) {
 }
 
 html = injectThemeModeSupport(html);
+html = injectNeonTheme(html);
 html = injectPayrollStatement(html);
 html = injectDashboardDirection(html);
 html = injectWholeNumberDisplay(html);

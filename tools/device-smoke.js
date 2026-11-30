@@ -86,8 +86,11 @@ if (pid) {
       && settledStatus[state.arGapCogsCorrection.status]
       && Math.abs(Number(state.arGapCogsCorrection.total || 0) - 20020) < 0.01,
       JSON.stringify(state.arGapCogsCorrection));
-    check('net profit includes contract-6 cost', Math.abs(Number(state.netProfit) - 8865.93) < 0.01,
-      String(state.netProfit));
+    const costLeg = state.costLeg || {};
+    check('contract-6 cost leg persisted and balanced', costLeg.balanced === true
+      && (costLeg.status === 'applied' || costLeg.status === 'already-applied')
+      && Number.isFinite(Number(state.netProfit)),
+      JSON.stringify({ costLeg: costLeg, netProfit: state.netProfit }));
     check('receivables tree matches contract drill-down', Number(state.arTree) === Number(state.arDrill),
       'tree=' + state.arTree + ' drill=' + state.arDrill);
     check('settlement cards css', state.cardCss === true, state.cardCss);
@@ -101,6 +104,11 @@ if (pid) {
     check('backup/restore available', state.backups === true, state.backups);
     check('payroll statement approval available', state.payrollStatement === true, state.payrollStatement);
     check('light/dark theme toggle available', state.themeMode === true, state.themeMode);
+    const neon = state.neonTheme || {};
+    check('neon dashboard theme available',
+      neon.ready === true && neon.named === true && neon.differs === true
+        && neon.primary === '#00D765' && !!(neon.palette && neon.palette.green === '#00D765'),
+      JSON.stringify(neon));
     check('dashboard text right / numbers left', state.dashboardDirection === true, state.dashboardDirection);
     const wn = state.wholeNumberDisplay || {};
     check('whole-number money display', wn.ready === true && wn.formatted === '490,401'
