@@ -123,6 +123,14 @@ check('destructive and accounting functions stay manager-only', ['products.delet
 check('read functions are always allowed', ['products.renderProducts', 'dashboard.switchPage',
   'reports.renderAuditLog', 'settings.setThemeMode'].every(id => stats.readOnly.indexOf(id) !== -1),
   stats.readOnly.length);
+check('employee login form stays available when no session exists',
+  stats.readOnly.indexOf('settings.openEmployeeLogin') !== -1
+  && stats.adminOnly.indexOf('settings.openEmployeeLogin') === -1
+  && !html.includes("['settings','openEmployeeLogin','تسجيل دخول موظف','','a']"));
+check('startup gate owner button is PIN-gated and survives late boot/auto-lock',
+  html.includes('adminBtn.onclick = esOwnerHandler;')
+  && html.includes('gate.__esGateWatched = true;')
+  && html.includes('wrapped.__esUnifiedLock = true;'));
 check('globals found in the app are wrapped', stats.wrapped >= 3
   && admin.window.sellProduct !== undefined && admin.window.sellProduct.__modulePermGuard === true);
 check('admin can execute every function', admin.window.esCanUse('products', 'sellProduct') === true

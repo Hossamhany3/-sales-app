@@ -125,6 +125,26 @@
         preview: typeof stats.preview === 'function'
       };
     })(),
+    startupLogin: (function () {
+      var gate = document.getElementById('empStartupGate');
+      var admin = document.getElementById('empStartupAdmin');
+      var lock = document.getElementById('lockScreen');
+      var app = document.getElementById('appContainer');
+      function shown(el) { return !!el && getComputedStyle(el).display !== 'none'; }
+      var gateShown = shown(gate);
+      return {
+        gateShown: gateShown,
+        adminShown: shown(admin),
+        adminPinGated: !!admin && String(admin.onclick || '').indexOf('esUnlockOwner') !== -1,
+        lockHidden: !shown(lock),
+        appHiddenWhenLocked: !gateShown || !shown(app),
+        loginFormUnwrapped: typeof window.openEmployeeLogin === 'function'
+          && !window.openEmployeeLogin.__modulePermGuard,
+        loginFormAvailable: !!(window.__modulePerms && window.__modulePerms.adminOnly
+          && window.__modulePerms.adminOnly.indexOf('settings.openEmployeeLogin') === -1),
+        rtl: document.documentElement.dir === 'rtl' && document.documentElement.lang === 'ar'
+      };
+    })(),
     dashboardDirection: (function () {
       var card = document.querySelector('#dashboard .cc-kpi-row .stat-card');
       var sum = document.querySelector('#ccDataSummary > div > div:last-child');
