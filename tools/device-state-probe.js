@@ -172,6 +172,23 @@
       ? window.__legacyBuildTrialBalance() : window.BusinessLogic.buildTrialBalance()).totals,
     glUiActive: !!(window.__glUiAdapter && window.__glUiAdapter.active === true),
     correction: window.__contractSalesCorrection || null,
-    capitalCorrection: window.__openingStockCapitalCorrection || null
+    capitalCorrection: window.__openingStockCapitalCorrection || null,
+    arGapCorrection: window.__installmentArGapCorrection || null,
+    arGapCogsCorrection: window.__installmentArGapCogsCorrection || null,
+    netProfit: (function () {
+      try { return window.BusinessLogic.buildTrialBalance().summary.netProfit; }
+      catch (e) { return null; }
+    })(),
+    arTree: (function () {
+      try {
+        var tb = window.BusinessLogic.buildTrialBalance();
+        return Math.round((tb.leaves || []).filter(function (l) {
+          return String(l.code) === '115-AR';
+        }).reduce(function (s, l) { return s + (Number(l.balance) || 0); }, 0) * 100) / 100;
+      } catch (e) { return null; }
+    })(),
+    arDrill: Math.round(arr.filter(function (i) {
+      return i && (Number(i.remainingBalance) || 0) > 0.01;
+    }).reduce(function (s, i) { return s + (Number(i.remainingBalance) || 0); }, 0) * 100) / 100
   });
 })()

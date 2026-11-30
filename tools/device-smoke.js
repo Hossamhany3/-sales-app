@@ -60,7 +60,9 @@ if (pid) {
     }
     const contractOk = state && state.correction && settledStatus[state.correction.status];
     const capitalOk = state && state.capitalCorrection && settledStatus[state.capitalCorrection.status];
-    if (contractOk && capitalOk) break;
+    const arGapOk = state && state.arGapCorrection && settledStatus[state.arGapCorrection.status];
+    const arGapCogsOk = state && state.arGapCogsCorrection && settledStatus[state.arGapCogsCorrection.status];
+    if (contractOk && capitalOk && arGapOk && arGapCogsOk) break;
     sleep(500);
   }
   if (!state && probeError) check('CDP probe parsed', false, probeError);
@@ -76,6 +78,18 @@ if (pid) {
         + ' | GL-UI=' + state.glUiActive);
     check('no unexplained difference', Number(tb.unexplained) === 0
       && Number(legacy.unexplained) === 0, tb.unexplained + '/' + legacy.unexplained);
+    check('receivable gap correction applied', !!state.arGapCorrection
+      && settledStatus[state.arGapCorrection.status]
+      && Math.abs(Number(state.arGapCorrection.total || 0) - 26200) < 0.01,
+      JSON.stringify(state.arGapCorrection));
+    check('cost leg correction applied', !!state.arGapCogsCorrection
+      && settledStatus[state.arGapCogsCorrection.status]
+      && Math.abs(Number(state.arGapCogsCorrection.total || 0) - 20020) < 0.01,
+      JSON.stringify(state.arGapCogsCorrection));
+    check('net profit includes contract-6 cost', Math.abs(Number(state.netProfit) - 8865.93) < 0.01,
+      String(state.netProfit));
+    check('receivables tree matches contract drill-down', Number(state.arTree) === Number(state.arDrill),
+      'tree=' + state.arTree + ' drill=' + state.arDrill);
     check('settlement cards css', state.cardCss === true, state.cardCss);
     check('discount admin-only in bundle', state.discountAdminOnly === true, state.discountAdminOnly);
     check('adjustment reason enforced', state.reasonRequired === true, state.reasonRequired);

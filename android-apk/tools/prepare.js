@@ -5462,6 +5462,128 @@ function patchAccountingStores(input) {
     };
   }
 
+  // العقد 6 أُنشئ بعد التصحيح التاريخي لمرة واحدة، فسُجّل مقدمه فقط دون قيد
+  // البيع. القيد التصحيحي يعيد الذمة إلى أرصدة العقود ويُسجَّل بمصدر ثابت.
+  var AR_GAP_CORRECTION_KEY = 'installment-ar-gap-correction|1795972464571|v1';
+  var AR_GAP_CONTRACT_ID = '1795972464571';
+
+  function isPostedArGapRow(row) {
+    return !!row
+      && String(row.sourceType || '') === 'installment-ar-gap-correction'
+      && String(row.sourceId || '') === AR_GAP_CONTRACT_ID;
+  }
+
+  function arGapCorrectionPlan() {
+    var s = stores();
+    var postedDebit = 0, postedRows = 0;
+    s.gl.forEach(function (row) {
+      if (!isPostedArGapRow(row)) return;
+      postedRows += 1;
+      if (String(row.accountCode) === '115-AR') postedDebit += Number(row.debit) || 0;
+    });
+    if (postedRows > 0) {
+      return {
+        sourceType: 'installment-ar-gap-correction',
+        sourceId: AR_GAP_CONTRACT_ID,
+        operationType: 'v1',
+        sourceKey: AR_GAP_CORRECTION_KEY,
+        amountMinor: postedDebit,
+        rows: [
+          { accountCode: '115-AR', debit: postedDebit, credit: 0 },
+          { accountCode: '411-SAL', debit: 0, credit: postedDebit }
+        ],
+        date: new Date().toISOString()
+      };
+    }
+    var inst = null;
+    try {
+      (typeof installments !== 'undefined' && Array.isArray(installments) ? installments : []).forEach(function (i) {
+        if (i && String(i.id) === AR_GAP_CONTRACT_ID) inst = i;
+      });
+    } catch (e) { return null; }
+    if (!inst) return null;
+    var remaining = 0;
+    try { remaining = decimalToMinor(inst.remainingBalance); } catch (e) { return null; }
+    var upfrontCredit = 0;
+    s.gl.forEach(function (row) {
+      if (!row || String(row.accountCode) !== '115-AR') return;
+      if (String(row.sourceType || '') !== 'installment') return;
+      if (String(row.sourceId || '').indexOf(AR_GAP_CONTRACT_ID) !== 0) return;
+      if (String(row.operationType || '') !== 'upfront') return;
+      upfrontCredit += Number(row.credit) || 0;
+    });
+    var amount = remaining + upfrontCredit;
+    if (amount <= 0) return null;
+    return {
+      sourceType: 'installment-ar-gap-correction',
+      sourceId: AR_GAP_CONTRACT_ID,
+      operationType: 'v1',
+      sourceKey: AR_GAP_CORRECTION_KEY,
+      amountMinor: amount,
+      rows: [
+        { accountCode: '115-AR', debit: amount, credit: 0 },
+        { accountCode: '411-SAL', debit: 0, credit: amount }
+      ],
+      date: new Date().toISOString()
+    };
+  }
+
+  // المخزون اخصم وقت إنشاء العقد 6 بلا قيد تكلفة، تماماً كما في التصحيح
+  // التاريخي. نضيف الزوج الناقص بسند مستقل حتى لا نعدّل القيد المنشور.
+  var AR_GAP_COGS_CORRECTION_KEY = 'installment-ar-gap-cogs-correction|1795972464571|v1';
+
+  function isPostedArGapCogsRow(row) {
+    return !!row
+      && String(row.sourceType || '') === 'installment-ar-gap-cogs-correction'
+      && String(row.sourceId || '') === AR_GAP_CONTRACT_ID;
+  }
+
+  function arGapCogsCorrectionPlan() {
+    var s = stores();
+    var postedCogs = 0, postedRows = 0;
+    s.gl.forEach(function (row) {
+      if (!isPostedArGapCogsRow(row)) return;
+      postedRows += 1;
+      if (String(row.accountCode) === '511-COGS') postedCogs += Number(row.debit) || 0;
+    });
+    if (postedRows > 0) {
+      return {
+        sourceType: 'installment-ar-gap-cogs-correction',
+        sourceId: AR_GAP_CONTRACT_ID,
+        operationType: 'v1',
+        sourceKey: AR_GAP_COGS_CORRECTION_KEY,
+        amountMinor: postedCogs,
+        rows: [
+          { accountCode: '511-COGS', debit: postedCogs, credit: 0 },
+          { accountCode: '114-INV', debit: 0, credit: postedCogs }
+        ],
+        date: new Date().toISOString()
+      };
+    }
+    var inst = null;
+    try {
+      (typeof installments !== 'undefined' && Array.isArray(installments) ? installments : []).forEach(function (i) {
+        if (i && String(i.id) === AR_GAP_CONTRACT_ID) inst = i;
+      });
+    } catch (e) { return null; }
+    if (!inst) return null;
+    var amount = 0;
+    try { amount = decimalToMinor(inst.unitCost); } catch (e) { return null; }
+    if (amount <= 0) return null;
+    return {
+      sourceType: 'installment-ar-gap-cogs-correction',
+      sourceId: AR_GAP_CONTRACT_ID,
+      operationType: 'v1',
+      sourceKey: AR_GAP_COGS_CORRECTION_KEY,
+      amountMinor: amount,
+      rows: [
+        { accountCode: '511-COGS', debit: amount, credit: 0 },
+        { accountCode: '114-INV', debit: 0, credit: amount }
+      ],
+      date: new Date().toISOString()
+    };
+  }
+
   // Legacy opening-stock purchases carry the cash/bank account that paid for
   // them, but old GL credited capital instead of that account. The adjustment
   // below moves the wrong credit back to cash without rewriting old rows.
@@ -6489,6 +6611,23 @@ function patchAccountingStores(input) {
         contractPlan.rows, true, contractPlan.date);
     }
 
+    // Post-correction contract receivable gap is a documented adjustment too;
+    // without this entry the reconciler would flag its own correcting GL rows.
+    var arGapPlan = null;
+    try { arGapPlan = arGapCorrectionPlan(); } catch (e) { }
+    if (arGapPlan) {
+      addExpected(arGapPlan.sourceKey, 'installment-ar-gap-correction', AR_GAP_CONTRACT_ID,
+        arGapPlan.rows, true, arGapPlan.date);
+    }
+
+    // The matching cost leg is posted under its own durable source key.
+    var arGapCogsPlan = null;
+    try { arGapCogsPlan = arGapCogsCorrectionPlan(); } catch (e) { }
+    if (arGapCogsPlan) {
+      addExpected(arGapCogsPlan.sourceKey, 'installment-ar-gap-cogs-correction', AR_GAP_CONTRACT_ID,
+        arGapCogsPlan.rows, true, arGapCogsPlan.date);
+    }
+
     // Old opening-stock credits to capital are preserved but neutralised by a
     // documented adjustment, so reconciliation expects both the historic rows
     // and the single cash-funding correction.
@@ -6656,6 +6795,10 @@ function patchAccountingStores(input) {
     buildGLTrialBalance: buildGLTrialBalance,
     contractSalesCorrectionPlan: contractSalesCorrectionPlan,
     CONTRACT_CORRECTION_KEY: CONTRACT_CORRECTION_KEY,
+    arGapCorrectionPlan: arGapCorrectionPlan,
+    AR_GAP_CORRECTION_KEY: AR_GAP_CORRECTION_KEY,
+    arGapCogsCorrectionPlan: arGapCogsCorrectionPlan,
+    AR_GAP_COGS_CORRECTION_KEY: AR_GAP_COGS_CORRECTION_KEY,
     openingStockCapitalCorrectionPlan: openingStockCapitalCorrectionPlan,
     OPENING_STOCK_CAPITAL_CORRECTION_KEY: OPENING_STOCK_CAPITAL_CORRECTION_KEY,
     migrate: migrate,
@@ -6753,6 +6896,176 @@ function patchAccountingStores(input) {
       setTimeout(tick, 500);
     }
     // Node-based static harnesses evaluate the engine without a timer API.
+    if (typeof setTimeout === 'function') setTimeout(tick, 500);
+  })();
+
+  // One-time correcting entry for the receivable posted after the frozen
+  // historical adjustment. Uses the same durable post path (IDB save awaited,
+  // rollback on failure) and a fixed sourceKey so it can never post twice.
+  (function postInstallmentArGapCorrection() {
+    var attempts = 0;
+    var MAX_ATTEMPTS = 60;
+
+    function postedExists() {
+      return stores().meta.some(function (m) {
+        return m && String(m.id) === AR_GAP_CORRECTION_KEY;
+      }) || stores().gl.some(isPostedArGapRow);
+    }
+
+    function ready() {
+      return window.__contractCorrectionDataReady === true
+        && window.__phase2SaveGateReady === true
+        && typeof window.saveData === 'function';
+    }
+
+    async function apply() {
+      try {
+        if (postedExists()) {
+          var appliedPlan = arGapCorrectionPlan();
+          window.__installmentArGapCorrection = {
+            status: 'already-applied', sourceKey: AR_GAP_CORRECTION_KEY,
+            total: appliedPlan ? minorToAmount(appliedPlan.amountMinor) : undefined
+          };
+          return;
+        }
+        var plan = arGapCorrectionPlan();
+        if (!plan) {
+          window.__installmentArGapCorrection = {
+            status: 'not-applicable', sourceKey: AR_GAP_CORRECTION_KEY
+          };
+          return;
+        }
+        var entry = await post({
+          sourceType: plan.sourceType,
+          sourceId: plan.sourceId,
+          operationType: plan.operationType,
+          sourceKey: plan.sourceKey,
+          date: plan.date,
+          branch: 'MAIN',
+          memo: 'تصحيح ذمم العملاء — إثبات بيع العقد 6',
+          actor: 'system',
+          lines: plan.rows.map(function (row) {
+            return {
+              accountCode: row.accountCode,
+              debit: minorToAmount(row.debit),
+              credit: minorToAmount(row.credit)
+            };
+          })
+        });
+        window.__installmentArGapCorrection = {
+          status: 'applied', sourceKey: AR_GAP_CORRECTION_KEY,
+          entryId: entry.id, total: minorToAmount(plan.amountMinor)
+        };
+        audit('installment_ar_gap_correction', AR_GAP_CORRECTION_KEY,
+          'total=' + minorToAmount(plan.amountMinor));
+        // logAudit only appends in memory; persist the audit row before success.
+        await saveData();
+      } catch (e) {
+        window.__installmentArGapCorrection = {
+          status: 'error', reason: String((e && e.message) || e),
+          sourceKey: AR_GAP_CORRECTION_KEY
+        };
+        audit('installment_ar_gap_correction_failed', AR_GAP_CORRECTION_KEY,
+          String((e && e.message) || e));
+      }
+    }
+
+    function tick() {
+      if (ready()) { apply(); return; }
+      if (attempts >= MAX_ATTEMPTS) {
+        window.__installmentArGapCorrection = {
+          status: 'not-ready', sourceKey: AR_GAP_CORRECTION_KEY
+        };
+        return;
+      }
+      attempts += 1;
+      setTimeout(tick, 500);
+    }
+    if (typeof setTimeout === 'function') setTimeout(tick, 500);
+  })();
+
+  // Matching cost leg of the contract-6 correction. Stock was reduced at
+  // creation without a GL entry; this mirrors legacy-contract-sales-correction
+  // without editing the already posted receivable entry.
+  (function postInstallmentArGapCogsCorrection() {
+    var attempts = 0;
+    var MAX_ATTEMPTS = 60;
+
+    function postedExists() {
+      return stores().meta.some(function (m) {
+        return m && String(m.id) === AR_GAP_COGS_CORRECTION_KEY;
+      }) || stores().gl.some(isPostedArGapCogsRow);
+    }
+
+    function ready() {
+      return window.__contractCorrectionDataReady === true
+        && window.__phase2SaveGateReady === true
+        && typeof window.saveData === 'function';
+    }
+
+    async function apply() {
+      try {
+        if (postedExists()) {
+          var appliedPlan = arGapCogsCorrectionPlan();
+          window.__installmentArGapCogsCorrection = {
+            status: 'already-applied', sourceKey: AR_GAP_COGS_CORRECTION_KEY,
+            total: appliedPlan ? minorToAmount(appliedPlan.amountMinor) : undefined
+          };
+          return;
+        }
+        var plan = arGapCogsCorrectionPlan();
+        if (!plan) {
+          window.__installmentArGapCogsCorrection = {
+            status: 'not-applicable', sourceKey: AR_GAP_COGS_CORRECTION_KEY
+          };
+          return;
+        }
+        var entry = await post({
+          sourceType: plan.sourceType,
+          sourceId: plan.sourceId,
+          operationType: plan.operationType,
+          sourceKey: plan.sourceKey,
+          date: plan.date,
+          branch: 'MAIN',
+          memo: 'تصحيح ذمم العملاء — تكلفة بيع العقد 6',
+          actor: 'system',
+          lines: plan.rows.map(function (row) {
+            return {
+              accountCode: row.accountCode,
+              debit: minorToAmount(row.debit),
+              credit: minorToAmount(row.credit)
+            };
+          })
+        });
+        window.__installmentArGapCogsCorrection = {
+          status: 'applied', sourceKey: AR_GAP_COGS_CORRECTION_KEY,
+          entryId: entry.id, total: minorToAmount(plan.amountMinor)
+        };
+        audit('installment_ar_gap_cogs_correction', AR_GAP_COGS_CORRECTION_KEY,
+          'total=' + minorToAmount(plan.amountMinor));
+        // logAudit only appends in memory; persist the audit row before success.
+        await saveData();
+      } catch (e) {
+        window.__installmentArGapCogsCorrection = {
+          status: 'error', reason: String((e && e.message) || e),
+          sourceKey: AR_GAP_COGS_CORRECTION_KEY
+        };
+        audit('installment_ar_gap_cogs_correction_failed', AR_GAP_COGS_CORRECTION_KEY,
+          String((e && e.message) || e));
+      }
+    }
+
+    function tick() {
+      if (ready()) { apply(); return; }
+      if (attempts >= MAX_ATTEMPTS) {
+        window.__installmentArGapCogsCorrection = {
+          status: 'not-ready', sourceKey: AR_GAP_COGS_CORRECTION_KEY
+        };
+        return;
+      }
+      attempts += 1;
+      setTimeout(tick, 500);
+    }
     if (typeof setTimeout === 'function') setTimeout(tick, 500);
   })();
 

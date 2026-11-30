@@ -73,7 +73,15 @@ const markers = {
     && html.includes('rows.push([window.__esReportAccountCode(l), l.name, '),
   coaGroupsOnly: html.includes('return tb.tree.filter(n => n.level <= 2).map(n => {')
     && html.includes('const treeRows = tb.tree.filter(n => n.level <= 2).map(n => {')
-    && html.includes('🌳 الهيكل (المجموعات فقط)')
+    && html.includes('🌳 الهيكل (المجموعات فقط)'),
+  arGapCorrection: html.includes('installment-ar-gap-correction|1795972464571|v1')
+    && html.includes('function arGapCorrectionPlan()')
+    && html.includes('window.__installmentArGapCorrection')
+    && html.includes('installment_ar_gap_correction_failed'),
+  arGapCogsCorrection: html.includes('installment-ar-gap-cogs-correction|1795972464571|v1')
+    && html.includes('function arGapCogsCorrectionPlan()')
+    && html.includes('window.__installmentArGapCogsCorrection')
+    && html.includes('installment_ar_gap_cogs_correction_failed')
 };
 Object.keys(markers).forEach(k => {
   console.log(k, markers[k]);
