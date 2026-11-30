@@ -135,7 +135,7 @@
       return {
         gateShown: gateShown,
         adminShown: shown(admin),
-        adminPinGated: !!admin && String(admin.onclick || '').indexOf('esUnlockOwner') !== -1,
+        ownerButtonGone: !admin || admin.tagName !== 'BUTTON',
         lockHidden: !shown(lock),
         appHiddenWhenLocked: !gateShown || !shown(app),
         loginFormUnwrapped: typeof window.openEmployeeLogin === 'function'

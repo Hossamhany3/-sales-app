@@ -117,11 +117,10 @@ if (pid) {
       && mp.allowModuleRead === true && mp.preview === true && typeof mp.adminCanUse === 'boolean',
       JSON.stringify(mp));
     const login = state.startupLogin || {};
-    check('startup login screen is unified, PIN-gated and RTL',
-      login.lockHidden === true && login.adminPinGated === true && login.rtl === true
+    check('startup login screen is unified, owner button removed and RTL',
+      login.lockHidden === true && login.ownerButtonGone === true && login.rtl === true
       && login.appHiddenWhenLocked === true && login.loginFormUnwrapped === true
-      && login.loginFormAvailable === true
-      && (!login.gateShown || login.adminShown === true), JSON.stringify(login));
+      && login.loginFormAvailable === true && login.adminShown === false, JSON.stringify(login));
     check('dashboard text right / numbers left', state.dashboardDirection === true, state.dashboardDirection);
     const wn = state.wholeNumberDisplay || {};
     check('whole-number money display', wn.ready === true && wn.formatted === '490,401'

@@ -127,8 +127,9 @@ check('employee login form stays available when no session exists',
   stats.readOnly.indexOf('settings.openEmployeeLogin') !== -1
   && stats.adminOnly.indexOf('settings.openEmployeeLogin') === -1
   && !html.includes("['settings','openEmployeeLogin','تسجيل دخول موظف','','a']"));
-check('startup gate owner button is PIN-gated and survives late boot/auto-lock',
-  html.includes('adminBtn.onclick = esOwnerHandler;')
+check('startup gate has no owner-mode button after late boot/auto-lock',
+  html.includes('adminBtn.parentNode.replaceChild(placeholder, adminBtn);')
+  && !html.includes('adminBtn.onclick = esOwnerHandler;')
   && html.includes('gate.__esGateWatched = true;')
   && html.includes('wrapped.__esUnifiedLock = true;'));
 check('globals found in the app are wrapped', stats.wrapped >= 3
