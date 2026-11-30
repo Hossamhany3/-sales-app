@@ -99,6 +99,32 @@
         palette: window.__neonThemePalette || null
       };
     })(),
+    modulePermissions: (function () {
+      var stats = window.__modulePerms || {};
+      var card = document.getElementById('modulePermissionsCard');
+      var select = document.getElementById('modulePermEmployee');
+      var live = document.getElementById('modulePermissionsLive');
+      var navVisible = true;
+      try {
+        ['reports', 'admin', 'settings'].forEach(function (p) {
+          var btn = document.querySelector('.admin-only-nav[data-page="' + p + '"]');
+          if (btn && getComputedStyle(btn).display === 'none') navVisible = false;
+        });
+      } catch (e) { navVisible = false; }
+      return {
+        ready: window.__modulePermissionsReady === true && typeof window.esCanUse === 'function',
+        css: !!document.getElementById('modulePermissionsCss'),
+        card: !!card && !!select && !!live,
+        modules: stats.modules || 0,
+        functions: stats.functions || 0,
+        wrapped: stats.wrapped || 0,
+        missing: (stats.missing || []).length,
+        adminCanUse: typeof window.esCanUse === 'function' ? window.esCanUse('products', 'sellProduct') : false,
+        navVisible: navVisible,
+        allowModuleRead: stats.allowModuleRead === true,
+        preview: typeof stats.preview === 'function'
+      };
+    })(),
     dashboardDirection: (function () {
       var card = document.querySelector('#dashboard .cc-kpi-row .stat-card');
       var sum = document.querySelector('#ccDataSummary > div > div:last-child');

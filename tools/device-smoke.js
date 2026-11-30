@@ -109,6 +109,13 @@ if (pid) {
       neon.ready === true && neon.named === true && neon.differs === true
         && neon.primary === '#00D765' && !!(neon.palette && neon.palette.green === '#00D765'),
       JSON.stringify(neon));
+    const mp = state.modulePermissions || {};
+    check('module permissions matrix available', mp.ready === true && mp.css === true && mp.card === true
+      && mp.modules === 11 && mp.functions >= 200 && mp.wrapped >= 100
+      && mp.missing === 0 && mp.preview === true, JSON.stringify(mp));
+    check('all module navigation readable and gating callable', mp.navVisible === true
+      && mp.allowModuleRead === true && mp.preview === true && typeof mp.adminCanUse === 'boolean',
+      JSON.stringify(mp));
     check('dashboard text right / numbers left', state.dashboardDirection === true, state.dashboardDirection);
     const wn = state.wholeNumberDisplay || {};
     check('whole-number money display', wn.ready === true && wn.formatted === '490,401'

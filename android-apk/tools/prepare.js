@@ -8929,6 +8929,737 @@ html[data-theme=""][data-color="neonLoan"] {
 }
 
 /* ------------------------------------------------------------------ */
+/* Module permissions: per-employee function-use matrix.                */
+/* Reading is always granted; the manager grants/revokes execution.     */
+/* Stored in localStorage only — IndexedDB stays at version 8.          */
+/* app_fixed.html is never edited; all changes are bundle-only.         */
+/* ------------------------------------------------------------------ */
+function injectModulePermissions(input) {
+  const style = String.raw`<style id="modulePermissionsCss">
+/* module-permissions-v1: RTL-safe, no horizontal overflow, 44px targets */
+#modulePermissionsCard{max-width:100%;overflow:hidden;}
+#modulePermissions .mp-module{border:1px solid var(--border);border-radius:10px;padding:8px;margin:10px 0;background:var(--card-bg);max-width:100%;overflow:hidden;}
+#modulePermissions .mp-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:6px;}
+#modulePermissions .mp-head strong{flex:1 1 160px;min-width:0;overflow-wrap:anywhere;}
+#modulePermissions .mp-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 2px;border-top:1px solid var(--border);}
+#modulePermissions .mp-name{flex:1 1 180px;min-width:0;overflow-wrap:anywhere;font-size:0.85rem;}
+#modulePermissions .mp-level{flex:0 0 auto;min-height:44px;display:inline-flex;align-items:center;gap:4px;font-size:0.8rem;color:var(--text-muted);}
+#modulePermissions input[type="checkbox"]{width:44px;height:44px;min-height:44px;min-width:44px;accent-color:var(--primary);}
+#modulePermissions button{min-height:44px;}
+#modulePermissionsLive{min-height:24px;margin-top:8px;font-size:0.82rem;color:var(--text-muted);}
+</style>`;
+
+  const runtime = String.raw`<script>
+/* module-permissions-v1: per-employee function use matrix */
+(function () {
+  'use strict';
+  var MODULES = [
+    ['dashboard', 'لوحة التحكم'],
+    ['products', 'المنتجات والمخزون'],
+    ['transactions', 'المعاملات والخزنة'],
+    ['installments', 'عقود التقسيط'],
+    ['arabonSales', 'عقود العربون'],
+    ['merchantSales', 'مبيعات التجار'],
+    ['partners', 'الشركاء'],
+    ['accounts', 'الحسابات البنكية'],
+    ['reports', 'التقارير المحاسبية'],
+    ['settings', 'الإعدادات والنسخ'],
+    ['admin', 'الموظفون والعمولات']
+  ];
+  /* [module, global function (or inline id), Arabic label, legacy key, flags] */
+  /* flags: r = read-only (always allowed), a = admin-only, i = inline guard */
+  var FUNCS = [
+    ['dashboard','applyCommandCenterDate','تحديث نطاق تاريخ اللوحة','','r'],
+    ['dashboard','printReceipt','طباعة الإيصال','export',''],
+    ['dashboard','esPrintReceipt','طباعة إيصال العملية','export',''],
+    ['dashboard','closeReceipt','إغلاق الإيصال','','r'],
+    ['dashboard','setPage','تصفح صفحات القوائم','','r'],
+    ['dashboard','switchPage','التنقل بين الموديولات','','r'],
+    ['dashboard','toggleMenu','فتح/إغلاق القائمة','','r'],
+    ['dashboard','_closeModal','إغلاق النافذة','','r'],
+    ['dashboard','esCloseOverlay','إغلاق النافذة المنبثقة','','r'],
+
+    ['products','renderProducts','عرض المخزون','','r'],
+    ['products','toggleProductForm','فتح نموذج الصنف','','r'],
+    ['products','startScanner','مسح الباركود','','r'],
+    ['products','stopScanner','إيقاف المسح','','r'],
+    ['products','calcProdSplitTotal','حساب تقسيم الدفع','','r'],
+    ['products','exportProductsCSV','تصدير الأصناف CSV','export',''],
+    ['products','sellProduct','بيع نقدي','sell',''],
+    ['products','purchaseProduct','شراء مخزون','purchase',''],
+    ['products','editProduct','تعديل صنف','','a'],
+    ['products','deleteProduct','حذف صنف','','a'],
+    ['products','archiveProduct','أرشفة صنف','',''],
+    ['products','unarchiveProduct','استعادة صنف مؤرشف','',''],
+    ['products','toggleProdSplit','تبديل تقسيم الدفع','','r'],
+    ['products','startStocktake','بدء جرد مخزون','','a'],
+    ['products','stocktakeScan','مسح باركود الجرد','',''],
+    ['products','stocktakeSetLine','تعديل كمية الجرد','',''],
+    ['products','approveStocktake','اعتماد الجرد','','a'],
+    ['products','reverseStocktake','عكس جرد معتمد','','a'],
+    ['products','saveProduct','حفظ صنف (نموذج)','','i'],
+    ['products','importProducts','استيراد أصناف CSV','','i'],
+
+    ['transactions','renderTransactions','عرض المعاملات','','r'],
+    ['transactions','toggleExpenseForm','فتح نموذج المصروف','','r'],
+    ['transactions','toggleIncomeForm','فتح نموذج الإيراد','','r'],
+    ['transactions','showRecordHistory','عرض سجل الحركة','','r'],
+    ['transactions','toggleTransDetails','تفاصيل المعاملة','','r'],
+    ['transactions','exportTransactionsCSV','تصدير المعاملات CSV','export',''],
+    ['transactions','editTransaction','تعديل معاملة','','a'],
+    ['transactions','deleteTransaction','حذف معاملة','','a'],
+    ['transactions','returnTransaction','إرجاع معاملة','','a'],
+    ['transactions','addIncome','تسجيل إيراد (نموذج)','','i'],
+    ['transactions','addExpense','تسجيل مصروف (نموذج)','expense_create','i'],
+
+    ['installments','renderInstallments','عرض العقود','','r'],
+    ['installments','toggleInstallmentForm','فتح نموذج العقد','','r'],
+    ['installments','populateInstPrice','تعبئة السعر','','r'],
+    ['installments','openQuickCollect','فتح تحصيل سريع','','r'],
+    ['installments','executeQuickCollect','تنفيذ تحصيل سريع','collect_payment',''],
+    ['installments','sendBulkWhatsApp','إرسال إشعارات واتساب','',''],
+    ['installments','sendWhatsApp','إرسال واتساب','',''],
+    ['installments','sendAgreementDemand','إرسال رسالة مطالبة','',''],
+    ['installments','sendScheduleWhatsApp','إرسال جدول الأقساط','',''],
+    ['installments','refreshAgreementHint','تحديث تلميح الاتفاق','','r'],
+    ['installments','exportInstallmentsCSV','تصدير العقود CSV','export',''],
+    ['installments','editInstPayment','تعديل قسط','','a'],
+    ['installments','deleteInstPayment','حذف قسط','','a'],
+    ['installments','undoLastInstPayment','تراجع عن آخر قسط','','a'],
+    ['installments','rescheduleInstallment','إعادة جدولة العقد','reschedule','a'],
+    ['installments','deleteInstallment','حذف عقد','','a'],
+    ['installments','saveInstEdit','حفظ تعديل العقد','','a'],
+    ['installments','esRefreshQuote','حساب عرض السداد','','r'],
+    ['installments','showSettlementReport','عرض تقرير التسوية','','r'],
+    ['installments','showCustomerInstallmentStatement','كشف حساب العميل','','r'],
+    ['installments','printCustomerInstallmentStatement','طباعة كشف العميل','export',''],
+    ['installments','printInstallmentMergedPDF','طباعة العقد المدمج','export',''],
+    ['installments','openSlotPay','فتح سداد القسط','','r'],
+    ['installments','confirmSlotPay','تأكيد سداد القسط','collect_payment',''],
+    ['installments','saveSlotAgreement','حفظ اتفاق القسط','','a'],
+    ['installments','removeSlotAgreement','إزالة اتفاق القسط','','a'],
+    ['installments','toggleAgreementPanel','تبديل لوحة الاتفاق','','r'],
+    ['installments','toggleInstDetails','تبديل تفاصيل العقد','','r'],
+    ['installments','toggleInstEdit','تبديل تعديل العقد','','r'],
+    ['installments','toggleSchedule','تبديل جدول الأقساط','','r'],
+    ['installments','instSplitSync','مزامنة تقسيم القسط','','r'],
+    ['installments','instSplitToggle','تبديل تقسيم القسط','','r'],
+    ['installments','saveInstallment','حفظ عقد (نموذج)','installment_create','i'],
+
+    ['arabonSales','renderArabonSales','عرض العربون','','r'],
+    ['arabonSales','toggleArabonForm','فتح نموذج العربون','','r'],
+    ['arabonSales','calcArabonPrice','حساب سعر العربون','','r'],
+    ['arabonSales','calcArabonRemaining','حساب المتبقي','','r'],
+    ['arabonSales','_toggleArabonPayMethod','تبديل طريقة الدفع','','r'],
+    ['arabonSales','exportArabonCSV','تصدير العربون CSV','export',''],
+    ['arabonSales','recordArabonRemaining','تسجيل متبقي العربون','collect_payment',''],
+    ['arabonSales','editArabonSale','تعديل عقد العربون','','a'],
+    ['arabonSales','deleteArabonSale','حذف عقد العربون','','a'],
+    ['arabonSales','unarchiveArabonSale','استعادة عقد عربون مؤرشف','','a'],
+    ['arabonSales','showArabonStatement','عرض كشف العربون','','r'],
+    ['arabonSales','printArabonStatement','طباعة كشف العربون','export',''],
+    ['arabonSales','saveArabon','حفظ عربون (نموذج)','arabon_create','i'],
+
+    ['merchantSales','renderMerchantSales','عرض مبيعات التجار','','r'],
+    ['merchantSales','goBackFromMerchant','رجوع من مبيعات التجار','','r'],
+    ['merchantSales','showMerchantPage','فتح صفحة التاجر','','r'],
+    ['merchantSales','_toggleSplit','تبديل تقسيم الدفع','','r'],
+    ['merchantSales','recordMerchantSaleOnPage','تسجيل بيع تاجر','merchant_create',''],
+    ['merchantSales','recordMerchantPurchase','تسجيل مشتريات تاجر','merchant_create',''],
+    ['merchantSales','recordMerchantPayment','تحصيل من تاجر','collect_payment',''],
+    ['merchantSales','recordMerchantPaymentOut','دفع لتاجر','',''],
+    ['merchantSales','editMerchantSale','تعديل بيع تاجر','','a'],
+    ['merchantSales','deleteMerchantSale','حذف بيع تاجر','','a'],
+    ['merchantSales','editMerchantPurchase','تعديل مشتريات تاجر','','a'],
+    ['merchantSales','deleteMerchantPurchase','حذف مشتريات تاجر','','a'],
+    ['merchantSales','editMerchantPayment','تعديل دفعة تاجر','','a'],
+    ['merchantSales','deleteMerchantPayment','حذف دفعة تاجر','','a'],
+    ['merchantSales','editMerchantPaymentOut','تعديل دفعة لتاجر','','a'],
+    ['merchantSales','deleteMerchantPaymentOut','حذف دفعة لتاجر','','a'],
+    ['merchantSales','deleteMerchant','حذف تاجر','','a'],
+    ['merchantSales','printMerchantStatement','طباعة كشف التاجر','export',''],
+    ['merchantSales','generateMerchantStatementPDF','إنشاء كشف التاجر PDF','export',''],
+    ['merchantSales','sendMerchantWhatsApp','إرسال كشف التاجر','',''],
+    ['merchantSales','printComprehensiveStatement','طباعة كشف شامل','export',''],
+    ['merchantSales','renderComprehensiveRows','عرض الصفوف الشاملة','','r'],
+
+    ['partners','renderPartners','عرض الشركاء','','r'],
+    ['partners','togglePartnerForm','فتح نموذج الشريك','','r'],
+    ['partners','openPartnerAdmission','فتح قبول شريك','','r'],
+    ['partners','openPartnerAdmissionHistory','سجل قبول الشركاء','','r'],
+    ['partners','openProfitDistribution','فتح توزيع الأرباح','','r'],
+    ['partners','openGoodwillRegister','سجل الشهرة','','r'],
+    ['partners','openOwnershipDashboard','لوحة الملكية','','r'],
+    ['partners','openPartnerCapitalStatement','كشف رأس مال الشريك','','r'],
+    ['partners','editPartner','تعديل شريك','','a'],
+    ['partners','deletePartner','حذف شريك','','a'],
+    ['partners','addPartnerTransaction','حركة شريك','','a'],
+    ['partners','updatePartnerAdmissionPreview','معاينة قبول الشريك','','r'],
+    ['partners','renderPartnerAdmissionScenarios','سيناريوهات القبول','','r'],
+    ['partners','showPartnerAdmissionDetails','تفاصيل قبول الشريك','','r'],
+    ['partners','togglePartnerAdmissionFields','تبديل حقول القبول','','r'],
+    ['partners','confirmPartnerAdmission','تأكيد قبول الشريك','','a'],
+    ['partners','reversePartnerAdmission','عكس قبول الشريك','','a'],
+    ['partners','printPartnerAdmission','طباعة قبول الشريك','export',''],
+    ['partners','updateProfitDistributionPreview','معاينة توزيع الأرباح','','r'],
+    ['partners','confirmProfitDistribution','تأكيد توزيع الأرباح','','a'],
+    ['partners','reverseProfitDistribution','عكس توزيع الأرباح','','a'],
+    ['partners','postGoodwillAmortization','ترحيل إطفاء الشهرة','','a'],
+    ['partners','printGoodwillRegister','طباعة سجل الشهرة','export',''],
+    ['partners','printOwnershipDashboard','طباعة لوحة الملكية','export',''],
+    ['partners','printPartnerStatement','طباعة كشف الشريك','export',''],
+    ['partners','printPartnerCapitalStatement','طباعة كشف رأس المال','export',''],
+    ['partners','showPartnerStatement','عرض كشف الشريك','','r'],
+    ['partners','savePartner','حفظ شريك (نموذج)','','i'],
+
+    ['accounts','toggleAccountForm','فتح نموذج الحساب','','r'],
+    ['accounts','renderAccounts','عرض الحسابات','','r'],
+    ['accounts','editAccount','تعديل حساب','','a'],
+    ['accounts','archiveAccount','أرشفة حساب','','a'],
+    ['accounts','restoreAccount','استعادة حساب','','a'],
+    ['accounts','purgeAccount','حذف حساب نهائي','','a'],
+    ['accounts','transferBetweenAccounts','تحويل بين الحسابات','','a'],
+    ['accounts','showAccountStatement','عرض كشف الحساب','','r'],
+    ['accounts','printAccountStatement','طباعة كشف الحساب','export',''],
+    ['accounts','exportAccountStatementCSV','تصدير كشف الحساب CSV','export',''],
+    ['accounts','coaDrillDown','تصفح شجرة الحسابات','','r'],
+    ['accounts','saveAccount','حفظ حساب (نموذج)','','i'],
+
+    ['reports','openReportDetail','فتح تفاصيل التقرير','','r'],
+    ['reports','closeReportDetail','إغلاق تفاصيل التقرير','','r'],
+    ['reports','applyDetailDate','تطبيق تاريخ التقرير','','r'],
+    ['reports','rerenderCurrentReport','إعادة عرض التقرير','','r'],
+    ['reports','renderAuditLog','عرض سجل التدقيق','','r'],
+    ['reports','renderCashFlow','عرض التدفق النقدي','','r'],
+    ['reports','renderAgeingReport','تقرير الأعمار','','r'],
+    ['reports','renderComparison','تقرير المقارنة','','r'],
+    ['reports','renderRepairCenter','مركز الإصلاح','','r'],
+    ['reports','renderChartOfAccounts','عرض شجرة الحسابات','','r'],
+    ['reports','filterSHCIssues','تصفية ملاحظات الفحص','','r'],
+    ['reports','filterSHCModule','تصفية حسب الموديول','','r'],
+    ['reports','previewRepair','معاينة الإصلاح','','r'],
+    ['reports','openRepairTarget','فتح هدف الإصلاح','','r'],
+    ['reports','exportCurrentReportCSV','تصدير التقرير الحالي CSV','export',''],
+    ['reports','printCurrentReport','طباعة التقرير الحالي','export',''],
+    ['reports','exportDailySummaryCSV','تصدير الملخص اليومي CSV','export',''],
+    ['reports','printDailySummary','طباعة الملخص اليومي','export',''],
+    ['reports','exportGeneralStatementCSV','تصدير الكشف العام CSV','export',''],
+    ['reports','printGeneralStatement','طباعة الكشف العام','export',''],
+    ['reports','exportPnlCSV','تصدير قائمة الدخل CSV','export',''],
+    ['reports','exportProductProfitCSV','تصدير أرباح الأصناف CSV','export',''],
+    ['reports','exportStockMovementsCSV','تصدير حركات المخزون CSV','export',''],
+    ['reports','exportChartOfAccountsCSV','تصدير شجرة الحسابات CSV','export',''],
+    ['reports','printChartOfAccounts','طباعة شجرة الحسابات','export',''],
+    ['reports','exportCashFlowExcel','تصدير التدفق النقدي Excel','export',''],
+    ['reports','exportCommissionsCSV','تصدير العمولات CSV','export',''],
+    ['reports','exportAuditLogCSV','تصدير سجل التدقيق CSV','export',''],
+    ['reports','createCommissionPayoutOrder','إنشاء أمر صرف عمولات','','a'],
+    ['reports','payoutCommission','صرف عمولة','','a'],
+    ['reports','printPayoutOrder','طباعة أمر صرف العمولات','export',''],
+    ['reports','reconcileAllStock','تسوية كل المخزون','','a'],
+    ['reports','repairAllSafe','إصلاح آمن شامل','','a'],
+    ['reports','runSHCScan','تشغيل فحص سلامة','','r'],
+    ['reports','cleanOrphanAuditEntries','تنظيف سجلات تدقيق يتيمة','','a'],
+    ['reports','cleanOrphanStockMovements','تنظيف حركات مخزون يتيمة','','a'],
+    ['reports','esPrintReport','طباعة التقرير','export',''],
+    ['reports','esExportReportCsv','تصدير التقرير CSV','export',''],
+    ['reports','esShowTrialBalanceReport','عرض ميزان المراجعة','','r'],
+    ['reports','showTbUnexplainedReason','بيان الفروق غير المفسّرة','','r'],
+    ['reports','esExportBankCsv','تصدير المطابقة البنكية CSV','export',''],
+
+    ['settings','renderDiagnostics','عرض التشخيص','','r'],
+    ['settings','clearErrorLog','مسح سجل الأخطاء','','a'],
+    ['settings','copyDiagnostics','نسخ التشخيص','','a'],
+    ['settings','createBackup','إنشاء نسخة احتياطية','',''],
+    ['settings','esCreateBackupNow','إنشاء نسخة احتياطية سريعة','',''],
+    ['settings','esRestoreLatestBackupUI','استعادة آخر نسخة احتياطية','','a'],
+    ['settings','renderBackupsList','عرض النسخ الاحتياطية','','r'],
+    ['settings','openRecycleBin','فتح سلة المحذوفات','','r'],
+    ['settings','renderRecycleBinCount','عرض عدّاد السلة','','r'],
+    ['settings','restoreFromRecycleBin','استعادة من سلة المحذوفات','','a'],
+    ['settings','purgeRecycleBinEntry','حذف نهائي من السلة','','a'],
+    ['settings','purgeExpiredRecycleBin','تطهير السلة المنتهية','','a'],
+    ['settings','deleteBackup','حذف نسخة احتياطية','','a'],
+    ['settings','restoreBackup','استعادة نسخة احتياطية','','a'],
+    ['settings','setPeriodLock','تعيين قفل فترة','','a'],
+    ['settings','updatePeriodLockStatus','عرض حالة قفل الفترة','','r'],
+    ['settings','setColorTheme','اختيار لون الواجهة','','r'],
+    ['settings','setThemeMode','اختيار الوضع الفاتح/الداكن','','r'],
+    ['settings','toggleRecurringForm','فتح نموذج متكرر','','r'],
+    ['settings','cancelRecurringEdit','إلغاء تعديل متكرر','','r'],
+    ['settings','editRecurring','تعديل مصروف متكرر','','a'],
+    ['settings','deleteRecurring','حذف مصروف متكرر','','a'],
+    ['settings','addExpenseCategory','إضافة فئة مصروف','',''],
+    ['settings','removeExpenseCategory','حذف فئة مصروف','','a'],
+    ['settings','addIncomeCategory','إضافة فئة إيراد','',''],
+    ['settings','removeIncomeCategory','حذف فئة إيراد','','a'],
+    ['settings','esSetCompanyName','تعديل ترويسة الشركة','','a'],
+    ['settings','logoutEmployee','تبديل الجلسة','','r'],
+    ['settings','openEmployeeLogin','تسجيل دخول موظف','','a'],
+    ['settings','__syncNow','مزامنة الآن','','a'],
+    ['settings','__syncNewCode','إنشاء كود جهاز جديد','','a'],
+    ['settings','__syncOpenDashboard','فتح لوحة المزامنة','','a'],
+    ['settings','__syncPair','ربط جهاز المزامنة','','a'],
+    ['settings','__syncUnpair','فصل جهاز المزامنة','','a'],
+    ['settings','esReadBankFile','قراءة كشف بنكي CSV','','a'],
+    ['settings','__esBankRun','تحليل الكشف البنكي','','a'],
+    ['settings','__openBankReconciliation','فتح المطابقة البنكية','','a'],
+    ['settings','saveRecurring','حفظ مصروف متكرر (نموذج)','','i'],
+    ['settings','resetAll','إعادة تعيين البيانات','','ai'],
+
+    ['admin','renderEmployees','عرض الموظفين','','r'],
+    ['admin','toggleEmployeeForm','فتح نموذج الموظف','','a'],
+    ['admin','cancelEmployeeEdit','إلغاء تعديل الموظف','','r'],
+    ['admin','editEmployee','تعديل موظف','','a'],
+    ['admin','deleteEmployee','حذف موظف','','a'],
+    ['admin','stopScanner','إيقاف مسح الموظفين','','r'],
+    ['admin','toggleEmployeePermission','تبديل صلاحية الموظف','','a'],
+    ['admin','esApprovePayrollStatement','اعتماد كشف العمولات','','a'],
+    ['admin','esPrintApprovedPayrollStatement','طباعة كشف العمولات المعتمد','export','a'],
+    ['admin','saveEmployee','حفظ موظف (نموذج)','','ai']
+  ];
+
+  var BY_ID = {};
+  var LEGACY = {};
+  FUNCS.forEach(function (f) {
+    var fid = f[0] + '.' + f[1];
+    BY_ID[fid] = { module: f[0], func: f[1], label: f[2], legacy: f[3], flags: f[4] || '' };
+    if (f[3]) { if (!LEGACY[f[3]]) LEGACY[f[3]] = []; LEGACY[f[3]].push(fid); }
+  });
+  window.__moduleLegacyMap = LEGACY;
+
+  function esIsAdmin() {
+    try {
+      if (typeof window.esRole === 'function') return window.esRole() === 'admin';
+      return typeof window.isAdminSession === 'function' && window.isAdminSession();
+    } catch (e) { return false; }
+  }
+  function esEmpId() {
+    try {
+      if (typeof currentSession !== 'undefined' && currentSession && currentSession.employeeId != null) {
+        return String(currentSession.employeeId);
+      }
+    } catch (e) { }
+    return '';
+  }
+  function esRoleOf(id) {
+    var role = 'viewer';
+    try {
+      if (typeof employees !== 'undefined' && Array.isArray(employees)) {
+        for (var i = 0; i < employees.length; i += 1) {
+          var e = employees[i];
+          if (e && String(e.id) === String(id)) { role = e.role || 'employee'; break; }
+        }
+      }
+    } catch (e) { }
+    try {
+      if (typeof currentSession !== 'undefined' && currentSession && String(currentSession.employeeId) === String(id)) {
+        role = currentSession.role || role;
+      }
+    } catch (e) { }
+    return role;
+  }
+  function esSeedUse(id) {
+    var role = esRoleOf(id);
+    var legacy = [];
+    try { legacy = JSON.parse(localStorage.getItem('employeePermissions') || '[]') || []; } catch (e) { legacy = []; }
+    var keys = legacy.length ? legacy
+      : ((role === 'collector' || role === 'employee')
+        ? ['collect_payment', 'installment_create', 'sell', 'arabon_create'] : []);
+    var out = [];
+    keys.forEach(function (k) {
+      (LEGACY[k] || []).forEach(function (fid) { if (out.indexOf(fid) < 0) out.push(fid); });
+    });
+    return out;
+  }
+  function esLoadUse(id) {
+    id = String(id || '');
+    if (!id) return [];
+    var key = 'employeeFunctionUse:' + id;
+    try {
+      var raw = localStorage.getItem(key);
+      if (raw != null) {
+        var arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return arr.filter(function (x) { return !!BY_ID[x]; });
+      }
+    } catch (e) { }
+    var seeded = esSeedUse(id);
+    try { localStorage.setItem(key, JSON.stringify(seeded)); } catch (e) { }
+    return seeded;
+  }
+  var useCache = {};
+  function esUseSet() {
+    var id = esEmpId();
+    if (!id) return [];
+    if (!useCache[id]) useCache[id] = esLoadUse(id);
+    return useCache[id];
+  }
+  function esCanUse(module, func) {
+    if (esIsAdmin()) return true;
+    var id = esEmpId();
+    if (!id) return false;
+    var fid = String(module) + '.' + String(func);
+    if (!BY_ID[fid]) return false;
+    return esUseSet().indexOf(fid) !== -1;
+  }
+  function esAnnounce(text) {
+    try {
+      var live = document.getElementById('modulePermissionsLive');
+      if (live) live.textContent = String(text);
+    } catch (e) { }
+  }
+  function esDeny(module, func) {
+    var fid = String(module) + '.' + String(func);
+    var label = (BY_ID[fid] && BY_ID[fid].label) || String(func);
+    var msg = '🔒 لا تملك صلاحية استخدام: ' + label;
+    try { if (typeof window.showToast === 'function') window.showToast(msg, 'error'); } catch (e) { }
+    try {
+      if (typeof window.logAudit === 'function') {
+        window.logAudit('permission:denied', fid, esEmpId(), 'محاولة استخدام وظيفة غير ممنوحة');
+      }
+    } catch (e) { }
+    esAnnounce(msg);
+  }
+  function esGuard(module, func, fn, adminOnly) {
+    if (typeof fn !== 'function') return fn;
+    if (fn.__modulePermGuard) return fn;
+    var guarded = function () {
+      if (adminOnly && !esIsAdmin()) { esDeny(module, func); return; }
+      if (!esCanUse(module, func)) { esDeny(module, func); return; }
+      return fn.apply(this, arguments);
+    };
+    guarded.__modulePermGuard = true;
+    return guarded;
+  }
+  window.esCanUse = esCanUse;
+  window.esGuard = esGuard;
+
+  var wrapped = 0;
+  var missing = [];
+  FUNCS.forEach(function (f) {
+    var flags = f[4] || '';
+    if (flags.indexOf('r') >= 0 || flags.indexOf('i') >= 0) return;
+    var parts = f[1].split('.');
+    var obj = window;
+    for (var i = 0; i < parts.length - 1; i += 1) {
+      obj = obj[parts[i]];
+      if (!obj) break;
+    }
+    if (!obj) { missing.push(f[1]); return; }
+    var key = parts[parts.length - 1];
+    var orig = obj[key];
+    if (typeof orig !== 'function') { missing.push(f[1]); return; }
+    obj[key] = esGuard(f[0], f[1], orig, flags.indexOf('a') >= 0);
+    wrapped += 1;
+  });
+
+  function esText(v) {
+    return String(v == null ? '' : v).replace(/[&<>"]/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c];
+    });
+  }
+  function esAttr(v) { return esText(v).replace(/'/g, '&#39;'); }
+  function el(id) { try { return document.getElementById(id); } catch (e) { return null; } }
+
+  function esSaveUse(emp, set, ref) {
+    var clean = set.filter(function (x) { return !!BY_ID[x]; });
+    try { localStorage.setItem('employeeFunctionUse:' + emp, JSON.stringify(clean)); } catch (e) { }
+    useCache[emp] = clean;
+    try {
+      if (typeof window.logAudit === 'function') {
+        window.logAudit('permission:function_use', String(emp), String(ref || ''), 'تحديث صلاحيات استخدام الوظائف');
+      }
+    } catch (e) { }
+  }
+  function esSelectedEmp() {
+    var sel = el('modulePermEmployee');
+    return sel && sel.value ? String(sel.value) : '';
+  }
+  function esRenderModuleTable() {
+    var box = el('modulePermissions');
+    if (!box) return;
+    if (!esIsAdmin()) {
+      box.innerHTML = '<p style="font-size:0.85rem;color:var(--text-muted);">إعدادات الصلاحيات متاحة للمدير فقط.</p>';
+      return;
+    }
+    var emp = esSelectedEmp();
+    if (!emp) {
+      box.innerHTML = '<p style="font-size:0.85rem;color:var(--text-muted);">اختر موظفاً لعرض وظائف الموديولات.</p>';
+      return;
+    }
+    var use = esLoadUse(emp);
+    var parts = [];
+    MODULES.forEach(function (m) {
+      var list = FUNCS.filter(function (f) { return f[0] === m[0]; });
+      if (!list.length) return;
+      parts.push('<div class="mp-module" data-module="' + esAttr(m[0]) + '">');
+      parts.push('<div class="mp-head"><strong>' + esText(m[1]) + '</strong>'
+        + '<button type="button" class="btn-sm btn-outline" onclick="window.esModuleBulk(&quot;' + esAttr(m[0]) + '&quot;,&quot;grant&quot;)">منح الكل</button>'
+        + '<button type="button" class="btn-sm btn-outline" onclick="window.esModuleBulk(&quot;' + esAttr(m[0]) + '&quot;,&quot;revoke&quot;)">سحب الكل</button>'
+        + '</div>');
+      list.forEach(function (f) {
+        var fid = f[0] + '.' + f[1];
+        var flags = f[4] || '';
+        var ro = flags.indexOf('r') >= 0;
+        var adminOnly = flags.indexOf('a') >= 0;
+        var on = use.indexOf(fid) >= 0;
+        parts.push('<div class="mp-row">');
+        parts.push('<span class="mp-name">' + esText(f[2]) + '</span>');
+        parts.push('<label class="mp-level"><input type="checkbox" checked disabled aria-label="قراءة: '
+          + esAttr(f[2]) + '"> قراءة</label>');
+        if (ro) parts.push('<span class="mp-level">قراءة فقط</span>');
+        else if (adminOnly) parts.push('<span class="mp-level">مدير فقط</span>');
+        else parts.push('<label class="mp-level"><input type="checkbox" data-func="' + esAttr(fid) + '"'
+          + (on ? ' checked' : '')
+          + ' onchange="window.esToggleModuleFunc(this)" aria-label="استخدام: ' + esAttr(f[2]) + '"> استخدام</label>');
+        parts.push('</div>');
+      });
+      parts.push('</div>');
+    });
+    box.innerHTML = parts.join('');
+  }
+  window.renderModulePermissions = function () {
+    var sel = el('modulePermEmployee');
+    if (!sel) return;
+    var prev = sel.value || sel.getAttribute('data-saved') || '';
+    var emps = [];
+    try { if (typeof employees !== 'undefined' && Array.isArray(employees)) emps = employees; } catch (e) { }
+    var opts = ['<option value="">— اختر موظفاً —</option>'];
+    emps.forEach(function (e) {
+      if (!e || String(e.role || 'employee') === 'admin') return;
+      opts.push('<option value="' + esAttr(String(e.id)) + '">' + esText(String(e.name || e.phone || ('موظف ' + e.id))) + '</option>');
+    });
+    sel.innerHTML = opts.join('');
+    if (prev) sel.value = prev;
+    sel.setAttribute('data-saved', sel.value || '');
+    esRenderModuleTable();
+  };
+  window.esSelectModuleEmployee = function () {
+    var sel = el('modulePermEmployee');
+    if (!sel) return;
+    sel.setAttribute('data-saved', sel.value || '');
+    esRenderModuleTable();
+  };
+  window.esToggleModuleFunc = function (cb) {
+    if (!esIsAdmin()) { cb.checked = !cb.checked; esAnnounce('هذه الإعدادات متاحة للمدير فقط'); return; }
+    var emp = esSelectedEmp();
+    var fid = cb && cb.getAttribute ? cb.getAttribute('data-func') : '';
+    var meta = BY_ID[fid];
+    if (!emp || !meta || (meta.flags || '').indexOf('a') >= 0) { if (cb) cb.checked = false; return; }
+    var set = esLoadUse(emp).slice();
+    var idx = set.indexOf(fid);
+    if (cb.checked) { if (idx < 0) set.push(fid); }
+    else if (idx >= 0) set.splice(idx, 1);
+    esSaveUse(emp, set, fid + (cb.checked ? ':grant' : ':revoke'));
+    esAnnounce((cb.checked ? 'تم منح استخدام: ' : 'تم سحب استخدام: ') + BY_ID[fid].label);
+  };
+  window.esModuleBulk = function (module, action) {
+    if (!esIsAdmin()) { esAnnounce('هذه الإعدادات متاحة للمدير فقط'); return; }
+    var emp = esSelectedEmp();
+    if (!emp) return;
+    var ids = FUNCS.filter(function (f) {
+      var flags = f[4] || '';
+      return f[0] === module && flags.indexOf('r') < 0 && flags.indexOf('a') < 0;
+    }).map(function (f) { return f[0] + '.' + f[1]; });
+    var set = esLoadUse(emp).slice();
+    ids.forEach(function (fid) {
+      var idx = set.indexOf(fid);
+      if (action === 'grant' && idx < 0) set.push(fid);
+      if (action === 'revoke' && idx >= 0) set.splice(idx, 1);
+    });
+    esSaveUse(emp, set, module + ':' + action);
+    esRenderModuleTable();
+    esAnnounce((action === 'grant' ? 'تم منح وظائف: ' : 'تم سحب وظائف: ')
+      + (MODULES.filter(function (m) { return m[0] === module; })[0] || [module, module])[1]);
+  };
+
+  window.__modulePermissionsReady = true;
+  window.__modulePerms = {
+    ready: true,
+    allowModuleRead: true,
+    modules: MODULES.length,
+    functions: FUNCS.length,
+    wrapped: wrapped,
+    missing: missing,
+    canUse: esCanUse,
+    ids: FUNCS.map(function (f) { return f[0] + '.' + f[1]; }),
+    adminOnly: FUNCS.filter(function (f) { return (f[4] || '').indexOf('a') >= 0; })
+      .map(function (f) { return f[0] + '.' + f[1]; }),
+    readOnly: FUNCS.filter(function (f) { return (f[4] || '').indexOf('r') >= 0; })
+      .map(function (f) { return f[0] + '.' + f[1]; }),
+    preview: function (empId, module, func) {
+      return esLoadUse(String(empId)).indexOf(String(module) + '.' + String(func)) !== -1;
+    }
+  };
+  try {
+    if (document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+      document.addEventListener('DOMContentLoaded', function () { window.renderModulePermissions(); });
+    } else {
+      window.renderModulePermissions();
+    }
+  } catch (e) { }
+})();
+</script>`;
+
+  let out = input;
+
+  const cardAnchor = [
+    '                <div id="permissionSettings" style="font-size:0.85rem;"></div>',
+    '            </div>'
+  ].join('\n');
+  const card = [
+    '                <div id="permissionSettings" style="font-size:0.85rem;"></div>',
+    '            </div>',
+    '',
+    '            <div class="card" id="modulePermissionsCard">',
+    '                <h3 style="margin:0 0 10px 0; font-size:1rem;">🧩 صلاحيات الموديولات والوظائف</h3>',
+    '                <p style="color:var(--text-muted);font-size:0.82rem;margin-bottom:8px;">القراءة مكفولة لكل المستخدمين في الموديولات الـ11. اختر الموظف ثم امنح/اسحب «الاستخدام» لكل وظيفة على حدة.</p>',
+    '                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px;">',
+    '                    <label for="modulePermEmployee" style="font-weight:600;font-size:0.85rem;">الموظف:</label>',
+    '                    <select id="modulePermEmployee" onchange="window.esSelectModuleEmployee()" style="flex:1;min-width:180px;padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--card-bg);color:var(--text-main);"></select>',
+    '                </div>',
+    '                <div id="modulePermissions" style="font-size:0.85rem;"></div>',
+    '                <div id="modulePermissionsLive" role="status" aria-live="polite"></div>',
+    '            </div>'
+  ].join('\n');
+  out = repOnce(out, cardAnchor, card, 'module permissions card');
+
+  // Reading is now universal: keep every module in the side navigation.
+  out = repOnce(out,
+    "        document.querySelectorAll('.admin-only-nav').forEach(el => { el.style.display = isEmployee ? 'none' : ''; });",
+    "        // module-permissions-v1: navigation is readable for every role; actions are gated individually.",
+    'module nav visibility');
+  out = repOnce(out,
+    "                : '🧑‍💼 الوضع الحالي: <strong>' + esc((currentSession && currentSession.name) || 'مشاهد') + '</strong> (' + roleName + ') — الصلاحيات محددة حسب الدور.';",
+    "                : '🧑‍💼 الوضع الحالي: <strong>' + esc((currentSession && currentSession.name) || 'مشاهد') + '</strong> (' + roleName + ') — كل الموديولات قابلة للتصفح، والوظائف الممنوحة فقط قابلة للتنفيذ.';",
+    'module session status');
+  out = repOnce(out, [
+    '        const current = document.querySelector(\'.page.active-page\');',
+    '        if (isEmployee && current && current.id !== \'dashboard\' && current.id !== \'products\' && current.id !== \'transactions\' && current.id !== \'installments\' && current.id !== \'arabonSales\' && current.id !== \'merchantSales\' && current.id !== \'partners\' && current.id !== \'accounts\') {',
+    '            switchPage(\'dashboard\');',
+    '        }'
+  ].join('\n'), [
+    '        // module-permissions-v1: all eleven modules stay browsable for employees.',
+    '        const current = document.querySelector(\'.page.active-page\');',
+    '        if (isEmployee && current && !current.id) switchPage(\'dashboard\');'
+  ].join('\n'), 'module apply redirect');
+  out = repOnce(out, [
+    '    function switchPage(pageId) {',
+    "        const adminOnlyPages = ['reports', 'admin', 'settings'];",
+    '        if (!isAdminSession() && adminOnlyPages.includes(pageId)) {',
+    "            showToast('هذه الصفحة متاحة للمدير فقط', 'error');",
+    "            pageId = 'dashboard';",
+    '        }'
+  ].join('\n'), [
+    '    function switchPage(pageId) {',
+    '        // module-permissions-v1: every module is readable; individual functions are gated.'
+  ].join('\n'), 'module switchPage');
+  out = repOnce(out, [
+    '        renderPermissionSettings();',
+    '        renderRecurring();'
+  ].join('\n'), [
+    '        renderPermissionSettings();',
+    '        if (typeof window.renderModulePermissions === \'function\') window.renderModulePermissions();',
+    '        renderRecurring();'
+  ].join('\n'), 'module render settings');
+
+  // One shared permission source: legacy keys resolve through the function matrix.
+  out = repOnce(out, [
+    '    function hasPermission(action) {',
+    '        const perms = PERMISSIONS[currentRole()] || [];',
+    "        if (perms.includes('*')) return true;",
+    '        if (perms.includes(action)) return true;',
+    "        return perms.some(p => String(p).endsWith('.*') && String(action).startsWith(String(p).slice(0, -1)));",
+    '    }'
+  ].join('\n'), [
+    '    function hasPermission(action) {',
+    '        if (typeof isAdminSession === \'function\' && isAdminSession()) return true;',
+    "        if (action === 'view') return true;",
+    '        try {',
+    '            var map = window.__moduleLegacyMap || {};',
+    '            var ids = map[action] || [];',
+    '            for (var i = 0; i < ids.length; i += 1) {',
+    "                var parts = ids[i].split('.');",
+    "                if (typeof window.esCanUse === 'function' && window.esCanUse(parts[0], parts[1])) return true;",
+    '            }',
+    '        } catch (e) { }',
+    '        // No legacy fallback: a revoked function must stay revoked.',
+    '        return false;',
+    '    }'
+  ].join('\n'), 'module hasPermission');
+  out = repOnce(out, [
+    '  function esCan(perm) {',
+    '    var r = esRole();',
+    "    if (r === 'admin') return true;",
+    "    if (r === 'viewer') return perm === 'view';",
+    "    return ['view', 'collect_payment', 'installment_create', 'sell', 'arabon_create'].indexOf(perm) !== -1;",
+    '  }'
+  ].join('\n'), [
+    '  function esCan(perm) {',
+    '    var r = esRole();',
+    "    if (r === 'admin') return true;",
+    "    if (perm === 'view') return true;",
+    "    var map = (typeof window !== 'undefined' && window.__moduleLegacyMap) || {};",
+    "    if (!map[perm] || typeof window.esCanUse !== 'function') {",
+    '      // Matrix not loaded (isolated harness only): keep legacy role defaults.',
+    "      if (r === 'viewer') return perm === 'view';",
+    "      return ['collect_payment', 'installment_create', 'sell', 'arabon_create'].indexOf(perm) !== -1;",
+    '    }',
+    '    try {',
+    '      var ids = map[perm] || [];',
+    '      for (var i = 0; i < ids.length; i += 1) {',
+    "        var parts = ids[i].split('.');",
+    "        if (window.esCanUse(parts[0], parts[1])) return true;",
+    '      }',
+    '    } catch (e) { }',
+    '    // Matrix loaded: a revoked use stays revoked, no role fallback.',
+    '    return false;',
+    '  }'
+  ].join('\n'), 'module esCan');
+
+  const inlineGuards = [
+    ["document.getElementById('productForm').addEventListener('submit', (e) => {\n        e.preventDefault();", 'products', 'saveProduct'],
+    ["document.getElementById('incomeForm').addEventListener('submit', (e) => {\n        e.preventDefault();", 'transactions', 'addIncome'],
+    ["document.getElementById('expenseForm').addEventListener('submit', (e) => {\n        e.preventDefault();", 'transactions', 'addExpense'],
+    ["document.getElementById('employeeForm').addEventListener('submit', async (e) => {\n        e.preventDefault();", 'admin', 'saveEmployee'],
+    ["document.getElementById('recurringForm').addEventListener('submit', (e) => {\n        e.preventDefault();", 'settings', 'saveRecurring'],
+    ["document.getElementById('installmentForm').addEventListener('submit', (e) => {\n        e.preventDefault();", 'installments', 'saveInstallment'],
+    ["document.getElementById('arabonForm').addEventListener('submit', (e) => {\n        e.preventDefault();", 'arabonSales', 'saveArabon'],
+    ["document.getElementById('partnerForm').addEventListener('submit', (e) => {\n        e.preventDefault();", 'partners', 'savePartner'],
+    ["document.getElementById('accountForm').addEventListener('submit', (e) => {\n        e.preventDefault();", 'accounts', 'saveAccount']
+  ];
+  inlineGuards.forEach(function (g) {
+    out = repOnce(out, g[0], g[0] + "\n        if (window.esCanUse && !window.esCanUse('" + g[1] + "','" + g[2] + "')) return;",
+      'module inline guard ' + g[2]);
+  });
+  out = repOnce(out, [
+    "        input.addEventListener('change', (e) => {",
+    '            const file = e.target.files[0];',
+    '            if (!file) return;'
+  ].join('\n'), [
+    "        input.addEventListener('change', (e) => {",
+    '            const file = e.target.files[0];',
+    '            if (!file) return;',
+    "            if (window.esCanUse && !window.esCanUse('products','importProducts')) return;"
+  ].join('\n'), 'module product import guard');
+  out = repOnce(out, [
+    "    document.getElementById('resetAllBtn').addEventListener('click', async () => {",
+    "        let ok1 = await showConfirmModal("
+  ].join('\n'), [
+    "    document.getElementById('resetAllBtn').addEventListener('click', async () => {",
+    "        if (window.esCanUse && !window.esCanUse('settings','resetAll')) return;",
+    "        let ok1 = await showConfirmModal("
+  ].join('\n'), 'module reset guard');
+
+  const headIdx = out.indexOf('</head>');
+  if (headIdx < 0) throw new Error('module permissions head anchor missing');
+  out = out.slice(0, headIdx) + style + '\n' + out.slice(headIdx);
+  const bodyIdx = out.lastIndexOf('</body>');
+  if (bodyIdx < 0) throw new Error('module permissions body anchor missing');
+  return out.slice(0, bodyIdx) + runtime + '\n' + out.slice(bodyIdx);
+}
+
+/* ------------------------------------------------------------------ */
 /* Addition 37: admin-only, audited commission statement approval.      */
 /* The statement is derived from existing commission helpers; approval   */
 /* is appended to the audit log only. No sale, payout, stock or GL row   */
@@ -9453,6 +10184,10 @@ html = injectPayrollStatement(html);
 html = injectDashboardDirection(html);
 html = injectWholeNumberDisplay(html);
 html = injectAccessibility(html);
+
+// Run the permission gate last so it can wrap functions added by every other
+// injected module (theme, payroll approval, sync, bank reconciliation, a11y).
+html = injectModulePermissions(html);
 
 // Keep the generated bundle in LF, matching the Git blobs, even when the
 // source checkout is CRLF or an injected block used CRLF literals.

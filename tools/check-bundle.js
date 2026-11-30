@@ -93,7 +93,15 @@ const markers = {
     && html.includes("onclick=\"setColorTheme('neonLoan')\"")
     && html.includes('Neon Arabic Loan Management Dashboard')
     && html.includes("neonLoan: { light: '#F8FAFC', dark: '#000819' }")
-    && html.includes('window.__neonThemeReady = true')
+    && html.includes('window.__neonThemeReady = true'),
+  modulePermissions: html.includes('<style id="modulePermissionsCss">')
+    && html.includes('/* module-permissions-v1: per-employee function use matrix */')
+    && html.includes('id="modulePermissionsCard"')
+    && html.includes('id="modulePermEmployee"')
+    && html.includes('id="modulePermissionsLive"')
+    && html.includes('window.__modulePermissionsReady = true')
+    && html.includes("'employeeFunctionUse:' + emp")
+    && html.includes('module-permissions-v1: every module is readable')
 };
 Object.keys(markers).forEach(k => {
   console.log(k, markers[k]);

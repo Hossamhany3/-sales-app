@@ -50,6 +50,7 @@ n('tools/es-tb-test.js');
 n('tools/ui-responsive-test.js');
 n('tools/accessibility-test.js');
 n('tools/payroll-theme-test.js');
+n('tools/module-permissions-test.js');
 n('tools/dashboard-direction-test.js');
 n('tools/whole-number-display-test.js');
 n('tools/report-account-display-test.js');
