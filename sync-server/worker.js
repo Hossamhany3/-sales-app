@@ -34,12 +34,174 @@ const RATE = {
   createMax: 5
 };
 
+/* ---------------- security limits ---------------- */
+// كود الاقتران صالح 30 دقيقة ويُستهلك بعد أول جهاز ينضم.
+const PAIR_CODE_TTL_MS = 30 * 60 * 1000;
+// الجهاز غير النشط كل هذه المدة يُطرد ويحتاج كود اقتران جديداً.
+const TOKEN_IDLE_MS = 180 * 24 * 60 * 60 * 1000;
+// حدود التخزين لكل مساحة عمل (حماية من استنزاف D1).
+const MAX_OPS_PER_WORKSPACE = 250000;
+const MAX_OP_PAYLOAD = 500000;
+const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
+// تقليم العمليات: عند تجاوز الحد اللين نحذف الأقدم ونُبقي آخر OPS_KEEP.
+// لا يُحذف أي op لا يغطيه Snapshot أحدث منه (منع فقدان قابل للاسترجاع).
+const DEFAULT_OPS_SOFT_LIMIT = 200000;
+const DEFAULT_OPS_KEEP = 150000;
+
+function opsSoftLimit(env) {
+  const n = Number(env && env.OPS_SOFT_LIMIT);
+  return isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_OPS_SOFT_LIMIT;
+}
+
+function opsKeep(env) {
+  const soft = opsSoftLimit(env);
+  const n = Number(env && env.OPS_KEEP);
+  const keep = isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_OPS_KEEP;
+  return Math.max(1, Math.min(keep, soft - 1));
+}
+
+// لا نقبل تواريخ من المستقبل (كانت تسمح بتثبيت سجل إلى الأبد).
+const MAX_TS_SKEW_MS = 5 * 60 * 1000;
+
+// المخازن التي يحق للعضو (غير المدير) الكتابة فيها.
+const MEMBER_WRITABLE_STORES = new Set([
+  'products', 'merchants', 'installments',
+  'transactions', 'merchantSales', 'merchantPayments', 'merchantPurchases',
+  'merchantPaymentsOut', 'stockMovements', 'arabonSales'
+]);
+
+// حقول مشتركة مسموحة لكل مخزن.
+const COMMON_MEMBER_FIELDS = ['id', 'createdAt', 'updatedAt', 'notes'];
+
+// الحقول المسموحة لكل مخزن للعضو (أي حقل خارج القائمة لا يُخزَّن).
+const MEMBER_STORE_FIELDS = {
+  products: [
+    'name', 'barcode', 'sku', 'code', 'category', 'unit', 'sellPrice', 'costPrice',
+    'price', 'cost', 'stock', 'quantity', 'minStock', 'minQuantity', 'expenses',
+    'archived', 'description', 'image', 'imageUrl', 'tax', 'taxRate', 'supplierId',
+    'expiry', 'expiryDate', 'openingStock', 'warehouse', 'active', 'imei', 'deviceName'
+  ],
+  merchants: [
+    'name', 'phone', 'phone2', 'address', 'email', 'type', 'category',
+    'openingBalance', 'creditLimit', 'taxNumber', 'archived', 'tags', 'whatsapp'
+  ],
+  installments: [
+    'contractNo', 'merchantId', 'customerId', 'productId', 'deviceName', 'productName',
+    'purchasePrice', 'paidUpfront', 'unitCost', 'totalAmount', 'downPayment',
+    'paidAmount', 'remainingBalance', 'totalAfterInterest', 'interestRate',
+    'interestAmount', 'numInstallments', 'monthlyAmount', 'firstDueDate',
+    'startDate', 'schedule', 'payments', 'agreements', 'status', 'isPaid',
+    'discount', 'date', 'employeeId', 'saleId', 'transactionId',
+    'lastPaymentDate', 'penalty', 'graceDays'
+  ],
+  transactions: [
+    'type', 'subType', 'amount', 'accountId', 'productId', 'productName',
+    'merchantId', 'merchantName', 'employeeId', 'employeeName', 'category',
+    'discount', 'tax', 'total', 'subtotal', 'sourceType', 'sourceId',
+    'operationType', 'date', 'instId', 'installmentId', 'arabonId', 'partnerId',
+    'toAccountId', 'fromAccountId', 'paymentSeq', 'slotIndex', 'receiptNo',
+    'reversalOf', 'unitCost', 'cost', 'costPrice', 'price', 'unitPrice',
+    'quantity', 'ref', 'reference', 'paid', 'paidAmount', 'remaining',
+    'paymentMethod', 'method', 'checkNumber', 'bankName', 'dueDate', 'status',
+    'currency', 'exchangeRate', 'transId', 'journalEntryId', 'description'
+  ],
+  stockMovements: [
+    'productId', 'productName', 'type', 'qty', 'quantity', 'ref', 'sourceType',
+    'sourceId', 'date', 'unitCost', 'cost', 'reason', 'reference', 'employeeId',
+    'warehouse', 'balanceAfter'
+  ],
+  arabonSales: [
+    'merchantId', 'customerId', 'productId', 'deviceName', 'productName', 'unitCost',
+    'sellPrice', 'depositAmount', 'remainingAmount', 'remainingPaymentMethod',
+    'accountId', 'dueDate', 'interestRate', 'numInstallments', 'monthlyAmount',
+    'firstDueDate', 'schedule', 'isPaid', 'remainingBalance', 'date', 'amount',
+    'deposit', 'total', 'status', 'convertedToSale', 'transactionId', 'employeeId',
+    'refunded', 'refundAmount', 'sourceType', 'sourceId'
+  ],
+  merchantSales: [
+    'merchantId', 'merchantName', 'productId', 'productName', 'quantity', 'qty',
+    'price', 'unitPrice', 'costPrice', 'unitCost', 'total', 'discount', 'date',
+    'status', 'paid', 'paidAmount', 'remaining', 'employeeId', 'transactionId',
+    'transactionIds', 'commission', 'invoiceNo', 'deliveryDate', 'sourceType', 'sourceId'
+  ],
+  merchantPayments: [
+    'merchantId', 'merchantName', 'amount', 'date', 'method', 'paymentMethod',
+    'ref', 'transactionId', 'transactionIds', 'employeeId', 'accountId', 'status',
+    'description', 'invoiceNo', 'cashAmount', 'bankAmount', 'sourceType', 'sourceId'
+  ],
+  merchantPurchases: [
+    'merchantId', 'merchantName', 'productId', 'productName', 'quantity', 'qty',
+    'costPrice', 'unitCost', 'total', 'amount', 'discount', 'date', 'method',
+    'paymentMethod', 'ref', 'transactionId', 'transactionIds', 'employeeId',
+    'accountId', 'status', 'description', 'invoiceNo', 'items', 'price',
+    'sourceType', 'sourceId'
+  ],
+  merchantPaymentsOut: [
+    'merchantId', 'merchantName', 'amount', 'date', 'method', 'paymentMethod',
+    'ref', 'transactionId', 'transactionIds', 'employeeId', 'accountId', 'status',
+    'description', 'invoiceNo', 'cashAmount', 'bankAmount', 'sourceType', 'sourceId'
+  ]
+};
+
+const MEMBER_FIELD_SETS = {};
+function memberFieldsFor(store) {
+  if (!MEMBER_FIELD_SETS[store]) {
+    const list = COMMON_MEMBER_FIELDS.concat(MEMBER_STORE_FIELDS[store] || []);
+    MEMBER_FIELD_SETS[store] = new Set(list);
+  }
+  return MEMBER_FIELD_SETS[store];
+}
+
+// يجلب مالك كل سجل (من أنشأه) — استعلام واحد لكل حزمة من 40 زوجاً (حد D1 للمعاملات).
+async function loadRecordOwners(env, workspaceId, pairs) {
+  const owners = {};
+  if (!pairs.length) return owners;
+  for (let start = 0; start < pairs.length; start += 40) {
+    const chunk = pairs.slice(start, start + 40);
+    const params = [workspaceId];
+    const conds = [];
+    for (const pair of chunk) {
+      params.push(pair.store, pair.entityId);
+      conds.push('(store = ?' + (params.length - 1) + ' AND entity_id = ?' + params.length + ')');
+    }
+    const sql = 'SELECT store, entity_id, created_by_role FROM record_owner WHERE workspace_id = ?1 AND (' + conds.join(' OR ') + ')';
+    const { results } = await env.DB.prepare(sql).bind(...params).all();
+    for (const row of results || []) {
+      owners[row.store + '\u0000' + row.entity_id] = row.created_by_role;
+    }
+  }
+  return owners;
+}
+
+function clampTs(value) {
+  const t = Date.parse(String(value == null ? '' : value));
+  const now = Date.now();
+  if (!isFinite(t)) return new Date(now).toISOString();
+  const floor = Date.parse('2020-01-01T00:00:00Z');
+  return new Date(Math.min(Math.max(t, floor), now + MAX_TS_SKEW_MS)).toISOString();
+}
+
+function cleanDeviceName(value) {
+  const text = String(value == null ? '' : value)
+    .replace(/[<>&"'`\\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  return text || 'جهاز';
+}
+
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
 function clientIp(request) {
-  const h = request.headers;
-  const direct = h.get('cf-connecting-ip');
+  // cf-connecting-ip only: x-forwarded-for is client-controlled and would let an
+  // attacker bypass every pairing rate limit by rotating a spoofed header.
+  const direct = request.headers.get('cf-connecting-ip');
   if (direct) return direct.trim();
-  const fwd = (h.get('x-forwarded-for') || '').split(',')[0];
-  return (fwd || 'unknown').trim();
+  return 'untrusted';
 }
 
 async function ipHashFor(request) {
@@ -103,7 +265,9 @@ function safeParse(value) {
 }
 
 function randomPairCode() {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return String(100000 + (buf[0] % 900000));
 }
 
 function bearer(request) {
@@ -117,38 +281,53 @@ async function deviceFor(request, env) {
   if (!token) return null;
   const hash = await sha256Hex(token);
   const row = await env.DB.prepare(
-    'SELECT id, workspace_id, role, name FROM devices WHERE token_hash = ?1'
+    'SELECT id, workspace_id, role, name, created_at, last_seen FROM devices WHERE token_hash = ?1'
   ).bind(hash).first();
   if (!row) return null;
+  // انتهاء صلاحية الجهاز الخامل: التوكن لم يعد صالحاً بعد هذه المدة.
+  const idleRef = row.last_seen || row.created_at;
+  const idleAge = Date.now() - new Date(idleRef).getTime();
+  if (isFinite(idleAge) && idleAge > TOKEN_IDLE_MS) return null;
   const stale = new Date(Date.now() - 60 * 60 * 1000).toISOString();
   await env.DB.prepare('UPDATE devices SET last_seen = ?1 WHERE id = ?2 AND (last_seen IS NULL OR last_seen < ?3)')
     .bind(nowIso(), row.id, stale).run().catch(() => {});
   return { id: row.id, workspaceId: row.workspace_id, role: row.role || 'member', name: row.name || '' };
 }
 
+function ownOrigin(request) {
+  try { return new URL(request.url).origin.replace(/\/$/, ''); } catch (e) { return ''; }
+}
+
 function originAllowed(request, env) {
   const origin = request.headers.get('origin');
-  if (!origin) return true;
+  if (!origin) return true; // التطبيقات الأصلية لا ترسل Origin
+  const normalized = origin.replace(/\/$/, '');
+  // نفس أصل العامل (لوحة التحكم والصفحات المخدومة منه) مسموح دائماً.
+  const own = ownOrigin(request);
+  if (own && normalized === own) return true;
   const allowed = (env.APP_ORIGIN || '').replace(/\/$/, '');
-  if (!allowed) return true;
-  if (origin.replace(/\/$/, '') === allowed) return true;
+  if (allowed && normalized === allowed) return true;
   try {
-    const url = new URL(origin);
+    const url = new URL(normalized);
     if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return true;
   } catch (e) { /* ignore */ }
+  // بدون APP_ORIGIN لم يعد يُقبل أي أصل عشوائي.
   return false;
 }
 
-function corsHeaders(request) {
-  const origin = request.headers.get('origin') || '*';
-  return {
-    'access-control-allow-origin': origin,
+function corsHeaders(request, env) {
+  const origin = request.headers.get('origin') || '';
+  const base = {
     'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
     'access-control-allow-headers': 'content-type, authorization',
     'access-control-allow-private-network': 'true',
     'access-control-max-age': '86400',
     'vary': 'origin'
   };
+  // لا نعكس أي أصل عشوائي: فقط الأصل المسموح (أو طلب بلا Origin من تطبيق أصلي).
+  if (!origin) base['access-control-allow-origin'] = '*';
+  else if (originAllowed(request, env)) base['access-control-allow-origin'] = origin;
+  return base;
 }
 
 async function readJson(request) {
@@ -165,21 +344,88 @@ async function cursorFor(env, workspaceId) {
   return row && row.cursor ? Number(row.cursor) : 0;
 }
 
+/* ---------------- pruning ---------------- */
+async function opsCountFor(env, workspaceId) {
+  const row = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM ops WHERE workspace_id = ?1'
+  ).bind(workspaceId).first();
+  return row ? Number(row.n) || 0 : 0;
+}
+
+// أعلى seq تم تقليمه لهذه المساحة (0 = لا تقليم).
+async function prunedThroughFor(env, workspaceId) {
+  const row = await env.DB.prepare(
+    'SELECT pruned_through FROM workspace_prune WHERE workspace_id = ?1'
+  ).bind(workspaceId).first();
+  return row && row.pruned_through ? Number(row.pruned_through) : 0;
+}
+
+// يحذف أقدم العمليات فقط إذا وُجد Snapshot يغطيها زمنياً.
+// يعيد { pruned, through } أو سبب عدم التقليم.
+async function maybePruneOps(env, workspaceId) {
+  const soft = opsSoftLimit(env);
+  const keep = opsKeep(env);
+  const countRow = await env.DB.prepare(
+    'SELECT COUNT(*) AS n FROM ops WHERE workspace_id = ?1'
+  ).bind(workspaceId).first();
+  const count = countRow ? Number(countRow.n) : 0;
+  if (count <= soft) return { pruned: 0, reason: 'below_limit' };
+
+  // لا تقليم بلا نسخة كاملة: العمليات المحذوفة يجب أن تكون قابلة للاستعادة.
+  const snap = await env.DB.prepare(
+    'SELECT id, ts FROM snapshots WHERE workspace_id = ?1 ORDER BY ts DESC LIMIT 1'
+  ).bind(workspaceId).first();
+  if (!snap || !snap.ts) return { pruned: 0, reason: 'no_snapshot' };
+
+  const offset = Math.max(0, count - keep);
+  const cutRow = await env.DB.prepare(
+    'SELECT seq FROM ops WHERE workspace_id = ?1 ORDER BY seq ASC LIMIT 1 OFFSET ?2'
+  ).bind(workspaceId, offset).first();
+  if (!cutRow) return { pruned: 0, reason: 'no_cutoff' };
+  const cutSeq = Number(cutRow.seq) || 0;
+  if (!cutSeq) return { pruned: 0, reason: 'no_cutoff' };
+
+  // نلتزم بتغطية النسخة: لا نحذف عملية أحدث من أحدث Snapshot.
+  const span = await env.DB.prepare(
+    'SELECT COUNT(*) AS n, COALESCE(MAX(seq), 0) AS max_seq FROM ops WHERE workspace_id = ?1 AND seq < ?2 AND ts <= ?3'
+  ).bind(workspaceId, cutSeq, snap.ts).first();
+  const n = span ? Number(span.n) : 0;
+  if (!n) return { pruned: 0, reason: 'snapshot_too_old' };
+  const through = Number(span.max_seq) || 0;
+  if (!through) return { pruned: 0, reason: 'no_cutoff' };
+
+  await env.DB.prepare(
+    'DELETE FROM ops WHERE workspace_id = ?1 AND seq <= ?2 AND ts <= ?3'
+  ).bind(workspaceId, through, snap.ts).run();
+
+  await env.DB.prepare(
+    'INSERT INTO workspace_prune (workspace_id, pruned_through, pruned_at, deleted_ops, snapshot_id) VALUES (?1, ?2, ?3, ?4, ?5) ' +
+    'ON CONFLICT(workspace_id) DO UPDATE SET ' +
+    'pruned_through = MAX(workspace_prune.pruned_through, excluded.pruned_through), ' +
+    'pruned_at = excluded.pruned_at, ' +
+    'deleted_ops = workspace_prune.deleted_ops + excluded.deleted_ops, ' +
+    'snapshot_id = excluded.snapshot_id'
+  ).bind(workspaceId, through, nowIso(), n, snap.id || null).run();
+
+  return { pruned: n, through };
+}
+
 /* ---------------- pair ---------------- */
 async function handlePair(request, env) {
   if (!originAllowed(request, env)) return json({ error: 'origin' }, 403);
   const body = await readJson(request);
   if (!body) return json({ error: 'bad_json' }, 400);
 
-  const deviceName = String(body.deviceName || 'جهاز').slice(0, 60);
+  // اسم الجهاز يُنقّى من أي وسوم/اقتباسات: يُعرض في لوحة التحكم.
+  const deviceName = cleanDeviceName(body.deviceName);
   const platform = String(body.platform || '').slice(0, 20);
   const code = String(body.code || '').replace(/\D/g, '');
-  const requestedRole = String(body.role || '').slice(0, 20);
 
   const ipHash = await ipHashFor(request);
   let workspaceId = '';
   let pairCode = '';
   let role = 'member';
+  let consumedCode = null;
 
   if (!code) {
     const createRate = await pairRateStatus(env, ipHash, '', 'create');
@@ -189,7 +435,7 @@ async function handlePair(request, env) {
     for (let attempt = 0; attempt < 5 && !created; attempt++) {
       pairCode = randomPairCode();
       try {
-        await env.DB.prepare('INSERT INTO workspaces (id, pair_code, created_at) VALUES (?1, ?2, ?3)')
+        await env.DB.prepare('INSERT INTO workspaces (id, pair_code, created_at, pair_code_at, pair_code_used) VALUES (?1, ?2, ?3, ?3, 0)')
           .bind(workspaceId, pairCode, nowIso()).run();
         created = true;
       } catch (e) { /* retry */ }
@@ -198,21 +444,29 @@ async function handlePair(request, env) {
     await recordPairAttempt(env, ipHash, workspaceId, 'create', true);
     role = 'admin'; // workspace creator is admin
   } else {
-    const ws = await env.DB.prepare('SELECT id, created_at FROM workspaces WHERE pair_code = ?1').bind(code).first();
+    const ws = await env.DB.prepare(
+      'SELECT id, created_at, pair_code_at, pair_code_used FROM workspaces WHERE pair_code = ?1'
+    ).bind(code).first();
     const joinRate = await pairRateStatus(env, ipHash, ws ? ws.id : '', 'join');
     if (joinRate.blocked) return rateLimited(joinRate.retryAfter);
     if (!ws) {
       await recordPairAttempt(env, ipHash, '', 'join', false);
       return json({ error: 'invalid_code' }, 404);
     }
-    const ageMs = Date.now() - new Date(ws.created_at).getTime();
-    if (ageMs > 24 * 60 * 60 * 1000) {
+    // الكود يُستخدم مرة واحدة فقط.
+    if (Number(ws.pair_code_used) === 1) {
       await recordPairAttempt(env, ipHash, ws.id, 'join', false);
-      return json({ error: 'expired_code' }, 410);
+      return json({ error: 'code_used', ttlMinutes: Math.round(PAIR_CODE_TTL_MS / 60000) }, 410);
+    }
+    const issuedAt = ws.pair_code_at || ws.created_at;
+    const ageMs = Date.now() - new Date(issuedAt).getTime();
+    if (!isFinite(ageMs) || ageMs < 0 || ageMs > PAIR_CODE_TTL_MS) {
+      await recordPairAttempt(env, ipHash, ws.id, 'join', false);
+      return json({ error: 'expired_code', ttlMinutes: Math.round(PAIR_CODE_TTL_MS / 60000) }, 410);
     }
     workspaceId = ws.id;
-    role = requestedRole === 'admin' ? 'member' : 'member'; // joining via code is member; admin promotion is explicit
-    await recordPairAttempt(env, ipHash, ws.id, 'join', true);
+    role = 'member'; // joining via code is member; admin promotion is explicit
+    consumedCode = ws.id;
   }
 
   const deviceId = crypto.randomUUID();
@@ -220,6 +474,11 @@ async function handlePair(request, env) {
   await env.DB.prepare(
     'INSERT INTO devices (id, workspace_id, name, platform, role, token_hash, created_at, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)'
   ).bind(deviceId, workspaceId, deviceName, platform, role, await sha256Hex(token), nowIso(), nowIso()).run();
+
+  // استهلاك الكود بعد نجاح إضافة الجهاز (فشل الإدخال لا يُهدر الكود).
+  if (consumedCode) {
+    await env.DB.prepare('UPDATE workspaces SET pair_code_used = 1 WHERE id = ?1').bind(consumedCode).run();
+  }
 
   return json({ workspaceId, deviceId, token, pairCode: pairCode || null, role });
 }
@@ -230,9 +489,14 @@ async function handleNewCode(request, env) {
   if (!originAllowed(request, env)) return json({ error: 'origin' }, 403);
   if (device.role !== 'admin') return json({ error: 'forbidden' }, 403);
   const code = randomPairCode();
-  await env.DB.prepare('UPDATE workspaces SET pair_code = ?1, created_at = ?2 WHERE id = ?3')
-    .bind(code, nowIso(), device.workspaceId).run();
-  return json({ pairCode: code });
+  const issuedAt = nowIso();
+  await env.DB.prepare('UPDATE workspaces SET pair_code = ?1, pair_code_at = ?2, pair_code_used = 0 WHERE id = ?3')
+    .bind(code, issuedAt, device.workspaceId).run();
+  return json({
+    pairCode: code,
+    expiresAt: new Date(Date.now() + PAIR_CODE_TTL_MS).toISOString(),
+    ttlMinutes: Math.round(PAIR_CODE_TTL_MS / 60000)
+  });
 }
 
 /* ---------------- ops ---------------- */
@@ -243,36 +507,124 @@ async function handlePush(request, env) {
   const body = await readJson(request);
   if (!body) return json({ error: 'bad_json' }, 400);
   const ops = Array.isArray(body.ops) ? body.ops.slice(0, 500) : [];
-  if (!ops.length) return json({ accepted: 0, cursor: await cursorFor(env, device.workspaceId) });
+  if (!ops.length) return json({ accepted: 0, rejected: [], cursor: await cursorFor(env, device.workspaceId) });
 
+  // حماية من استنزاف التخزين: تقليم الأقدم عند الحد اللين ثم حد أقصى صارم.
+  const soft = opsSoftLimit(env);
+  let countNow = await opsCountFor(env, device.workspaceId);
+  let pruned = 0;
+  let prunedThrough = 0;
+  if (countNow >= soft) {
+    try {
+      const p = await maybePruneOps(env, device.workspaceId);
+      pruned = p && p.pruned ? p.pruned : 0;
+      prunedThrough = p && p.through ? p.through : 0;
+      if (pruned) countNow = await opsCountFor(env, device.workspaceId);
+    } catch (e) { /* pruning must never fail the push */ }
+  }
+  if (countNow >= MAX_OPS_PER_WORKSPACE) {
+    return json({ error: 'workspace_full', limit: MAX_OPS_PER_WORKSPACE }, 507);
+  }
+
+  const isAdmin = device.role === 'admin';
   const stmt = env.DB.prepare(
     'INSERT OR IGNORE INTO ops (op_id, workspace_id, device_id, device_role, ts, store, entity_id, kind, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)'
   );
-  const batch = [];
+  const candidates = [];
+  const rejected = [];
+  const strippedReport = [];
   for (const op of ops) {
+    if (!op || typeof op !== 'object') continue;
     const opId = String(op.opId || '').slice(0, 120);
     const store = String(op.store || '').slice(0, 60);
+    const kind = String(op.kind || 'upsert').slice(0, 20);
     if (!opId || !store) continue;
-    const payload = op.payload == null ? null : JSON.stringify(op.payload);
-    if (payload && payload.length > 500000) return json({ error: 'payload_too_large', opId }, 413);
-    batch.push(stmt.bind(
-      opId,
-      device.workspaceId,
-      device.id,
-      device.role || 'member',
-      String(op.ts || nowIso()).slice(0, 40),
-      store,
-      String(op.entityId == null ? '' : op.entityId).slice(0, 120),
-      String(op.kind || 'upsert').slice(0, 20),
-      payload
-    ));
+    const entityId = String(op.entityId == null ? '' : op.entityId).slice(0, 120);
+
+    // فصل الصلاحيات: العضو لا يعدّل مخازن الإدارة ولا يحذف سجلات مالية.
+    if (!isAdmin) {
+      if (kind !== 'upsert' && kind !== 'delete') { rejected.push({ opId, reason: 'unsupported_kind' }); continue; }
+      if (!MEMBER_WRITABLE_STORES.has(store)) { rejected.push({ opId, reason: 'forbidden_store', store }); continue; }
+      // الحذف قرار إداري: عضو مخترق لا يستطيع محو بيانات المساحة.
+      if (kind === 'delete') { rejected.push({ opId, reason: 'admin_only_delete', store }); continue; }
+    }
+
+    let payload = null;
+    if (kind !== 'delete' && op.payload != null) {
+      if (typeof op.payload !== 'object' || Array.isArray(op.payload)) { rejected.push({ opId, reason: 'bad_payload' }); continue; }
+      let row = Object.assign({}, op.payload);
+      if (!isAdmin) {
+        // معرّف السجل يجب أن يطابق المعرّف المعلن.
+        if (row.id == null || String(row.id) !== entityId) { rejected.push({ opId, reason: 'id_mismatch' }); continue; }
+        // حقول هذا المخزن المسموحة فقط هي التي تُخزَّن.
+        const allowed = memberFieldsFor(store);
+        const clean = {};
+        const stripped = [];
+        for (const key of Object.keys(row)) {
+          if (allowed.has(key)) clean[key] = row[key];
+          else if (key.indexOf('__') !== 0) stripped.push(key);
+        }
+        if (stripped.length) strippedReport.push({ opId, store, fields: stripped.slice(0, 10) });
+        row = clean;
+      }
+      try { payload = JSON.stringify(row); } catch (e) { rejected.push({ opId, reason: 'bad_payload' }); continue; }
+      if (payload.length > MAX_OP_PAYLOAD) { rejected.push({ opId, reason: 'payload_too_large' }); continue; }
+    }
+
+    candidates.push({ opId, store, kind, ts: clampTs(op.ts), entityId, payload });
+  }
+
+  // العضو لا يعدّل سجلاً أنشأه المدير.
+  if (!isAdmin && candidates.length) {
+    const pairs = [];
+    const seenKeys = new Set();
+    for (const c of candidates) {
+      const key = c.store + '\u0000' + c.entityId;
+      if (c.kind === 'delete' || seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      pairs.push({ store: c.store, entityId: c.entityId });
+    }
+    const owners = await loadRecordOwners(env, device.workspaceId, pairs);
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const c = candidates[i];
+      if (owners[c.store + '\u0000' + c.entityId] === 'admin') {
+        rejected.push({ opId: c.opId, reason: 'admin_record', store: c.store });
+        candidates.splice(i, 1);
+      }
+    }
+  }
+
+  const batch = [];
+  const opSlots = [];
+  const rememberOwner = env.DB.prepare(
+    'INSERT OR IGNORE INTO record_owner (workspace_id, store, entity_id, created_by_role, created_by_device, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
+  );
+  const forgetOwner = env.DB.prepare(
+    'DELETE FROM record_owner WHERE workspace_id = ?1 AND store = ?2 AND entity_id = ?3'
+  );
+  for (const c of candidates) {
+    opSlots.push(batch.length);
+    batch.push(stmt.bind(c.opId, device.workspaceId, device.id, device.role || 'member', c.ts, c.store, c.entityId, c.kind, c.payload));
+    if (c.kind === 'delete') batch.push(forgetOwner.bind(device.workspaceId, c.store, c.entityId));
+    else batch.push(rememberOwner.bind(device.workspaceId, c.store, c.entityId, device.role || 'member', device.id, c.ts));
   }
   let inserted = 0;
   if (batch.length) {
     const results = await env.DB.batch(batch);
-    inserted = (results || []).reduce((sum, r) => sum + ((r && r.meta && r.meta.changes) ? Number(r.meta.changes) : 0), 0);
+    inserted = opSlots.reduce((sum, idx) => {
+      const r = results && results[idx];
+      return sum + ((r && r.meta && r.meta.changes) ? Number(r.meta.changes) : 0);
+    }, 0);
   }
-  return json({ accepted: inserted, cursor: await cursorFor(env, device.workspaceId) });
+  return json({
+    accepted: inserted,
+    rejected: rejected.slice(0, 100),
+    rejectedCount: rejected.length,
+    strippedFields: strippedReport.slice(0, 50),
+    pruned: pruned,
+    prunedThrough: prunedThrough,
+    cursor: await cursorFor(env, device.workspaceId)
+  });
 }
 
 async function handlePull(request, env) {
@@ -281,6 +633,24 @@ async function handlePull(request, env) {
   const url = new URL(request.url);
   const since = Number(url.searchParams.get('since') || 0) || 0;
   const limit = Math.min(Number(url.searchParams.get('limit') || 500) || 500, 1000);
+
+  // إذا قُلّمت عمليات أقدم من مؤشر الجهاز، لا يمكنه الاستمرار من cursor قديم:
+  // نطلب منه استعادة أحدث Snapshot كامل ثم المتابعة من prunedThrough.
+  const prunedThrough = await prunedThroughFor(env, device.workspaceId);
+  if (since < prunedThrough) {
+    const snap = await env.DB.prepare(
+      'SELECT id, ts FROM snapshots WHERE workspace_id = ?1 ORDER BY ts DESC LIMIT 1'
+    ).bind(device.workspaceId).first();
+    return json({
+      resyncRequired: true,
+      prunedThrough: prunedThrough,
+      cursor: prunedThrough,
+      snapshot: snap ? { id: snap.id, ts: snap.ts } : null,
+      deviceId: device.id,
+      ops: []
+    });
+  }
+
   const { results } = await env.DB.prepare(
     'SELECT seq, op_id, device_id, device_role, ts, store, entity_id, kind, payload FROM ops WHERE workspace_id = ?1 AND seq > ?2 ORDER BY seq ASC LIMIT ?3'
   ).bind(device.workspaceId, since, limit).all();
@@ -339,13 +709,15 @@ async function handleSnapshotPush(request, env) {
   const device = await deviceFor(request, env);
   if (!device) return json({ error: 'unauthorized' }, 401);
   if (!originAllowed(request, env)) return json({ error: 'origin' }, 403);
+  // النسخة الكاملة تُعرض في لوحة التحكم: جهاز عضو لا يحق له كتابتها.
+  if (device.role !== 'admin') return json({ error: 'forbidden', reason: 'admin_only' }, 403);
   const body = await readJson(request);
   if (!body) return json({ error: 'bad_json' }, 400);
-  const payload = body.payload == null ? null : JSON.stringify(body.payload);
-  if (!payload) return json({ error: 'missing_payload' }, 400);
-  if (payload.length > 5_000_000) return json({ error: 'payload_too_large' }, 413);
+  if (body.payload == null || typeof body.payload !== 'object') return json({ error: 'missing_payload' }, 400);
+  const payload = JSON.stringify(body.payload);
+  if (payload.length > MAX_SNAPSHOT_BYTES) return json({ error: 'payload_too_large', limit: MAX_SNAPSHOT_BYTES }, 413);
   const id = crypto.randomUUID();
-  const ts = String(body.ts || nowIso()).slice(0, 40);
+  const ts = clampTs(body.ts);
   const kind = String(body.kind || 'full').slice(0, 20);
   await env.DB.prepare(
     'INSERT INTO snapshots (id, workspace_id, device_id, ts, kind, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
@@ -354,7 +726,14 @@ async function handleSnapshotPush(request, env) {
   await env.DB.prepare(
     'DELETE FROM snapshots WHERE workspace_id = ?1 AND id NOT IN (SELECT id FROM snapshots WHERE workspace_id = ?1 ORDER BY ts DESC LIMIT 30)'
   ).bind(device.workspaceId).run().catch(() => {});
-  return json({ ok: true, id, ts });
+  let pruned = 0;
+  let prunedThrough = 0;
+  try {
+    const p = await maybePruneOps(env, device.workspaceId);
+    pruned = p && p.pruned ? p.pruned : 0;
+    prunedThrough = p && p.through ? p.through : 0;
+  } catch (e) { /* pruning must never fail the snapshot */ }
+  return json({ ok: true, id, ts, pruned, prunedThrough });
 }
 
 async function handleSnapshotLatest(request, env) {
@@ -464,8 +843,9 @@ pre{white-space:pre-wrap;word-break:break-word;background:#0b1220;padding:10px;b
     </div>
   </div>
 </div>
-<script>
+<script nonce="__CSP_NONCE__">
 const $=id=>document.getElementById(id);
+function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 const LS={base:'sm_dash_base',token:'sm_dash_token'};
 let state={base:'',token:'',snapshot:null,store:'',selectedId:null};
 function msg(el,t,cls){el.className=cls||'muted';el.textContent=t||''}
@@ -479,20 +859,20 @@ async function api(path,opts={}){
 }
 function storesFromSnapshot(s){if(!s||!s.payload) return []; return Object.keys(s.payload).filter(k=>Array.isArray(s.payload[k])).sort()}
 function summarize(row){for(const k of ['name','title','merchantName','customerName','desc','description','type']){if(row&&row[k]) return String(row[k]).slice(0,60)} return ''}
-function renderStats(info){$('stats').innerHTML=[['الدور',info.role],['الأجهزة',info.devices],['العمليات',info.ops],['Cursor',info.cursor],['آخر Snapshot',info.lastSnapshotAt?new Date(info.lastSnapshotAt).toLocaleString('ar-EG-u-nu-latn'):'—']].map(([k,v])=>\`<div class="stat"><div class="muted">\${k}</div><div class="v">\${v}</div></div>\`).join('')}
+function renderStats(info){$('stats').innerHTML=[['الدور',info.role],['الأجهزة',info.devices],['العمليات',info.ops],['Cursor',info.cursor],['آخر Snapshot',info.lastSnapshotAt?new Date(info.lastSnapshotAt).toLocaleString('ar-EG-u-nu-latn'):'—']].map(([k,v])=>\`<div class="stat"><div class="muted">\${esc(k)}</div><div class="v">\${esc(v)}</div></div>\`).join('')}
 async function refresh(){
   msg($('status'),'جارٍ التحديث...');
   const info=await api('/api/state');
   renderStats(info);
   const dev=await api('/api/devices');
-  $('devicesBody').innerHTML=(dev.devices||[]).map(d=>\`<tr><td>\${d.name||''} \${d.isSelf?'<span class="pill">هذا الجهاز</span>':''}</td><td>\${d.role||''}</td><td>\${d.platform||''}</td><td class="muted">\${d.lastSeen?new Date(d.lastSeen).toLocaleString('ar-EG-u-nu-latn'):''}</td><td>\${(!d.isSelf&&info.role==='admin')?\`<button class="danger" data-del="\${d.id}">حذف</button>\`:''}</td></tr>\`).join('');
+  $('devicesBody').innerHTML=(dev.devices||[]).map(d=>\`<tr><td>\${esc(d.name||'')} \${d.isSelf?'<span class="pill">هذا الجهاز</span>':''}</td><td>\${esc(d.role||'')}</td><td>\${esc(d.platform||'')}</td><td class="muted">\${esc(d.lastSeen?new Date(d.lastSeen).toLocaleString('ar-EG-u-nu-latn'):'')}</td><td>\${(!d.isSelf&&info.role==='admin')?\`<button class="danger" data-del="\${esc(d.id)}">حذف</button>\`:''}</td></tr>\`).join('');
   $('devicesBody').querySelectorAll('[data-del]').forEach(b=>b.onclick=async()=>{if(!confirm('حذف الجهاز؟'))return;await api('/api/devices/'+b.dataset.del,{method:'DELETE'});refresh()});
   msg($('status'),'متصل.','ok'); $('diag').textContent=JSON.stringify(info,null,2);
 }
 async function loadSnapshot(){const r=await api('/api/snapshot/latest'); state.snapshot=r.snapshot; renderStores(); msg($('dataMsg'), state.snapshot?'تم تحميل آخر Snapshot: '+state.snapshot.ts:'لا يوجد Snapshot بعد. ارفع نسخة من التطبيق.');}
-function renderStores(){const stores=storesFromSnapshot(state.snapshot); const sel=$('storeSelect'); sel.innerHTML=stores.map(s=>\`<option value="\${s}">\${s}</option>\`).join(''); if(!stores.includes(state.store)) state.store=stores[0]||''; sel.value=state.store; renderRows();}
+function renderStores(){const stores=storesFromSnapshot(state.snapshot); const sel=$('storeSelect'); sel.innerHTML=stores.map(s=>\`<option value="\${esc(s)}">\${esc(s)}</option>\`).join(''); if(!stores.includes(state.store)) state.store=stores[0]||''; sel.value=state.store; renderRows();}
 function renderRows(){const s=state.store; const q=($('searchInput').value||'').toLowerCase(); const arr=(state.snapshot&&state.snapshot.payload&&state.snapshot.payload[s])||[]; const filtered=arr.filter(r=>!q||JSON.stringify(r).toLowerCase().includes(q)).slice(0,500);
-  $('rowsBody').innerHTML=filtered.map(r=>\`<tr data-id="\${String(r.id)}" style="cursor:pointer"><td>\${r.id}</td><td>\${summarize(r)}</td><td class="muted">\${r.__ts||r.ts||r.date||''}</td></tr>\`).join('');
+  $('rowsBody').innerHTML=filtered.map(r=>\`<tr data-id="\${esc(String(r.id))}" style="cursor:pointer"><td>\${esc(r.id)}</td><td>\${esc(summarize(r))}</td><td class="muted">\${esc(r.__ts||r.ts||r.date||'')}</td></tr>\`).join('');
   $('rowsBody').querySelectorAll('tr[data-id]').forEach(tr=>tr.onclick=()=>{state.selectedId=tr.dataset.id; const row=arr.find(x=>String(x.id)===String(state.selectedId)); $('rowJson').value=row?JSON.stringify(row,null,2):'';});
 }
 async function pushOp(op){await api('/api/ops',{method:'POST',body:JSON.stringify({ops:[op]})});}
@@ -513,7 +893,18 @@ loadCfg(); if(state.token){$('connectBtn').click();}
 </script></body></html>`;
 
 async function handleDashboard(request) {
-  return new Response(DASHBOARD_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+  // nonce لكل طلب: يمنع أي سكربت مُحقون من التنفيذ حتى لو تسللت وسوم HTML.
+  const nonce = randomHex(16);
+  const html = DASHBOARD_HTML.split('__CSP_NONCE__').join(nonce);
+  return new Response(html, {
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-security-policy': "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'unsafe-inline'; connect-src 'self' https:; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer'
+    }
+  });
 }
 
 /* ---------------- schema bootstrap ---------------- */
@@ -522,7 +913,7 @@ function ensureSchema(env) {
   if (schemaReady) return schemaReady;
   schemaReady = (async () => {
     const ddl = [
-      'CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, pair_code TEXT NOT NULL, created_at TEXT NOT NULL)',
+      'CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, pair_code TEXT NOT NULL, created_at TEXT NOT NULL, pair_code_at TEXT, pair_code_used INTEGER NOT NULL DEFAULT 0)',
       'CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, name TEXT NOT NULL, platform TEXT, role TEXT NOT NULL DEFAULT \'member\', token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_seen TEXT)',
       'CREATE INDEX IF NOT EXISTS idx_devices_workspace ON devices(workspace_id)',
       'CREATE TABLE IF NOT EXISTS ops (seq INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT NOT NULL UNIQUE, workspace_id TEXT NOT NULL, device_id TEXT NOT NULL, device_role TEXT NOT NULL DEFAULT \'member\', ts TEXT NOT NULL, store TEXT NOT NULL, entity_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT)',
@@ -532,12 +923,29 @@ function ensureSchema(env) {
       'CREATE INDEX IF NOT EXISTS idx_pair_attempts_ip ON pair_attempts(ip_hash, action, ts)',
       'CREATE INDEX IF NOT EXISTS idx_pair_attempts_ws ON pair_attempts(workspace_id, ts)',
       'CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, device_id TEXT NOT NULL, ts TEXT NOT NULL, kind TEXT NOT NULL DEFAULT \'full\', payload TEXT NOT NULL)',
-      'CREATE INDEX IF NOT EXISTS idx_snapshots_workspace_ts ON snapshots(workspace_id, ts DESC)'
+      'CREATE INDEX IF NOT EXISTS idx_snapshots_workspace_ts ON snapshots(workspace_id, ts DESC)',
+      'CREATE TABLE IF NOT EXISTS record_owner (workspace_id TEXT NOT NULL, store TEXT NOT NULL, entity_id TEXT NOT NULL, created_by_role TEXT NOT NULL, created_by_device TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (workspace_id, store, entity_id))',
+      'CREATE INDEX IF NOT EXISTS idx_ops_workspace_entity ON ops(workspace_id, store, entity_id, seq)',
+      'CREATE TABLE IF NOT EXISTS workspace_prune (workspace_id TEXT PRIMARY KEY, pruned_through INTEGER NOT NULL DEFAULT 0, pruned_at TEXT, deleted_ops INTEGER NOT NULL DEFAULT 0, snapshot_id TEXT)'
     ];
     for (const sql of ddl) await env.DB.prepare(sql).run();
     // lightweight migrations for existing DBs
     try { await env.DB.prepare("ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'member'").run(); } catch (e) {}
+    try { await env.DB.prepare('ALTER TABLE workspaces ADD COLUMN pair_code_at TEXT').run(); } catch (e) {}
+    try { await env.DB.prepare('ALTER TABLE workspaces ADD COLUMN pair_code_used INTEGER NOT NULL DEFAULT 0').run(); } catch (e) {}
     try { await env.DB.prepare("ALTER TABLE ops ADD COLUMN device_role TEXT NOT NULL DEFAULT 'member'").run(); } catch (e) {}
+    // تهيئة ملكية السجلات من سجل العمليات القائم (مرة واحدة لكل قاعدة).
+    try {
+      const { results } = await env.DB.prepare('SELECT COUNT(*) AS n FROM record_owner').all();
+      const n = results && results[0] ? Number(results[0].n) : 0;
+      if (!n) {
+        await env.DB.prepare(
+          'INSERT OR IGNORE INTO record_owner (workspace_id, store, entity_id, created_by_role, created_by_device, created_at) ' +
+          "SELECT o.workspace_id, o.store, o.entity_id, o.device_role, o.device_id, o.ts FROM ops o " +
+          "JOIN (SELECT workspace_id, store, entity_id, MIN(seq) AS first_seq FROM ops WHERE kind <> 'delete' GROUP BY workspace_id, store, entity_id) f ON f.first_seq = o.seq"
+        ).run();
+      }
+    } catch (e) {}
     return true;
   })().catch((e) => { schemaReady = null; throw e; });
   return schemaReady;
@@ -548,6 +956,14 @@ async function route(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method.toUpperCase();
+
+  // إلزام HTTPS: التوكن وكلمات المرور لا تُرسل عبر قناة غير مشفرة.
+  if (url.protocol !== 'https:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1' && url.hostname !== '[::1]') {
+    return json({ error: 'https_required' }, 403);
+  }
+  // كل المسارات تحميها سياسة الأصل، وليس فقط مسارات الكتابة.
+  if (!originAllowed(request, env)) return json({ error: 'origin' }, 403);
+
   await ensureSchema(env);
 
   if (method === 'GET' && (path === '/' || path === '/dashboard' || path === '/dashboard.html')) return handleDashboard(request);
@@ -572,16 +988,24 @@ async function route(request, env) {
 export default {
   async fetch(request, env) {
     if (request.method.toUpperCase() === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders(request) });
+      return new Response(null, { status: 204, headers: corsHeaders(request, env) });
     }
     try {
       const response = await route(request, env);
       const headers = new Headers(response.headers);
-      const cors = corsHeaders(request);
+      const cors = corsHeaders(request, env);
       Object.keys(cors).forEach((key) => headers.set(key, cors[key]));
+      headers.set('x-content-type-options', 'nosniff');
+      if (new URL(request.url).protocol === 'https:') {
+        headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+      }
       return new Response(response.body, { status: response.status, headers: headers });
     } catch (e) {
-      return json({ error: 'server_error', message: String(e && e.message || e) }, 500);
+      // لا نكشف تفاصيل داخلية للعميل (قد تحتوي أسماء جداول أو مسارات).
+      try { console.error('sync_error', (e && e.stack) || e); } catch (err) { /* ignore */ }
+      const body = { error: 'server_error' };
+      if (env && String(env.DEBUG) === '1') body.message = String((e && e.message) || e);
+      return json(body, 500);
     }
   }
 };

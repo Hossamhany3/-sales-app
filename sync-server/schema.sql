@@ -2,7 +2,10 @@
 CREATE TABLE IF NOT EXISTS workspaces (
   id TEXT PRIMARY KEY,
   pair_code TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  -- كود الاقتران: تاريخ الإصدار + هل استُهلك (كود لكل جهاز، صالح 30 دقيقة)
+  pair_code_at TEXT,
+  pair_code_used INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS devices (
@@ -54,3 +57,25 @@ CREATE TABLE IF NOT EXISTS snapshots (
   payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_snapshots_workspace_ts ON snapshots(workspace_id, ts DESC);
+
+-- من أنشأ كل سجل: يستخدمه الخادم لرفض تعديل الأعضاء على سجلات المدير.
+CREATE TABLE IF NOT EXISTS record_owner (
+  workspace_id TEXT NOT NULL,
+  store TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  created_by_role TEXT NOT NULL,
+  created_by_device TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (workspace_id, store, entity_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ops_workspace_entity ON ops(workspace_id, store, entity_id, seq);
+
+-- تقليم العمليات: أعلى seq حُذف بعد التأكد من تغطيته بـ Snapshot أحدث.
+CREATE TABLE IF NOT EXISTS workspace_prune (
+  workspace_id TEXT PRIMARY KEY,
+  pruned_through INTEGER NOT NULL DEFAULT 0,
+  pruned_at TEXT,
+  deleted_ops INTEGER NOT NULL DEFAULT 0,
+  snapshot_id TEXT
+);

@@ -34,6 +34,38 @@ Dashboard: `https://<YOUR-WORKER-URL>/dashboard`
 ## 5) Configure app
 In the app Sync settings on each device, set Sync URL to the deployed Worker URL and pair devices. First paired device becomes admin.
 
+## 6) Security model (2026-11 hardening)
+
+نُفّذت هذه القيود داخل `worker.js`، وتعمل تلقائياً على أي قاعدة موجودة (الأعمدة الجديدة تُضاف بالترحيل):
+
+| القاعدة | الأثر العملي |
+|---|---|
+| كود الاقتران صالح **30 دقيقة** ويُستهلك بعد أول جهاز | لإضافة جهاز ثانٍ اضغط «🔑 كود جهاز جديد» من جهاز المدير |
+| كود الاقتران يُنشأ بـ `crypto.getRandomValues` | لا يمكن التنبؤ به |
+| العضو (member) لا يحذف أي سجل | الحذف من جهاز المدير فقط |
+| العضو لا يكتب مخازن الإدارة (`accounts`, `partners`, `employees`, `msgTemplates`, `recurringExpenses`, `expenseCategories`, `incomeCategories`, `auditLog`) | تعديل الحسابات والشركاء والرواتب من جهاز المدير فقط |
+| العضو لا يستطيع ضبط `__role` داخل السجل | لا يمكن تثبيت سجل كسجل إداري محمي |
+| Snapshots الكاملة من جهاز المدير فقط | لا يمكن لعضو تزوير بيانات لوحة التحكم |
+| التوكن يتوقف بعد **180 يوماً** بلا نشاط | الجهاز المهجور أو المفقود يفقد الوصول تلقائياً |
+| `https` إلزامي لغير localhost | لا يمر توكن عبر قناة غير مشفرة |
+| سياسة الأصل تُطبق على كل المسارات | طلبات المتصفح من نطاق آخر تُرفض |
+| الحد الأقصى 250,000 عملية لكل مساحة + 500KB للعملية + 2MB للـ Snapshot | حماية من استنزاف D1 والتكلفة |
+| `ts` القادم من العميل يُقصّ إلى الآن +5 دقائق | لا يمكن تثبيت سجل بتاريخ مستقبلي |
+| لوحة التحكم: تهريب HTML + CSP بـ nonce + `nosniff` | لا XSS حتى لو سُجّل اسم جهاز غريب |
+| رسائل الأخطاء عامة (بدون `e.message`) | لا تسريب تفاصيل داخلية (يمكن تفعيل `DEBUG=1` محلياً) |
+
+### معدل الطلبات و`cf-connecting-ip`
+حدود المحاولات تعتمد على `cf-connecting-ip` فقط (ترويسة `x-forwarded-for` قابلة للتزوير).
+على Cloudflare تُضاف تلقائياً. إذا استضفت العامل خلف وكيل آخر، **يجب** أن يضيف الوكيل
+`cf-connecting-ip` وإلا ستُحسب كل الطلبات من مصدر واحد (`untrusted`).
+
+### الترقية
+- لا يلزم حذف البيانات: `ensureSchema` يضيف `pair_code_at` و`pair_code_used` تلقائياً.
+- بعد الترقية، أكواد الاقتران القديمة تصبح منتهية؛ أنشئ كوداً جديداً لكل جهاز من جهة المدير.
+- تطبيق الأندرويد المثبّت مسبقاً يحتاج إعادة بناء (`android-apk/tools/build.js`) لتفعيل
+  إصلاحات المانيفست/الـ WebView/جافا (منع النسخ الاحتياطي السحابي، منع النص الصريح،
+  إسقاط العمليات المرفوضة من الـ outbox).
+
 ## Notes
 - `worker.js` expects D1 binding `DB` (see `wrangler.toml`).
 - Worker also runs idempotent schema bootstrap/migrations on requests, but applying `schema.sql` explicitly is recommended.

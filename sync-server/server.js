@@ -36,6 +36,9 @@ function wrapStmt(sql) {
 
 const env = {
   APP_ORIGIN: process.env.APP_ORIGIN || '',
+  DEBUG: process.env.DEBUG || '',
+  OPS_SOFT_LIMIT: process.env.OPS_SOFT_LIMIT || '',
+  OPS_KEEP: process.env.OPS_KEEP || '',
   DB: {
     prepare(sql) { return wrapStmt(sql); },
     async batch(stmts) {
@@ -56,9 +59,15 @@ const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const body = Buffer.concat(chunks);
+    // The worker only trusts cf-connecting-ip (x-forwarded-for is spoofable).
+    // Locally the socket address plays that role so rate limits still work.
+    const headers = Object.assign({}, req.headers);
+    if (!headers['cf-connecting-ip']) {
+      headers['cf-connecting-ip'] = req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : 'unknown';
+    }
     const request = new Request(url.toString(), {
       method: req.method,
-      headers: req.headers,
+      headers: headers,
       body: ['GET', 'HEAD'].includes(req.method || 'GET') ? undefined : body
     });
     const response = await worker.fetch(request, env);
