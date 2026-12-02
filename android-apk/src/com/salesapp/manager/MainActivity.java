@@ -269,7 +269,8 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
-        s.setAllowFileAccess(true);
+        // لا حاجة لوصول file:// داخل WebView: كل الأصول تُخدم من نطاق داخلي.
+        s.setAllowFileAccess(false);
         s.setAllowContentAccess(true);
         s.setLoadsImagesAutomatically(true);
         s.setUseWideViewPort(true);
@@ -280,10 +281,11 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setSupportMultipleWindows(false);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        // منع أي محتوى غير مشفر داخل الصفحة (حماية التوكن وبيانات المزامنة).
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         if (Build.VERSION.SDK_INT >= 26) {
-            s.setSafeBrowsingEnabled(false);
+            s.setSafeBrowsingEnabled(true);
         }
 
         try {
@@ -612,7 +614,7 @@ public class MainActivity extends Activity {
                     WebSettings ps = pv.getSettings();
                     ps.setJavaScriptEnabled(true);
                     ps.setDomStorageEnabled(true);
-                    ps.setAllowFileAccess(true);
+                    ps.setAllowFileAccess(false);
                     ps.setLoadWithOverviewMode(false);
                     ps.setUseWideViewPort(false);
 
@@ -633,6 +635,15 @@ public class MainActivity extends Activity {
                     }
 
                     pv.setWebViewClient(new WebViewClient() {
+                        // نسمح لنسخة الطباعة بتحميل أصول التطبيق (خط Cairo، الصور، ...)
+                        // وإلا فستفشل روابط appassets داخل WebView الطباعة المنفصل.
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                            Uri uri = request.getUrl();
+                            if (uri != null && ASSET_HOST.equals(uri.getHost())) return serveAsset(uri);
+                            return null;
+                        }
+
                         @Override
                         public void onPageFinished(WebView view, String url) {
                             view.postDelayed(new Runnable() {
@@ -640,7 +651,7 @@ public class MainActivity extends Activity {
                                 public void run() {
                                     startPrintJob(pv, title);
                                 }
-                            }, 500);
+                            }, 700);
                         }
                     });
                     pv.loadDataWithBaseURL(START_URL, html, "text/html", "UTF-8", null);
@@ -2112,6 +2123,28 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean dbClear() {
             return storeDb != null && storeDb.clear();
+        }
+
+        /* ===== خزنة أسرار مشفّرة — رموز المزامنة وDrive ===== */
+
+        @JavascriptInterface
+        public boolean secretReady() {
+            return SecureStore.ready(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String secretGet(String name) {
+            return SecureStore.get(MainActivity.this, name);
+        }
+
+        @JavascriptInterface
+        public boolean secretSet(String name, String value) {
+            return SecureStore.set(MainActivity.this, name, value);
+        }
+
+        @JavascriptInterface
+        public boolean secretRemove(String name) {
+            return SecureStore.remove(MainActivity.this, name);
         }
 
         @JavascriptInterface

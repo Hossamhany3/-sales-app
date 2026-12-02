@@ -30,13 +30,15 @@ check('IDB write precedes localStorage mirror', saveIdx >= 0 && idbIdx > saveIdx
 check('no silent IDB failure', html.indexOf("console.warn('saveAllToIDB فشل'") === -1);
 
 const pullIdx = html.indexOf('async function pullAll()');
-const queueIdx = html.indexOf('esQueueLockedOps(pendingOps)', pullIdx);
+const queueDefIdx = html.indexOf('window.esQueueLockedOps = function');
+const queueIdx = html.indexOf('esQueueLockedOps(', pullIdx);
 const cursorIdx = html.indexOf('cfg.cursor = page.cursor || cfg.cursor', pullIdx);
-check('locked ops queued before cursor advance', pullIdx >= 0 && queueIdx > pullIdx && queueIdx < cursorIdx,
+check('locked ops queued before cursor advance', pullIdx >= 0 && queueDefIdx >= 0 && queueIdx > pullIdx && queueIdx < cursorIdx,
   'queue=' + queueIdx + ' cursor=' + cursorIdx);
-check('no-session is not admin', html.indexOf("return !!(currentSession && currentSession.role === 'admin');") !== -1
+check('no-session is not admin', /return\s+!!\(currentSession\s*&&\s*currentSession\.role\s*===\s*'admin'\)/.test(html)
   && html.indexOf('return !currentSession || currentSession.role') === -1);
-check('logout returns viewer', html.indexOf('أنت الآن في وضع المشاهد (قراءة فقط)') !== -1);
+check('logout returns viewer', html.indexOf('أنت الآن في وضع المشاهد') !== -1
+  || html.indexOf('تسجيل خروج — وضع المشاهد') !== -1);
 
 const lockFn = html.indexOf('function checkAppLock()');
 check('legacy lock screen never shown again', lockFn >= 0
@@ -52,7 +54,9 @@ check('logout reopens modern gate without recursion', html.indexOf('__esLoggingO
 
 check('IMEI guard precedes product save', html.indexOf('IMEI مكرر للصنف') > 0
   && html.indexOf('var imeiValue = String(p.imei') < html.indexOf('products.push(p)'));
-check('master data protected from older sync', html.indexOf('MASTER_PROTECTED') !== -1);
+check('master data protected from older sync', html.indexOf('var MASTER_PROTECTED = {') !== -1
+  && html.indexOf('MASTER_PROTECTED[op.store]') !== -1
+  && html.indexOf("products: 1, merchants: 1, installments: 1, accounts: 1, employees: 1") !== -1);
 check('arabon conversion audited', html.indexOf("logAudit('arabon_to_installment'") !== -1);
 
 /* ---------------- سياق اختبار للسكربت المحقون ---------------- */
@@ -155,6 +159,26 @@ function makeCtx(opts) {
   vm.runInNewContext(runtime, h3.ctx);
   const bad = await h3.ctx.window.esUnlockOwner();
   check('wrong owner PIN denied', bad === false && h3.store.esOwnerUnlocked !== '1');
+
+  /* قفل محاولات المالك: 5 محاولات فاشلة ثم رفض حتى مع رمز صحيح */
+  const h3b = makeCtx({
+    stored: 'PBKDF2$1234',
+    pinPrompt: ['0000', '0000', '0000', '0000', '0000', '1234'],
+    verifyPin: async (pin) => ({ ok: String(pin) === '1234', upgraded: null })
+  });
+  vm.runInNewContext(runtime, h3b.ctx);
+  let lastBad = true;
+  for (let i = 0; i < 5; i++) lastBad = await h3b.ctx.window.esUnlockOwner();
+  const lockedUntil = parseInt(h3b.store.esOwnerLockUntil || '0', 10) || 0;
+  const blocked = await h3b.ctx.window.esUnlockOwner();
+  check('owner lockout after five failures', lastBad === false
+    && lockedUntil > Date.now()
+    && blocked === false
+    && h3b.store.esOwnerUnlocked !== '1',
+    'until=' + lockedUntil);
+  h3b.store.esOwnerLockUntil = '0';
+  const afterLock = await h3b.ctx.window.esUnlockOwner();
+  check('owner lockout expires', afterLock === true && h3b.store.esOwnerUnlocked === '1');
 
   /* فتح المالك ما زال متاحاً برمجياً للاختبار، دون زر في الواجهة */
   const h4 = makeCtx({

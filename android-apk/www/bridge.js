@@ -7,6 +7,240 @@
     'use strict';
 
     var A = window.AndroidBridge || null;
+
+    /* -----------------------------------------------------------------
+       0) خزنة رموز مشفّرة (syncToken / driveToken) — تُركّب أولاً حتى
+       تعمل قراءات التطبيق اللاحقة، سواء على أندرويد أو في المتصفح.
+       ----------------------------------------------------------------- */
+    function installTokenVault() {
+        var TOKEN_KEYS = { syncToken: 1, driveToken: 1 };
+        var nativeApi = !!(A && typeof A.secretGet === 'function'
+            && typeof A.secretSet === 'function' && typeof A.secretRemove === 'function');
+        var cache = {};
+        var queued = {};
+        var readyDone = false;
+        var readyResolve = null;
+        var ready = new Promise(function (resolve) { readyResolve = resolve; });
+        var rawGet = Storage.prototype.getItem;
+        var rawSet = Storage.prototype.setItem;
+        var rawRemove = Storage.prototype.removeItem;
+        var dbPromise = null;
+        var aesKey = null;
+
+        function errText(e) { try { return e && e.message ? e.message : String(e); } catch (x) { return 'error'; } }
+        function isToken(k) { return TOKEN_KEYS[String(k)] === 1; }
+        function rawRead(k) { try { return rawGet.call(window.localStorage, k); } catch (e) { return null; } }
+        function rawWrite(k, v) { try { rawSet.call(window.localStorage, k, v); return true; } catch (e) { return false; } }
+        function rawErase(k) { try { rawRemove.call(window.localStorage, k); return true; } catch (e) { return false; } }
+
+        function idbOpen() {
+            if (dbPromise) return dbPromise;
+            dbPromise = new Promise(function (resolve, reject) {
+                try {
+                    if (!window.indexedDB) { reject(new Error('no_indexeddb')); return; }
+                    var req = indexedDB.open('salesapp_secure_v1', 1);
+                    req.onupgradeneeded = function () {
+                        var db = req.result;
+                        if (!db.objectStoreNames.contains('keys')) db.createObjectStore('keys');
+                        if (!db.objectStoreNames.contains('tokens')) db.createObjectStore('tokens');
+                    };
+                    req.onsuccess = function () { resolve(req.result); };
+                    req.onerror = function () { reject(req.error || new Error('idb_open_failed')); };
+                } catch (e) { reject(e); }
+            });
+            return dbPromise;
+        }
+
+        function idbRequest(store, mode, fn) {
+            return idbOpen().then(function (db) {
+                return new Promise(function (resolve, reject) {
+                    var tx = db.transaction(store, mode);
+                    var req = fn(tx.objectStore(store));
+                    req.onsuccess = function () { resolve(req.result); };
+                    req.onerror = function () { reject(req.error || new Error('idb_request_failed')); };
+                });
+            });
+        }
+
+        function idbGet(store, key) { return idbRequest(store, 'readonly', function (s) { return s.get(key); }); }
+        function idbPut(store, key, val) { return idbRequest(store, 'readwrite', function (s) { return s.put(val, key); }); }
+        function idbDel(store, key) { return idbRequest(store, 'readwrite', function (s) { return s.delete(key); }); }
+
+        function bytesToB64(bytes) {
+            var s = '';
+            for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+            return btoa(s);
+        }
+        function b64ToBytes(b64) {
+            var s = atob(b64 || '');
+            var out = new Uint8Array(s.length);
+            for (var i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+            return out;
+        }
+
+        function ensureKey() {
+            if (aesKey) return Promise.resolve(aesKey);
+            return idbGet('keys', 'aes').then(function (existing) {
+                if (existing) { aesKey = existing; return aesKey; }
+                return crypto.subtle.generateKey(
+                    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+                ).then(function (key) {
+                    return idbPut('keys', 'aes', key).then(function () { aesKey = key; return key; });
+                });
+            });
+        }
+
+        function encryptText(key, text) {
+            var iv = crypto.getRandomValues(new Uint8Array(12));
+            return crypto.subtle.encrypt(
+                { name: 'AES-GCM', iv: iv }, key, new TextEncoder().encode(String(text))
+            ).then(function (buf) {
+                return { iv: bytesToB64(iv), data: bytesToB64(new Uint8Array(buf)) };
+            });
+        }
+
+        function decryptText(key, rec) {
+            if (!rec || !rec.iv || !rec.data) return Promise.resolve(null);
+            return crypto.subtle.decrypt(
+                { name: 'AES-GCM', iv: b64ToBytes(rec.iv) }, key, b64ToBytes(rec.data)
+            ).then(function (buf) { return new TextDecoder().decode(buf); });
+        }
+
+        function persist(k, v) {
+            if (nativeApi) {
+                try {
+                    if (A.secretSet(k, v) === true) { rawErase(k); return; }
+                } catch (e) { /* fall through to plaintext */ }
+                rawWrite(k, v);
+                return;
+            }
+            if (!readyDone) { queued[k] = v; return; }
+            ensureKey().then(function (key) {
+                return encryptText(key, v).then(function (rec) {
+                    return idbPut('tokens', k, rec);
+                }).then(function () { rawErase(k); });
+            }).catch(function (e) { /* keep plaintext if crypto/IDB unavailable */ });
+        }
+
+        function erase(k) {
+            delete cache[k];
+            if (nativeApi) {
+                try { A.secretRemove(k); } catch (e) { }
+                rawErase(k);
+                return;
+            }
+            if (!readyDone) { queued[k] = null; return; }
+            idbDel('tokens', k).catch(function () { }).then(function () { rawErase(k); });
+        }
+
+        function hydrateNative() {
+            Object.keys(TOKEN_KEYS).forEach(function (k) {
+                var value = null;
+                try { value = A.secretGet(k); } catch (e) { }
+                var legacy = rawRead(k);
+                if ((value == null || value === '') && legacy != null && legacy !== '') {
+                    try { if (A.secretSet(k, legacy) === true) value = legacy; } catch (e) { }
+                }
+                if (value != null && value !== '') {
+                    cache[k] = String(value);
+                    if (legacy != null) rawErase(k);
+                } else if (legacy != null) {
+                    // Keystore unavailable: keep working, but never hide the legacy value.
+                    cache[k] = String(legacy);
+                }
+            });
+            readyDone = true;
+            readyResolve();
+        }
+
+        function hydrateWeb() {
+            var keyPromise = ensureKey().catch(function () { return null; });
+            return keyPromise.then(function (key) {
+                return Promise.all(Object.keys(TOKEN_KEYS).map(function (k) {
+                    var legacy = rawRead(k);
+                    if (!key) {
+                        if (legacy != null) cache[k] = String(legacy);
+                        return null;
+                    }
+                    return idbGet('tokens', k).then(function (rec) {
+                        if (rec) return decryptText(key, rec).then(function (plain) {
+                            if (plain != null) cache[k] = plain;
+                        });
+                        if (legacy != null) {
+                            cache[k] = String(legacy);
+                            return encryptText(key, legacy).then(function (enc) {
+                                return idbPut('tokens', k, enc);
+                            });
+                        }
+                        return null;
+                    }).catch(function () {
+                        if (legacy != null) cache[k] = String(legacy);
+                    });
+                }));
+            }).then(function () {
+                Object.keys(queued).forEach(function (k) {
+                    var v = queued[k];
+                    delete queued[k];
+                    if (v == null) { cache[k] = undefined; delete cache[k]; idbDel('tokens', k).catch(function () { }); }
+                    else { cache[k] = v; persist(k, v); }
+                });
+                Object.keys(cache).forEach(function (k) { if (cache[k] != null) rawErase(k); });
+                readyDone = true;
+                readyResolve();
+            }).catch(function () {
+                readyDone = true;
+                readyResolve();
+            });
+        }
+
+        Object.defineProperty(Storage.prototype, 'getItem', {
+            configurable: true, writable: true,
+            value: function (key) {
+                var k = String(key);
+                if (!isToken(k) || this !== window.localStorage) return rawGet.call(this, key);
+                return Object.prototype.hasOwnProperty.call(cache, k) && cache[k] != null ? cache[k] : null;
+            }
+        });
+
+        Object.defineProperty(Storage.prototype, 'setItem', {
+            configurable: true, writable: true,
+            value: function (key, value) {
+                var k = String(key);
+                if (!isToken(k) || this !== window.localStorage) return rawSet.call(this, key, value);
+                var v = value == null ? '' : String(value);
+                if (!v) { erase(k); return; }
+                cache[k] = v;
+                persist(k, v);
+            }
+        });
+
+        Object.defineProperty(Storage.prototype, 'removeItem', {
+            configurable: true, writable: true,
+            value: function (key) {
+                var k = String(key);
+                if (!isToken(k) || this !== window.localStorage) return rawRemove.call(this, key);
+                erase(k);
+            }
+        });
+
+        window.__secureToken = {
+            get: function (k) {
+                k = String(k);
+                return isToken(k) && Object.prototype.hasOwnProperty.call(cache, k) ? cache[k] : null;
+            },
+            set: function (k, v) { window.localStorage.setItem(k, v); },
+            remove: function (k) { window.localStorage.removeItem(k); },
+            native: nativeApi,
+            ready: ready
+        };
+        window.__secureTokenReady = ready;
+
+        if (nativeApi) hydrateNative();
+        else hydrateWeb();
+    }
+
+    if (A) installDbStorageShim();
+    installTokenVault();
     if (!A) return;
 
     /* -----------------------------------------------------------------
@@ -374,7 +608,6 @@
             fallback('shim_install_failed:' + errText(e));
         }
     }
-    installDbStorageShim();
 
     /* -----------------------------------------------------------------
        1) إشعارات النظام — WebView لا يعرض إشعارات الويب، فنستخدم إشعارات أندرويد
@@ -430,7 +663,8 @@
     }
 
     window.print = function () {
-        printHtml(document.documentElement.outerHTML, document.title || 'طباعة');
+        // DOCTYPE مطلوب حتى يرسم WebView نسخة الطباعة في الوضع القياسي
+        printHtml('<!DOCTYPE html>\n' + document.documentElement.outerHTML, document.title || 'طباعة');
     };
 
     /* -----------------------------------------------------------------
@@ -446,12 +680,118 @@
         if (i >= 0) virtualWindows.splice(i, 1);
     }
 
+    /* -----------------------------------------------------------------
+       2ب) طبقة طباعة موحّدة لكل التقارير (A4 / RTL / جداول / رأس متكرر)
+       تُحقن في كل نافذة طباعة داخلية قبل إرسالها للطابعة الأصلية.
+       ----------------------------------------------------------------- */
+    var PRINT_LAYER_CSS = [
+        '@import url("fonts/cairo.css");',
+        ':root{--text-main:#0f172a;--text-muted:#64748b;--border:#e2e8f0;--border-strong:#cbd5e1;',
+        '--card-bg:#ffffff;--background:#ffffff;--primary:#4f46e5;--primary-light:#eef2ff;',
+        '--success:#059669;--success-light:#ecfdf5;--danger:#dc2626;--danger-light:#fef2f2;',
+        '--accent:#d97706;--warning:#d97706;--secondary:#e2e8f0;}',
+        'html,body{background:#fff!important;}',
+        'body{font-family:"Cairo","Noto Sans Arabic","Noto Naskh Arabic","Droid Arabic Naskh","Segoe UI",Tahoma,Arial,sans-serif!important;',
+        'color:#0f172a!important;direction:rtl;font-size:13px;line-height:1.55;',
+        '-webkit-print-color-adjust:exact;print-color-adjust:exact;}',
+        'table{width:100%!important;border-collapse:collapse!important;margin:8px 0 14px!important;font-size:12.5px!important;}',
+        'th{white-space:nowrap!important;word-break:normal!important;}',
+        'table.merchant-statement-table{min-width:480px!important;}',
+        'th,td{padding:6px 8px!important;vertical-align:top;word-break:break-word;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;}',
+        'img{max-width:100%!important;}',
+        '.ltr,.num,[dir="ltr"]{direction:ltr;unicode-bidi:embed;text-align:left;}',
+        /* أدوات مشتركة تُستخدم داخل تبويبات التقارير المنسوخة */
+        '.flex-between{display:flex!important;justify-content:space-between!important;align-items:center!important;gap:10px;}',
+        '.flex{display:flex!important;}',
+        '.flex-wrap{flex-wrap:wrap!important;}',
+        '.gap-2{gap:8px!important;}',
+        '.mb-2{margin-bottom:8px!important;}',
+        '.mb-4{margin-bottom:16px!important;}',
+        '.mt-4{margin-top:16px!important;}',
+        '.grid-2{display:grid!important;grid-template-columns:1fr 1fr!important;gap:12px!important;}',
+        '.text-center{text-align:center!important;}',
+        '.text-muted{color:#64748b!important;}',
+        '.text-primary{color:#4f46e5!important;}',
+        '.text-success{color:#059669!important;}',
+        '.text-danger{color:#dc2626!important;}',
+        '.text-accent{color:#d97706!important;}',
+        '.stat-card-modern{flex:1;min-width:125px;background:#fff!important;border:1px solid #cbd5e1!important;',
+        'border-radius:10px!important;padding:10px 12px!important;text-align:center;}',
+        '.stat-card-modern .stat-label{display:block;font-size:0.76rem;color:#64748b;font-weight:600;margin-bottom:4px;}',
+        '.stat-card-modern .stat-value{display:block;font-size:1rem;font-weight:800;white-space:nowrap;font-variant-numeric:tabular-nums;}',
+        '.stat-card-modern{flex:1;min-width:110px;background:#fff!important;border:1px solid #e2e8f0!important;border-top:3px solid #4f46e5!important;border-radius:12px!important;padding:10px 8px!important;text-align:center;}',
+        '.stat-card-modern .stat-label{font-size:0.72rem!important;font-weight:700!important;color:#64748b!important;line-height:1.45!important;margin-bottom:4px!important;}',
+        '.stat-card{flex:1;min-width:110px;background:#fff!important;border:1px solid #e2e8f0!important;border-top:3px solid #4f46e5!important;border-radius:12px!important;padding:10px 8px!important;text-align:center;}',
+        /* ملخص كشف الحساب: مربعات أفقية (شبكة 4 أعمدة) داخل تقارير مطبوعة */
+        '.statement-summary-grid{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important;margin:0 0 12px!important;}',
+        '@media (min-width:700px){.statement-summary-grid{grid-template-columns:repeat(4,minmax(0,1fr))!important;}}',
+        '@media print{.statement-summary-grid{grid-template-columns:repeat(4,minmax(0,1fr))!important;}}',
+        '.statement-summary-grid .stat-card{flex:none!important;min-width:0!important;background:#fff!important;border:1px solid #cbd5e1!important;border-top:3px solid #4f46e5!important;border-radius:10px!important;padding:8px 6px!important;text-align:center!important;}',
+        '.statement-summary-grid .stat-card .stat-label{display:block!important;font-size:0.68rem!important;font-weight:700!important;color:#64748b!important;line-height:1.4!important;margin:0 0 3px!important;white-space:normal!important;}',
+        '.statement-summary-grid .stat-card .stat-value{display:block!important;font-size:0.92rem!important;font-weight:800!important;white-space:nowrap!important;font-variant-numeric:tabular-nums;}',
+        '.statement-summary-grid .stat-value.primary{color:#4f46e5!important;}',
+        '.statement-summary-grid .stat-value.danger{color:#dc2626!important;}',
+        '.statement-summary-grid .stat-value.success{color:#059669!important;}',
+        /* تصميم موحّد لمربعات الملخص في كل مستندات PDF */
+        '.es-print-summary,.summary,.stat,.customer-statement-summary{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:10px!important;margin:0 0 18px!important;padding:0!important;}',
+        '@media (min-width:700px){.es-print-summary,.summary,.stat,.customer-statement-summary{grid-template-columns:repeat(4,minmax(0,1fr))!important;}}',
+        '@media print{.es-print-summary,.summary,.stat,.customer-statement-summary{grid-template-columns:repeat(4,minmax(0,1fr))!important;}}',
+        '.es-psc,.summary>div,.stat>div,.customer-statement-summary .stat-card{background:#fff!important;border:1px solid #e2e8f0!important;border-top:3px solid #4f46e5!important;border-radius:12px!important;padding:10px 8px!important;text-align:center!important;min-width:0!important;flex:none!important;display:flex!important;flex-direction:column!important;justify-content:center!important;align-items:center!important;gap:4px!important;break-inside:avoid;page-break-inside:avoid;}',
+        '.es-psc .l,.summary>div span,.stat .lbl,.customer-statement-summary .stat-label{font-size:0.72rem!important;font-weight:700!important;color:#64748b!important;line-height:1.45!important;margin:0!important;display:block!important;}',
+        '.es-psc .v,.summary>div b,.stat .val,.customer-statement-summary .stat-value{font-size:1rem!important;font-weight:800!important;white-space:nowrap!important;font-variant-numeric:tabular-nums;}',
+        '.customer-statement-summary .stat-value.primary{color:#4f46e5!important;}',
+        '.customer-statement-summary .stat-value.danger{color:#dc2626!important;}',
+        '.customer-statement-summary .stat-value.success{color:#059669!important;}',
+        '.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:0.72rem;font-weight:700;background:#eef2ff;color:#4f46e5;}',
+        '@page{size:A4 portrait;margin:12mm 10mm 14mm 10mm;}',
+        '@media print{',
+        '  html,body{width:auto!important;margin:0!important;padding:0!important;background:#fff!important;}',
+        '  .print-bar,.no-print,.printBtn,button,input,select,textarea,canvas{display:none!important;}',
+        '  .content-wrap,.doc{padding:0!important;margin:0!important;max-width:none!important;}',
+        '  h1,h2,h3,h4,h5,h6{break-after:avoid;page-break-after:avoid;color:#0f172a;}',
+        '  table{page-break-inside:auto;break-inside:auto;}',
+        '  thead{display:table-header-group!important;}',
+        '  tfoot{display:table-footer-group!important;}',
+        '  tr{page-break-inside:avoid!important;break-inside:avoid!important;}',
+        '  th,td{border:1px solid #cbd5e1!important;}',
+        '  th{background:#eef2ff!important;color:#1e293b!important;font-weight:700!important;}',
+        '  .card,.stat,.stat-card,.stat-card-modern,.summary,.header,.flex-between{break-inside:avoid;page-break-inside:avoid;}',
+        '  a{color:inherit!important;text-decoration:none!important;}',
+        '}'
+    ].join('\n');
+
+    function applyPrintLayer(doc) {
+        if (!doc || !doc.documentElement) return;
+        try {
+            if (doc.getElementById && doc.getElementById('esPrintLayer')) return;
+            var st = doc.createElement('style');
+            st.id = 'esPrintLayer';
+            st.setAttribute('data-es-print-layer', 'v1');
+            st.textContent = PRINT_LAYER_CSS;
+            var head = doc.head || doc.getElementsByTagName('head')[0];
+            if (head) head.appendChild(st);
+            else doc.documentElement.insertBefore(st, doc.documentElement.firstChild);
+            // الكشف العام يطلب صفحة أفقية: نضيف قاعدة @page لاحقة تتغلب على الافتراضية العمودية
+            var win = null;
+            try { win = doc.defaultView; } catch (e2) { win = null; }
+            if (win && win.__esPrintLandscape) {
+                var st2 = doc.createElement('style');
+                st2.id = 'esPrintLandscape';
+                st2.textContent = '@page{size:A4 landscape;margin:8mm 10mm;} .statement-summary-grid{grid-template-columns:repeat(4,minmax(0,1fr))!important;} .statement-summary-grid .stat-card .stat-value{font-size:1.05rem!important;}';
+                if (head) head.appendChild(st2);
+                else doc.documentElement.appendChild(st2);
+            }
+        } catch (e) { }
+    }
+
     function printVirtualWindow(api) {
         if (!api) return false;
         var doc;
         try { doc = api.frame.contentDocument; } catch (e) { doc = null; }
         if (!doc || !doc.documentElement) return false;
-        var html = doc.documentElement.outerHTML;
+        // بعض التقارير ترسم بعد آخر close؛ نضمن وجود الطبقة قبل التصدير.
+        applyPrintLayer(doc);
+        var html = '<!DOCTYPE html>\n' + doc.documentElement.outerHTML;
         var title = '';
         try { title = doc.title || ''; } catch (e) { }
         if (!title) title = 'طباعة';
@@ -497,6 +837,16 @@
         var w = frame.contentWindow;
         var api = { host: host, frame: frame, window: w, titleEl: titleEl };
         virtualWindows.push(api);
+
+        // نضيف طبقة الطباعة عند إغلاق مستند النافذة (بعد اكتمال document.write)
+        try {
+            var vdoc = w.document;
+            var originalClose = vdoc.close;
+            vdoc.close = function () {
+                try { applyPrintLayer(vdoc); } catch (e) { }
+                try { return originalClose.apply(vdoc, arguments); } catch (e) { }
+            };
+        } catch (e) { }
 
         w.print = function () { printVirtualWindow(api); };
         try { w.focus(); } catch (e) { }
@@ -1065,15 +1415,7 @@
         }
         tryWire(0);
 
-        // Also re-wire when settings page is opened
-        var origSwitch = window.switchPage;
-        if (typeof origSwitch === 'function') {
-            window.switchPage = function (pageId) {
-                var r = origSwitch.apply(this, arguments);
-                if (pageId === 'settings') setTimeout(function () { tryWire(0); updateStatus(); }, 200);
-                return r;
-            };
-        }
+
     })();
 
     /* -----------------------------------------------------------------
@@ -1271,7 +1613,14 @@
             { key: 'expense_create', label: 'تسجيل المصروفات', icon: '📉' },
             { key: 'installment_create', label: 'إنشاء عقود التقسيط', icon: '📝' },
             { key: 'arabon_create', label: 'عقود العربون', icon: '🤝' },
-            { key: 'merchant_create', label: 'مبيعات ومشتريات التجار', icon: '🏪' }
+            { key: 'merchant_create', label: 'مبيعات ومشتريات التجار', icon: '🏪' },
+            { key: 'view_dashboard', label: 'عرض لوحة التحكم (الأرقام)', icon: '📊' },
+            { key: 'view_profits', label: 'عرض الأرباح والهوامش', icon: '📈' },
+            { key: 'view_bank', label: 'عرض الحسابات البنكية', icon: '🏦' },
+            { key: 'view_reports', label: 'عرض التقارير', icon: '📑' },
+            { key: 'view_transactions', label: 'عرض قائمة المعاملات', icon: '🧾' },
+            { key: 'view_employees', label: 'عرض الموظفين والصلاحيات', icon: '🧑‍💼' },
+            { key: 'manage_payroll', label: 'إدارة المرتبات والعمولات', icon: '💼' }
         ];
         var DEFAULTS = (function () {
             try {
@@ -1634,6 +1983,7 @@
                     '<button type="button" class="emp-icon-btn" title="تعديل" onclick="empModuleEdit(\'' + escHtml(emp.id) + '\')">✏️ <span class="emp-btn-lbl">تعديل</span></button>' +
                     (emp.pinHash ? '<button type="button" class="emp-icon-btn" title="دخول" onclick="empModuleLogin(\'' + escHtml(emp.id) + '\')">🚪 <span class="emp-btn-lbl">دخول</span></button>' : '') +
                     '<button type="button" class="emp-icon-btn" title="تسجيل البصمة" onclick="empModuleBio(\'' + escHtml(emp.id) + '\')">🔒 <span class="emp-btn-lbl">بصمة</span></button>' +
+                    '<button type="button" class="emp-icon-btn" title="صرف مرتب" onclick="window.esPayrollPayOne(\'' + escHtml(emp.id) + '\')">💸 <span class="emp-btn-lbl">صرف</span></button>' +
                     '<button type="button" class="emp-icon-btn del" title="حذف الموظف" onclick="empModuleDelete(\'' + escHtml(emp.id) + '\')">🗑️</button>' +
                 '</div>' +
             '</div>';
@@ -2019,6 +2369,15 @@
             try { if (window.logoutEmployee) window.logoutEmployee(); } catch (e) { }
             setTimeout(renderModule, 60);
         };
+        window.esHasPerm = function (key) {
+            try {
+                if (typeof isAdminSession === 'function' && isAdminSession()) return true;
+                var sess = currentSession();
+                if (!sess || !sess.employeeId) return true; // owner/no session -> allow
+                var perms = permsFor(sess.employeeId);
+                return Array.isArray(perms) && perms.indexOf(key) !== -1;
+            } catch (e) { return true; }
+        };
         window.empModuleLogin = function (id) {
             try {
                 if (window.openEmployeeLogin) window.openEmployeeLogin();
@@ -2036,7 +2395,7 @@
             if (typeof orig !== 'function' || orig.__empWrapped) return;
             var wrapped = function () {
                 var r = orig.apply(this, arguments);
-                var refresh = function () { setTimeout(function () { try { hydrate(); renderModule(); } catch (e) { } }, 0); };
+                var refresh = function () { setTimeout(function () { try { hydrate(); renderModule(); } catch (e) { } try { if (typeof window.esMaskDataPerms === 'function') window.esMaskDataPerms(); } catch (e) { } }, 0); };
                 if (r && typeof r.then === 'function') { try { r.then(refresh, refresh); } catch (e) { refresh(); } }
                 else refresh();
                 return r;
@@ -2186,9 +2545,47 @@
             closeStartupGate();
         }
 
+        /* حدّ محاولات PIN دائم لكل موظف: 5 محاولات ثم قفل 15 دقيقة. */
+        var PIN_MAX_ATTEMPTS = 5;
+        var PIN_LOCK_MS = 15 * 60 * 1000;
+        function pinAttemptKey(id) { return 'empPinAttempts:' + String(id); }
+        function pinLockKey(id) { return 'empPinLockUntil:' + String(id); }
+        function pinLockRemaining(id) {
+            try {
+                var until = parseInt(localStorage.getItem(pinLockKey(id)) || '0', 10) || 0;
+                return Math.max(0, until - Date.now());
+            } catch (e) { return 0; }
+        }
+        function pinRegisterFailure(id) {
+            try {
+                var n = (parseInt(localStorage.getItem(pinAttemptKey(id)) || '0', 10) || 0) + 1;
+                if (n >= PIN_MAX_ATTEMPTS) {
+                    localStorage.setItem(pinLockKey(id), String(Date.now() + PIN_LOCK_MS));
+                    localStorage.removeItem(pinAttemptKey(id));
+                    return PIN_MAX_ATTEMPTS;
+                }
+                localStorage.setItem(pinAttemptKey(id), String(n));
+                return n;
+            } catch (e) { return 1; }
+        }
+        function pinClearFailures(id) {
+            try {
+                localStorage.removeItem(pinAttemptKey(id));
+                localStorage.removeItem(pinLockKey(id));
+            } catch (e) { }
+        }
+
         function loginWithPin(id, pin, err) {
             if (!id || !pin) {
                 if (err) { err.textContent = '⚠️ اختر الموظف وأدخل رمز PIN'; err.style.display = 'block'; }
+                return;
+            }
+            var lockLeft = pinLockRemaining(id);
+            if (lockLeft > 0) {
+                if (err) {
+                    err.textContent = '⏳ محاولات كثيرة — حاول بعد ' + Math.ceil(lockLeft / 60000) + ' دقيقة';
+                    err.style.display = 'block';
+                }
                 return;
             }
             if (err) err.style.display = 'none';
@@ -2207,11 +2604,19 @@
             setTimeout(function () {
                 var sess = readJson('employeeSession', null);
                 if (sess && String(sess.employeeId) === String(id)) {
+                    pinClearFailures(id);
                     window.__empGateUnlocked = true;
                     closeStartupGate();
                 } else {
                     try { if (window._closeModal) window._closeModal(null); } catch (e2) { }
-                    if (err) { err.textContent = '⚠️ رمز PIN غير صحيح — حاول مرة أخرى'; err.style.display = 'block'; }
+                    var failures = pinRegisterFailure(id);
+                    if (err) {
+                        var left = Math.max(0, PIN_MAX_ATTEMPTS - failures);
+                        err.textContent = failures >= PIN_MAX_ATTEMPTS
+                            ? '⛔ تم قفل الدخول 15 دقيقة بعد 5 محاولات فاشلة'
+                            : '⚠️ رمز PIN غير صحيح — تبقّى ' + left + ' محاولات';
+                        err.style.display = 'block';
+                    }
                     var pinEl = document.getElementById('empStartupPin');
                     if (pinEl) { pinEl.value = ''; pinEl.focus(); }
                 }
@@ -2398,3 +2803,135 @@
 
 })();
 
+/* -----------------------------------------------------------------
+   Data-level permission masking (profit/bank numbers)
+   ----------------------------------------------------------------- */
+(function dataPermMask() {
+    var profitIds = ['ccNetProfit','ccRevenue','repRevenue','repDiscounts','repCOGS','repGrossProfit','repGrossMargin','repExpenses','repStocktake','repExpenseBreakdown','repCommissions','repDrawings','repOperatingProfit','repInterest','repNetProfit','repNetMargin'];
+    var bankIds = ['ccCash','balBank','transCapital','transNet','transTotal'];
+    function mask() {
+        try {
+            var hasProfits = (typeof window.esHasPerm === 'function') ? window.esHasPerm('view_profits') : true;
+            var hasBank = (typeof window.esHasPerm === 'function') ? window.esHasPerm('view_bank') : true;
+            if (!hasProfits) {
+                profitIds.forEach(function (id) { var el = document.getElementById(id); if (el) el.textContent = '\u{1F512}'; });
+            }
+            if (!hasBank) {
+                bankIds.forEach(function (id) { var el = document.getElementById(id); if (el) el.textContent = '\u{1F512}'; });
+            }
+        } catch (e) { }
+    }
+    window.esMaskDataPerms = mask;
+    // initial + debounced observer
+    setTimeout(mask, 600);
+    try {
+        var obs = new MutationObserver(function () {
+            try { mask(); } catch (e) { }
+        });
+        if (document.body) obs.observe(document.body, { childList: true, subtree: true });
+    } catch (e) { }
+})();
+
+/* -----------------------------------------------------------------
+   Page-level permission gating (deferred)
+   ----------------------------------------------------------------- */
+(function pagePermGate() {
+// Also re-wire when settings page is opened
+        var PAGE_PERM = { dashboard: 'view_dashboard', accounts: 'view_bank', reports: 'view_reports', transactions: 'view_transactions', admin: 'view_employees', products: ['purchase','sell'], merchantPage: 'merchant_create', settings: 'view_employees', installments: 'installment_create', partners: 'view', arabonSales: 'arabon_create', merchantSales: 'merchant_create' };
+
+        function applyPageGate(pageId) {
+            try {
+                var req = pageId ? PAGE_PERM[pageId] : null;
+                if (!req) return false;
+                var allowed = false;
+                if (Array.isArray(req)) {
+                    allowed = req.some(function (k) { return window.esHasPerm(k); });
+                } else {
+                    allowed = window.esHasPerm(req);
+                }
+                if (allowed) return false;
+                var page = document.getElementById(pageId);
+                if (page) page.innerHTML = '<div style="padding:24px;text-align:center;color:var(--text-muted);"><div style="font-size:2rem;margin-bottom:8px;">🔒</div><div style="font-weight:700;">لا تملك صلاحية عرض هذه الصفحة</div><div style="font-size:0.85rem;margin-top:6px;">اطلب من المدير منحك الصلاحية المطلوبة</div></div>';
+                return true;
+            } catch (e) { }
+            return false;
+        }
+
+        function wrapAll() {
+            // Wrap renderPageById
+            if (typeof window.renderPageById === 'function' && !window.renderPageById.__permWrapped) {
+                var origRP = window.renderPageById;
+                var wrappedRP = function (pageId) {
+                    if (applyPageGate(pageId)) return;
+                    return origRP.apply(this, arguments);
+                };
+                wrappedRP.__permWrapped = true;
+                window.renderPageById = wrappedRP;
+            }
+            // Wrap switchPage
+            if (typeof window.switchPage === 'function' && !window.switchPage.__permWrapped) {
+                var origSW = window.switchPage;
+                var wrappedSW = function (pageId) {
+                    var r = origSW.apply(this, arguments);
+                    try { setTimeout(function () { applyPageGate(pageId); }, 60); } catch (e) { }
+                    // data-level masking
+                    try { setTimeout(function () { if (typeof window.esMaskDataPerms === 'function') window.esMaskDataPerms(); }, 80); } catch (e) { }
+                    try { setTimeout(function () { if (typeof window.esApplyNavPerms === 'function') window.esApplyNavPerms(); }, 90); } catch (e) { }
+                    return r;
+                };
+                wrappedSW.__permWrapped = true;
+                window.switchPage = wrappedSW;
+            }
+        }
+        // Defer until bundle defines them
+        function tryWrap(attempt) {
+            window.__tryWrapAttempts = (window.__tryWrapAttempts||0)+1;
+            wrapAll();
+            if (!(window.renderPageById && window.renderPageById.__permWrapped) || !(window.switchPage && window.switchPage.__permWrapped)) {
+                if ((attempt || 0) < 60) setTimeout(function () { tryWrap((attempt || 0) + 1); }, 200);
+            }
+        }
+tryWrap(0);
+(function(){
+  var map = {
+    'dashboard': 'view_dashboard',
+    'products': ['purchase','sell'],
+    'transactions': 'view_transactions',
+    'installments': 'installment_create',
+    'arabonSales': 'arabon_create',
+    'merchantSales': 'merchant_create',
+    'partners': 'view',
+    'accounts': 'view_bank',
+    'reports': 'view_reports',
+    'admin': 'view_employees',
+    'settings': 'view_employees'
+  };
+  function has(page){
+    var req = map[page];
+    if (Array.isArray(req)) return req.some(function(k){ return window.esHasPerm && window.esHasPerm(k); });
+    return window.esHasPerm ? window.esHasPerm(req) : true;
+  }
+  function apply(){
+    try {
+      var btns = document.querySelectorAll('.side-nav button[data-page]');
+      btns.forEach(function(btn){
+        var pg = btn.getAttribute('data-page');
+        if (!(pg in map)) return;
+        btn.style.display = has(pg) ? '' : 'none';
+      });
+    } catch(e){}
+  }
+  window.esApplyNavPerms = apply;
+  // run now and retry until side-nav exists
+  function retry(n){
+    apply();
+    if ((n||0) < 60) setTimeout(function(){ retry((n||0)+1); }, 500);
+    else setInterval(apply, 1000);
+  }
+  retry(0);
+  // re-apply on session changes
+  try { var orig = window.empModuleLogin; if (typeof orig === 'function') { window.empModuleLogin = function(){ var r = orig.apply(this, arguments); setTimeout(apply, 50); return r; }; } } catch(e){}
+  try { var orig2 = window.empModuleLogout; if (typeof orig2 === 'function') { window.empModuleLogout = function(){ var r = orig2.apply(this, arguments); setTimeout(apply, 50); return r; }; } } catch(e){}
+})();
+
+})();

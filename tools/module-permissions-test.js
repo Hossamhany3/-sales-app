@@ -113,6 +113,9 @@ check('catalog covers the module functions', stats.functions >= 200
   && stats.ids.indexOf('settings.resetAll') !== -1
   && stats.ids.indexOf('admin.saveEmployee') !== -1, stats.functions);
 check('catalog ids are unique', new Set(stats.ids).size === stats.ids.length);
+check('payroll functions are grantable under manage_payroll', stats.ids.indexOf('admin.esPayrollPayOne') !== -1
+  && stats.ids.indexOf('admin.esPayrollAdvance') !== -1
+  && (admin.window.__moduleLegacyMap.manage_payroll || []).indexOf('admin.esPayrollPayAll') !== -1);
 check('destructive and accounting functions stay manager-only', ['products.deleteProduct',
   'transactions.deleteTransaction', 'installments.rescheduleInstallment',
   'arabonSales.deleteArabonSale', 'merchantSales.deleteMerchant',

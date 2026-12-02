@@ -189,6 +189,13 @@ function createHarness() {
   vm.runInContext(extractFunction('calcTransactionProfit'), ctx, { filename: 'txn-profit.js' });
   vm.runInContext(extractFunction('getCommissionEvents'), ctx, { filename: 'commission-events.js' });
   vm.runInContext(extractFunction('getTotalCommissions'), ctx, { filename: 'commissions.js' });
+  // دوال فائدة التقسيط — تُحقن في حزمة أندرويد فقط (المصدر الأصلي لا يحتويها)
+  try {
+    if (SOURCE.indexOf('function installmentTotalInterest(') !== -1) {
+      vm.runInContext(extractFunction('installmentTotalInterest'), ctx, { filename: 'inst-interest-total.js' });
+      vm.runInContext(extractFunction('installmentInterestEarnedAt'), ctx, { filename: 'inst-interest-earned.js' });
+    }
+  } catch (e) { /* المصدر لا يحتويها */ }
   // computeIncomeStatement
   vm.runInContext(extractFunction('computeIncomeStatement'), ctx, { filename: 'income.js' });
   // أنواع الحركات

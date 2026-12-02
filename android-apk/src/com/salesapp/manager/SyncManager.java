@@ -105,7 +105,16 @@ public final class SyncManager {
         try {
             if (!db.ready()) return;
             String enabled = db.get("syncEnabled");
-            String token = db.get("syncToken");
+            // الرمز يُقرأ من الخزنة المشفّرة أولاً. النسخة النصية القديمة
+            // تُنقل مرة واحدة ثم تُمحى من قاعدة kv.
+            String token = SecureStore.get(ctx, "syncToken");
+            if (isEmpty(token)) {
+                String legacyToken = db.get("syncToken");
+                if (!isEmpty(legacyToken)) {
+                    if (SecureStore.set(ctx, "syncToken", legacyToken)) db.remove("syncToken");
+                    token = legacyToken;
+                }
+            }
             String baseUrl = db.get("syncUrl");
             if (!"1".equals(enabled) || isEmpty(token)) return;
             if (isEmpty(baseUrl)) baseUrl = "https://sales-manager-sync.hossamhany2842002.workers.dev";
@@ -151,14 +160,35 @@ public final class SyncManager {
             // phase2: only remove operations the server explicitly accepted.
             // The worker deduplicates by opId, so keeping a batch for retry is safe.
             int accepted = res.has("accepted") && !res.isNull("accepted") ? res.optInt("accepted", -1) : -1;
-            if (accepted != n) {
-                recordSyncFailure(db, "partial_accept", n, accepted);
-                for (int i = 0; i < n && i < outbox.length(); i++) {
-                    JSONObject op = outbox.optJSONObject(i);
-                    if (op != null) op.put("__phase2Attempts", op.optInt("__phase2Attempts", 0) + 1);
+            // The server permanently rejects ops a member may not write (admin-only
+            // stores, deleting financial records). Drop those instead of retrying
+            // them forever; keep the rest of the batch for a retry.
+            Set<String> rejectedIds = new HashSet<>();
+            JSONArray rejectedList = res.optJSONArray("rejected");
+            if (rejectedList != null) {
+                for (int i = 0; i < rejectedList.length(); i++) {
+                    JSONObject r = rejectedList.optJSONObject(i);
+                    if (r != null) rejectedIds.add(r.optString("opId"));
                 }
+            }
+            if (accepted != n) {
+                int dropped = 0;
+                JSONArray kept = new JSONArray();
+                for (int i = 0; i < outbox.length(); i++) {
+                    JSONObject op = outbox.optJSONObject(i);
+                    String opId = op == null ? "" : op.optString("opId");
+                    if (i < n && rejectedIds.contains(opId)) {
+                        dropped++;
+                        continue;
+                    }
+                    if (i < n && op != null) op.put("__phase2Attempts", op.optInt("__phase2Attempts", 0) + 1);
+                    kept.put(op);
+                }
+                recordSyncFailure(db, "partial_accept", n, accepted);
+                outbox = kept;
                 db.set(OUTBOX_KEY, outbox.toString());
-                break;
+                if (dropped == 0) break;
+                continue;
             }
             JSONArray remaining = new JSONArray();
             for (int i = n; i < outbox.length(); i++) remaining.put(outbox.opt(i));
@@ -212,7 +242,9 @@ public final class SyncManager {
             if (!selfDeviceId.isEmpty() && selfDeviceId.equals(opDevice)) continue;
             String store = op.optString("store", "");
             if (store.isEmpty()) continue;
-            boolean admin = "admin".equals(op.optString("deviceRole", "")) || op.optBoolean("isAdmin", false);
+            // Only the role the server assigned counts; a payload flag must never
+            // promote a device to admin.
+            boolean admin = "admin".equals(op.optString("deviceRole", ""));
             String kind = op.optString("kind", "upsert");
             String entityId = String.valueOf(op.opt("entityId"));
             String ts = op.optString("ts", nowIso());
@@ -273,6 +305,8 @@ public final class SyncManager {
 
     private static void maybePushSnapshot(StoreDb db, String base, String token, String deviceId, String role) {
         try {
+            // Full snapshots are an admin action: the dashboard shows them as data.
+            if (!"admin".equals(role)) return;
             long last = parseLong(db.get(SNAPSHOT_KEY), 0L);
             if (System.currentTimeMillis() - last < SNAPSHOT_MIN_MS) return;
             JSONObject payload = new JSONObject();

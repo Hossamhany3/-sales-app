@@ -10,9 +10,13 @@ tools/sdk-dl/
 # نواتج البناء ونسخ APK القديمة
 android-apk/build/
 android-apk/dist/
-SalesManager-v1.32.*.apk
+SalesManager-*.apk
 !SalesManager-v1.32.50.apk
 !SalesManager-v1.32.51.apk
+
+# لقطات الشاشة وملفات التشخيص المؤقتة في الجذر
+screenshots/
+tmp_*.txt
 
 # حالة قاعدة بيانات المزامنة المحلية (بيانات تشغيل لا مصدر)
 sync-server/data.db

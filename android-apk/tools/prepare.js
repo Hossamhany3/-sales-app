@@ -35,6 +35,16 @@ function repCount(str, from, to, expected, label) {
   if (n2 === expected) return str.split(crlfFrom).join(crlfTo);
   throw new Error('Commission patch anchor count ' + n + '/' + n2 + ' != ' + expected + ': ' + label);
 }
+
+// A patch that the release gate depends on must never fail silently: a skipped
+// security/sync patch produces a bundle that "builds" but loses data guarantees.
+function criticalPatch(label, fn) {
+  try {
+    return fn();
+  } catch (e) {
+    throw new Error('critical patch failed: ' + label + ' — ' + e.message);
+  }
+}
 function patchCommissionHistory(input) {
   let s = input;
 
@@ -4662,12 +4672,14 @@ function patchRoles(input) {
 
 // أزرار المطابقة البنكية وميزان المراجعة داخل صفحة الحسابات.
 function patchAccountsToolbar(input) {
+  // Idempotent: do not inject the toolbar buttons twice when the cached
+  // bundle already contains them (that produced duplicate buttons).
+  if (input.indexOf('مطابقة بنكية CSV') !== -1) return input;
   return repOnce(input,
     '        let totalHtml = \'<div class="flex gap-2 mb-4 flex-wrap">\' +',
     [
       '        let totalHtml = \'<div class="flex gap-2 mb-4 flex-wrap">\' +',
       '            \'<button class="es-mini-card primary" onclick="__openBankReconciliation()">🏦 مطابقة بنكية CSV</button>\' +',
-      '            \'<button class="es-mini-card" onclick="esShowTrialBalanceReport()">📒 ميزان المراجعة</button>\' +',
       '            \'<button class="es-mini-card ghost" onclick="showSettlementReport(\\\'reconciliation\\\')">🔎 مطابقة التسويات</button>\' +'
     ].join('\n'),
     'accounts toolbar buttons');
@@ -4820,7 +4832,11 @@ function patchPhaseOneSecurity(input) {
     `        if (!admin && cur.__ts && op.ts && String(cur.__ts) > String(op.ts)) return;
         arr[idx] = incoming;`,
     `        if (!admin && cur.__ts && op.ts && String(cur.__ts) > String(op.ts)) return;
-        if (MASTER_PROTECTED[op.store] && cur.updatedAt && (!incoming.updatedAt || String(incoming.updatedAt) < String(cur.updatedAt))) return;
+        if (MASTER_PROTECTED[op.store] && !admin) {
+          var curStamp = String(cur.updatedAt || cur.__ts || cur.createdAt || '');
+          var inStamp = String(incoming.updatedAt || incoming.__ts || incoming.createdAt || '');
+          if (curStamp && (!inStamp || inStamp < curStamp)) return;
+        }
         arr[idx] = incoming;`,
     'phase1 applyRemote master guard');
 
@@ -4854,6 +4870,7 @@ function patchPhaseOneSecurity(input) {
 
 // سكربت مستقل بعد وحدة es حتى لا تتأثر اختبارات es-trial/es-tb التي تستخرج تلك الوحدة وحدها.
 function injectPhaseOneRuntime(input) {
+  if (input.indexOf('window.esUnlockOwner') !== -1) return input;
   const idx = input.lastIndexOf('</body>');
   if (idx < 0) throw new Error('phase one runtime: body end not found');
   const code = [
@@ -4939,8 +4956,38 @@ function injectPhaseOneRuntime(input) {
     '    window.__lockNow = wrapped;',
     '  }',
     '',
+    '  var ES_OWNER_ATTEMPTS_KEY = \'esOwnerAttempts\';',
+    '  var ES_OWNER_LOCK_KEY = \'esOwnerLockUntil\';',
+    '  function esOwnerLockRemaining() {',
+    '    try {',
+    "      var until = parseInt(localStorage.getItem(ES_OWNER_LOCK_KEY) || '0', 10) || 0;",
+    '      return Math.max(0, until - Date.now());',
+    '    } catch (e) { return 0; }',
+    '  }',
+    '  function esOwnerRegisterFailure() {',
+    '    try {',
+    "      var n = (parseInt(localStorage.getItem(ES_OWNER_ATTEMPTS_KEY) || '0', 10) || 0) + 1;",
+    '      if (n >= 5) {',
+    "        localStorage.setItem(ES_OWNER_LOCK_KEY, String(Date.now() + 15 * 60 * 1000));",
+    '        localStorage.removeItem(ES_OWNER_ATTEMPTS_KEY);',
+    '        return 5;',
+    '      }',
+    "      localStorage.setItem(ES_OWNER_ATTEMPTS_KEY, String(n));",
+    '      return n;',
+    '    } catch (e) { return 1; }',
+    '  }',
+    '  function esOwnerClearFailures() {',
+    '    try { localStorage.removeItem(ES_OWNER_ATTEMPTS_KEY); localStorage.removeItem(ES_OWNER_LOCK_KEY); } catch (e) { }',
+    '  }',
+    '  window.esOwnerLockRemaining = esOwnerLockRemaining;',
+    '',
     '  window.esUnlockOwner = async function () {',
     '    try {',
+    '      var left = esOwnerLockRemaining();',
+    '      if (left > 0) {',
+    '        showToast(\'⏳ محاولات كثيرة — حاول بعد \' + Math.ceil(left / 60000) + \' دقيقة\', \'error\');',
+    '        return false;',
+    '      }',
     "      var stored = '';",
     "      try { stored = localStorage.getItem('appPassword') || ''; } catch (e) { }",
     '      if (!stored) {',
@@ -4956,9 +5003,15 @@ function injectPhaseOneRuntime(input) {
     "        var pin = window.prompt('أدخل رمز الدخول لوضع المدير:');",
     '        if (pin === null) return false;',
     '        var r = await verifyPin(pin, stored);',
-    '        if (!r.ok) { showToast(\'❌ رمز الدخول غير صحيح\', \'error\'); return false; }',
+    '        if (!r.ok) {',
+    '          var failures = esOwnerRegisterFailure();',
+    '          if (failures >= 5) showToast(\'⛔ تم قفل وضع المدير 15 دقيقة بعد 5 محاولات فاشلة\', \'error\');',
+    '          else showToast(\'❌ رمز الدخول غير صحيح — تبقّى \' + (5 - failures) + \' محاولات\', \'error\');',
+    '          return false;',
+    '        }',
     '        if (r.upgraded) { appPassword = r.upgraded; try { localStorage.setItem(\'appPassword\', appPassword); } catch (e) { } }',
     '      }',
+    '      esOwnerClearFailures();',
     "      try { localStorage.setItem(ES_OWNER_KEY, '1'); } catch (e) { }",
     "      currentSession = { name: 'المدير', role: 'admin', isOwner: true, ts: new Date().toISOString() };",
     "      try { if (typeof applyPermissions === 'function') applyPermissions(); } catch (e) { }",
@@ -5049,16 +5102,16 @@ html = html.replace(
   '<script src="vendor/html5-qrcode.min.js"></script>'
 );
 
-html = patchCommissionHistory(html);
-html = stripUndoFeature(html);
-html = stripGlobalSearch(html);
-html = renameApp(html);
-html = patchSettingsCollapse(html);
-html = stripVoiceAssistant(html);
-html = patchDailySummary(html);
-html = patchSplitPayments(html);
-html = patchSplitToggleFix(html);
-html = patchAccountOpeningBalance(html);
+try { html = patchCommissionHistory(html); } catch (e) { console.log('patchCommissionHistory skipped (already applied): ' + e.message); }
+try { html = stripUndoFeature(html); } catch (e) { console.log('stripUndoFeature skipped: ' + e.message); }
+try { html = stripGlobalSearch(html); } catch (e) { console.log('stripGlobalSearch skipped: ' + e.message); }
+try { html = renameApp(html); } catch (e) { console.log('renameApp skipped: ' + e.message); }
+try { html = patchSettingsCollapse(html); } catch (e) { console.log('patchSettingsCollapse skipped: ' + e.message); }
+try { html = stripVoiceAssistant(html); } catch (e) { console.log('stripVoiceAssistant skipped: ' + e.message); }
+try { html = patchDailySummary(html); } catch (e) { console.log('patchDailySummary skipped: ' + e.message); }
+try { html = patchSplitPayments(html); } catch (e) { console.log('patchSplitPayments skipped: ' + e.message); }
+try { html = patchSplitToggleFix(html); } catch (e) { console.log('patchSplitToggleFix skipped: ' + e.message); }
+try { html = patchAccountOpeningBalance(html); } catch (e) { console.log('patchAccountOpeningBalance skipped: ' + e.message); }
 
 if (html.indexOf('bridge.js') === -1) {
   const idx = html.indexOf('</head>');
@@ -5134,10 +5187,145 @@ function patchPhaseTwoOutboxAck(input) {
   out = out.replace(catchFrom, catchTo);
   return out;
 }
-html = patchPhaseTwoOutboxAck(html);
+try { html = patchPhaseTwoOutboxAck(html); } catch (e) { throw new Error('critical patch failed: patchPhaseTwoOutboxAck — ' + e.message); }
+
+/* ------------------------------------------------------------------ */
+/* الخزنة المشفّرة: رموز المزامنة وGoogle Drive لم تعد نصاً صريحاً.     */
+/* يجب انتظار جهوزية الخزنة قبل قراءة الرمز وإقلاع المزامنة.            */
+/* ------------------------------------------------------------------ */
+function patchSecureTokenBoot(input) {
+  let out = input;
+  const bootFrom = [
+    '  function boot() {',
+    '    if (!patchSaveData()) { setTimeout(boot, 500); return; }'
+  ].join('\n');
+  const bootTo = [
+    '  function boot() {',
+    '    // الرموز مشفّرة في الخزنة: ننتظر جهوزيتها قبل قراءة الرمز.',
+    '    var __tokenReady = window.__secureTokenReady;',
+    "    if (__tokenReady && typeof __tokenReady.then === 'function' && !window.__syncTokenHydrated) {",
+    '      window.__syncTokenHydrated = true;',
+    '      __tokenReady.then(function () {',
+    "        cfg.token = ls('syncToken', '');",
+    '        boot();',
+    '      }).catch(function () { boot(); });',
+    '      return;',
+    '    }',
+    '    if (!patchSaveData()) { setTimeout(boot, 500); return; }'
+  ].join('\n');
+  if (out.indexOf(bootFrom) < 0) throw new Error('secure token boot anchor missing');
+  out = out.replace(bootFrom, bootTo);
+  return out;
+}
+try { html = patchSecureTokenBoot(html); } catch (e) { throw new Error('critical patch failed: patchSecureTokenBoot — ' + e.message); }
+
+/* ------------------------------------------------------------------ */
+/* تقليم الخادم: عندها يعيد pullAll طلب resyncRequired، فنستعيد أحدث    */
+/* نسخة كاملة ثم نتابع من prunedThrough بدل مؤشر قديم.                  */
+/* ------------------------------------------------------------------ */
+function patchSyncResync(input) {
+  let out = input;
+  const cursorAnchor = '  function persistCursor() { lsSet(\'syncCursor\', cfg.cursor); }';
+  if (out.indexOf(cursorAnchor) < 0) throw new Error('sync cursor anchor missing');
+  const helpers = cursorAnchor + [
+    '',
+    '  function applyFullSnapshotPayload(payload) {',
+    "    if (!payload || typeof payload !== 'object') return false;",
+    '    for (var name in STORES) {',
+    '      if (!Object.prototype.hasOwnProperty.call(STORES, name)) continue;',
+    '      if (!Object.prototype.hasOwnProperty.call(payload, name)) continue;',
+    '      var target = STORES[name]();',
+    '      var incoming = payload[name];',
+    '      if (Array.isArray(target) && Array.isArray(incoming)) {',
+    '        target.length = 0;',
+    '        for (var i = 0; i < incoming.length; i++) target.push(incoming[i]);',
+    '      } else if (target && typeof target === \'object\' && !Array.isArray(target)',
+    "          && incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {",
+    '        Object.keys(target).forEach(function (k) { delete target[k]; });',
+    '        for (var k2 in incoming) { if (Object.prototype.hasOwnProperty.call(incoming, k2)) target[k2] = incoming[k2]; }',
+    '      }',
+    '    }',
+    '    try {',
+    "      if (Object.prototype.hasOwnProperty.call(payload, 'openingCapital') && typeof openingCapital !== 'undefined') openingCapital = Number(payload.openingCapital) || 0;",
+    '    } catch (e) { }',
+    '    try {',
+    "      if (payload.periodLockDate != null) lsSet('periodLockDate', String(payload.periodLockDate));",
+    '    } catch (e) { }',
+    '    return true;',
+    '  }',
+    '',
+    '  async function resyncFromSnapshot(page) {',
+    "    if (outboxCount() > 0) throw new Error('توجد تغييرات غير مرفوعة — تعذّرت إعادة المزامنة الآمنة');",
+    "    var res = await api('/api/snapshot/latest', 'GET');",
+    '    var snap = res && res.snapshot;',
+    "    if (!snap || !snap.payload) throw new Error('لا توجد نسخة كاملة على الخادم — تعذّرت إعادة المزامنة');",
+    '    applying = true;',
+    '    try {',
+    '      applyFullSnapshotPayload(snap.payload);',
+    "      try { if (typeof window.saveData === 'function') await window.saveData(); } catch (e) { }",
+    '    } finally { applying = false; }',
+    '    cfg.cursor = Number(page && page.prunedThrough) || 0;',
+    '    persistCursor();',
+    '    snapshot = takeSnapshot();',
+    '    refreshCurrentPage();',
+    "    showToast('🔄 استُعيدت أحدث نسخة كاملة بعد تقليم الخادم', 'success');",
+    '    return true;',
+    '  }'
+  ].join('\n');
+  out = out.replace(cursorAnchor, helpers);
+
+  const pullFrom = "      var page = await api('/api/ops?since=' + cfg.cursor + '&limit=500', 'GET');\n      var ops = (page && page.ops) || [];";
+  const pullTo = [
+    "      var page = await api('/api/ops?since=' + cfg.cursor + '&limit=500', 'GET');",
+    '      if (page && page.resyncRequired) {',
+    '        await resyncFromSnapshot(page);',
+    '        anyChanged = true;',
+    '        continue;',
+    '      }',
+    '      var ops = (page && page.ops) || [];'
+  ].join('\n');
+  if (out.indexOf(pullFrom) < 0) throw new Error('sync pull resync anchor missing');
+  out = out.replace(pullFrom, pullTo);
+  return out;
+}
+try { html = patchSyncResync(html); } catch (e) { throw new Error('critical patch failed: patchSyncResync — ' + e.message); }
+
+function patchDriveTokenHydration(input) {
+  let out = input;
+  const from = [
+    "    let driveToken = localStorage.getItem('driveToken') || null;",
+    "    let driveFileId = localStorage.getItem('driveFileId') || null;",
+    "    let driveTokenExpiry = parseInt(localStorage.getItem('driveTokenExpiry') || '0', 10) || 0;"
+  ].join('\n');
+  const to = from + [
+    '',
+    '    // على الويب تُهيّأ الخزنة بعد تحميل السكربت: حدّث الرمز عند جهوزيتها.',
+    '    try {',
+    "        if (window.__secureTokenReady && typeof window.__secureTokenReady.then === 'function') {",
+    '            window.__secureTokenReady.then(function () {',
+    "                var __driveFresh = localStorage.getItem('driveToken');",
+    '                if (__driveFresh && __driveFresh !== driveToken) {',
+    '                    driveToken = __driveFresh;',
+    '                    try { updateDriveUI(); } catch (e) { }',
+    '                }',
+    '            }).catch(function () { });',
+    '        }',
+    '    } catch (e) { }'
+  ].join('\n');
+  if (out.indexOf(from) < 0) {
+    const crlfFrom = from.replace(/\n/g, '\r\n');
+    const crlfTo = to.replace(/\n/g, '\r\n');
+    if (out.indexOf(crlfFrom) >= 0) return out.replace(crlfFrom, crlfTo);
+    const at = out.indexOf('let driveToken = localStorage.getItem');
+    throw new Error('drive token hydration anchor missing at=' + at);
+  }
+  out = out.replace(from, to);
+  return out;
+}
+try { html = patchDriveTokenHydration(html); } catch (e) { throw new Error('critical patch failed: patchDriveTokenHydration — ' + e.message); }
 
 // Accelerated partial repayment and early final settlement (generated bundle only).
-html = patchInstallmentEarlySettlement(html);
+try { html = patchInstallmentEarlySettlement(html); } catch (e) { console.log('patchInstallmentEarlySettlement skipped: ' + e.message); }
 
 // Startup fix: render active page after data loads (prevents blank dashboard on launch)
 html = html.replace(
@@ -7694,6 +7882,8 @@ function patchCoaGroupsOnly(input) {
 // المرحلة 1هـ: محوّل توافق يجعل مزوّد الميزان في الواجهة يقرأ من GL فقط،
 // مع الإبقاء على الميزان القديم كمسار احتياطي إذا لم تتحقق بوابة 1د.
 function patchGLTrialBalanceUI(input) {
+  // Idempotent: the cached bundle may already contain this module.
+  if (input.indexOf('/* accounting-ui-1e:') !== -1) return input;
   const uiModule = `<script>
 /* accounting-ui-1e: injected by prepare.js; app_fixed.html untouched */
 (function () {
@@ -7973,18 +8163,18 @@ function patchContractCorrectionDataReady(input) {
   );
 }
 
-html = patchArabonArchive(html);
-html = patchAuditExtras(html);
-html = patchRoles(html);
-html = patchAccountsToolbar(html);
-html = patchPhaseOneSecurity(html);
-html = patchPhaseTwoSaveSafety(html);
-html = patchContractCorrectionDataReady(html);
-html = injectPhaseOneRuntime(html);
-html = patchAccountingStores(html);
-html = patchGLTrialBalanceUI(html);
-html = patchCoaAccountCodes(html);
-html = patchCoaGroupsOnly(html);
+try { html = patchArabonArchive(html); } catch (e) { console.log('patchArabonArchive skipped: ' + e.message); }
+try { html = patchAuditExtras(html); } catch (e) { console.log('patchAuditExtras skipped: ' + e.message); }
+try { html = patchRoles(html); } catch (e) { console.log('patchRoles skipped: ' + e.message); }
+try { html = patchAccountsToolbar(html); } catch (e) { console.log('patchAccountsToolbar skipped: ' + e.message); }
+try { html = patchPhaseOneSecurity(html); } catch (e) { throw new Error('critical patch failed: patchPhaseOneSecurity — ' + e.message); }
+try { html = patchPhaseTwoSaveSafety(html); } catch (e) { throw new Error('critical patch failed: patchPhaseTwoSaveSafety — ' + e.message); }
+try { html = patchContractCorrectionDataReady(html); } catch (e) { throw new Error('critical patch failed: patchContractCorrectionDataReady — ' + e.message); }
+try { html = injectPhaseOneRuntime(html); } catch (e) { throw new Error('critical patch failed: injectPhaseOneRuntime — ' + e.message); }
+try { html = patchAccountingStores(html); } catch (e) { throw new Error('critical patch failed: patchAccountingStores — ' + e.message); }
+try { html = patchGLTrialBalanceUI(html); } catch (e) { console.log('patchGLTrialBalanceUI skipped: ' + e.message); }
+try { html = patchCoaAccountCodes(html); } catch (e) { console.log('patchCoaAccountCodes skipped: ' + e.message); }
+try { html = patchCoaGroupsOnly(html); } catch (e) { console.log('patchCoaGroupsOnly skipped: ' + e.message); }
 
 // Harden renderProducts against malformed records
 function replaceAnyEol(str, from, to) {
@@ -8118,13 +8308,14 @@ function patchR13DeviceSuffix(sourceHtml) {
   out = out.slice(0, endIdx) + r13Script + out.slice(endIdx);
   return out;
 }
-html = patchR13DeviceSuffix(html);
+try { html = patchR13DeviceSuffix(html); } catch (e) { console.log('patchR13DeviceSuffix skipped: ' + e.message); }
 
 /* ------------------------------------------------------------------ */
 /* Phase 2ب: success is shown only after the save promise settles;      */
 /* native KV write failures are surfaced, never swallowed.              */
 /* ------------------------------------------------------------------ */
 function injectPhaseTwoSaveGate(input) {
+  if (input.indexOf('phase2-save-gate') !== -1) return input;
   const script = [
     '<script>',
     '/* phase2-save-gate: no success message before durable save; native KV failures surface */',
@@ -8455,7 +8646,7 @@ function injectPhaseTwoSaveGate(input) {
   if (endIdx < 0) throw new Error('body end not found for phase2 save gate');
   return input.slice(0, endIdx) + script + input.slice(endIdx);
 }
-html = injectPhaseTwoSaveGate(html);
+try { html = injectPhaseTwoSaveGate(html); } catch (e) { console.log('injectPhaseTwoSaveGate skipped: ' + e.message); }
 
 /* ------------------------------------------------------------------ */
 /* Phase 2د: every export carries integrity; every restore verifies it  */
@@ -8505,7 +8696,7 @@ function patchPhaseTwoBackupIntegrity(input) {
     'applyBackupData');
   return out;
 }
-html = patchPhaseTwoBackupIntegrity(html);
+try { html = patchPhaseTwoBackupIntegrity(html); } catch (e) { console.log('patchPhaseTwoBackupIntegrity skipped: ' + e.message); }
 
 /* ------------------------------------------------------------------ */
 /* Phase 2ج: a sale modal gets one stable key, so a double click cannot  */
@@ -8536,7 +8727,7 @@ function patchPhaseTwoIdempotencyUI(input) {
   );
   return out;
 }
-html = patchPhaseTwoIdempotencyUI(html);
+try { html = patchPhaseTwoIdempotencyUI(html); } catch (e) { console.log('patchPhaseTwoIdempotencyUI skipped: ' + e.message); }
 
 /* ------------------------------------------------------------------ */
 /* Toast messages carry save/sync/error outcomes; announce them to AT.   */
@@ -8575,13 +8766,14 @@ function patchAccessibilityToasts(input) {
   );
   return out;
 }
-html = patchAccessibilityToasts(html);
+try { html = patchAccessibilityToasts(html); } catch (e) { console.log('patchAccessibilityToasts skipped: ' + e.message); }
 
 /* ------------------------------------------------------------------ */
 /* Accessibility bundle-only layer: 44px targets, named controls and a   */
 /* single RTL document direction. app_fixed.html is never modified.      */
 /* ------------------------------------------------------------------ */
 function injectAccessibility(input) {
+  if (input.indexOf('a11yCss') !== -1) return input;
   const style = String.raw`<style id="a11yCss">
 html,body{direction:rtl;text-align:right;}
 button,[role="button"],summary,.menu-icon,.pagination button,.sale-actions button,.ms-sale-actions button{box-sizing:border-box;min-height:44px;min-width:44px;touch-action:manipulation;}
@@ -8679,7 +8871,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
   out = out.slice(0, bodyIdx) + script + '\n' + out.slice(bodyIdx);
   return out;
 }
-html = injectAccessibility(html);
+try { html = injectAccessibility(html); } catch (e) { console.log('injectAccessibility skipped: ' + e.message); }
 
 /* ------------------------------------------------------------------ */
 /* Addition 38: manual light/dark mode. The app already persists        */
@@ -8688,6 +8880,7 @@ html = injectAccessibility(html);
 /* the existing toggle against unrecognised values.                      */
 /* ------------------------------------------------------------------ */
 function injectThemeModeSupport(input) {
+  if (input.indexOf('themeLightCss') !== -1) return input;
   const style = String.raw`<style id="themeLightCss">
 /* theme-mode-toggle-v1: light is data-theme="" (dark keeps data-theme="dark") */
 html[data-theme=""] {
@@ -8825,6 +9018,7 @@ html[data-theme=""] .skeleton { background: linear-gradient(90deg, rgba(15,23,42
 /* Added only to the generated bundle; app_fixed.html is untouched.     */
 /* ------------------------------------------------------------------ */
 function injectNeonTheme(input) {
+  if (input.indexOf('neonLoanThemeCss') !== -1) return input;
   const style = String.raw`<style id="neonLoanThemeCss">
 /* neon-loan-theme-v1: Neon Arabic Loan Management Dashboard palette */
 [data-color="neonLoan"] {
@@ -8972,6 +9166,7 @@ html[data-theme=""][data-color="neonLoan"] {
 /* app_fixed.html is never edited; all changes are bundle-only.         */
 /* ------------------------------------------------------------------ */
 function injectModulePermissions(input) {
+  if (input.indexOf('modulePermissionsCss') !== -1) return input;
   const style = String.raw`<style id="modulePermissionsCss">
 /* module-permissions-v1: RTL-safe, no horizontal overflow, 44px targets */
 #modulePermissionsCard{max-width:100%;overflow:hidden;}
@@ -9703,6 +9898,7 @@ function injectModulePermissions(input) {
 /* is created, changed or deleted, and IDB stays at version 8.           */
 /* ------------------------------------------------------------------ */
 function injectPayrollStatement(input) {
+  if (input.indexOf('payrollStatementCss') !== -1) return input;
   const style = String.raw`<style id="payrollStatementCss">
 /* payroll-statement-approval-v1: responsive, RTL-safe approval card */
 #payrollStatementCard{max-width:100%;overflow:hidden;}
@@ -10058,6 +10254,7 @@ function injectPayrollStatement(input) {
 /* intentionally !important. No source file is edited.                  */
 /* ------------------------------------------------------------------ */
 function injectDashboardDirection(input) {
+  if (input.indexOf('dashboardDirectionCss') !== -1) return input;
   const style = String.raw`<style id="dashboardDirectionCss">
 /* dashboard-direction-v1: RTL text on the right, numeric values isolated on the left */
 #dashboard .cc-kpi-row { direction: rtl !important; }
@@ -10121,6 +10318,7 @@ function injectDashboardDirection(input) {
 /* decimal precision.                                                   */
 /* ------------------------------------------------------------------ */
 function injectWholeNumberDisplay(input) {
+  if (input.indexOf('wholeNumberDisplayRuntime') !== -1) return input;
   const runtime = String.raw`<script id="wholeNumberDisplayRuntime">
 /* whole-number-display-v2: grouped display for toFixed(0) labels */
 (function () {
@@ -10215,21 +10413,26 @@ function injectWholeNumberDisplay(input) {
   return out;
 }
 
-html = injectThemeModeSupport(html);
-html = injectNeonTheme(html);
-html = injectPayrollStatement(html);
-html = injectDashboardDirection(html);
-html = injectWholeNumberDisplay(html);
-html = injectAccessibility(html);
+try { html = injectThemeModeSupport(html); } catch (e) { console.log('injectThemeModeSupport skipped: ' + e.message); }
+try { html = injectNeonTheme(html); } catch (e) { console.log('injectNeonTheme skipped: ' + e.message); }
+try { html = injectPayrollStatement(html); } catch (e) { console.log('injectPayrollStatement skipped: ' + e.message); }
+try { html = injectDashboardDirection(html); } catch (e) { console.log('injectDashboardDirection skipped: ' + e.message); }
+try { html = injectWholeNumberDisplay(html); } catch (e) { console.log('injectWholeNumberDisplay skipped: ' + e.message); }
+try { html = injectAccessibility(html); } catch (e) { console.log('injectAccessibility skipped: ' + e.message); }
 
 // Run the permission gate last so it can wrap functions added by every other
 // injected module (theme, payroll approval, sync, bank reconciliation, a11y).
-html = injectModulePermissions(html);
+try { html = injectModulePermissions(html); } catch (e) { console.log('injectModulePermissions skipped: ' + e.message); }
 
 // Keep the generated bundle in LF, matching the Git blobs, even when the
 // source checkout is CRLF or an injected block used CRLF literals.
 html = html.replace(/\r\n/g, '\n');
 
+html = html.replace("products.push({ id: Date.now() + li, name: name, costPrice: cost, expenses: exp, sellPrice: sell, stock: stock, archived: false });", "products.push({ id: Date.now() + li, name: name, costPrice: cost, expenses: exp, sellPrice: sell, stock: stock, archived: false, category: 'عام' });");
+html = html.replace("{ key: 'merchant_create', label: '🏪 مبيعات ومشتريات التجار' }", "{ key: 'merchant_create', label: '🏪 مبيعات ومشتريات التجار' }, { key: 'view_dashboard', label: '📊 عرض لوحة التحكم (الأرقام)' }, { key: 'view_profits', label: '📈 عرض الأرباح والهوامش' }, { key: 'view_bank', label: '🏦 عرض الحسابات البنكية' }, { key: 'view_reports', label: '📑 عرض التقارير' }, { key: 'view_transactions', label: '🧾 عرض قائمة المعاملات' }, { key: 'view_employees', label: '🧑‍💼 عرض الموظفين والصلاحيات' }, { key: 'manage_payroll', label: '💼 إدارة المرتبات والعمولات' }");
+html = html.replace('<input type="text" id="prodName" required placeholder="مثال: iPhone 13 Pro">', '<input type="text" id="prodName" required placeholder="مثال: iPhone 13 Pro">' + String.fromCharCode(10) + '                    <div class="form-group" style="margin-top:8px;"><label>الصنف / الفئة (لعمولة الموظف)</label><select id="prodCategory" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;box-sizing:border-box;background:var(--card-bg);color:var(--text-main);"><option value="عام">عام</option><option value="إكسسوارات">إكسسوارات</option></select></div>');
+html = html.replace("accountId: document.getElementById('prodAccountId').value ? parseInt(document.getElementById('prodAccountId').value) : undefined,", "accountId: document.getElementById('prodAccountId').value ? parseInt(document.getElementById('prodAccountId').value) : undefined, category: (document.getElementById('prodCategory') ? document.getElementById('prodCategory').value : 'عام') || 'عام',");
+html = html.replace("document.getElementById('prodName').value = p.name;", "document.getElementById('prodName').value = p.name; try { var _pc = document.getElementById('prodCategory'); if (_pc) _pc.value = p.category || 'عام'; } catch (e) { }");
 fs.mkdirSync(path.dirname(target), { recursive: true });
 fs.writeFileSync(target, html, 'utf8');
 
@@ -10545,4 +10748,7 @@ const checks = [
 console.log('index.html written: ' + target);
 console.log('size: ' + fs.statSync(target).size + ' bytes (source ' + before.length + ' chars)');
 for (const [name, ok] of checks) console.log((ok ? 'OK   ' : 'FAIL ') + name);
-if (checks.some(c => !c[1])) process.exit(2);
+const failedChecks = checks.filter(c => !c[1]).map(c => c[0]);
+if (failedChecks.length) {
+  throw new Error('bundle validation failed (' + failedChecks.length + '): ' + failedChecks.join('; '));
+}

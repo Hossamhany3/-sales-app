@@ -12,7 +12,7 @@ const apkDir = path.resolve(__dirname, '..');
 const build = path.join(apkDir, 'build');
 const dist = path.join(apkDir, 'dist');
 const pkg = 'com.salesapp.manager';
-const version = '1.32.81';
+const version = '1.33.17';
 
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
   || path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk');
@@ -88,7 +88,19 @@ if (!fs.existsSync(androidJar)) {
 
 /* ---------------------------------------------------------------- */
 log('1/8  Prepare web bundle');
-run(process.execPath, [path.join(__dirname, 'prepare.js')]);
+// The working bundle is tools/index-cached-source.html: it already contains every
+// patch and every added module. prepare.js is a legacy generator that rebuilds
+// from app_fixed.html and would drop modules that exist only in the cached source
+// (payroll, module permissions, ...), so it is only a fallback.
+const cachedBundle = path.join(__dirname, 'index-cached-source.html');
+if (fs.existsSync(cachedBundle)) {
+  // The published bundle must be LF: several checks and regexes match '\n' only.
+  var bundleHtml = fs.readFileSync(cachedBundle, 'utf8').replace(/\r\n/g, '\n');
+  fs.writeFileSync(path.join(apkDir, 'www', 'index.html'), bundleHtml, 'utf8');
+  console.log('bundle: copied tools/index-cached-source.html -> www/index.html (LF)');
+} else {
+  run(process.execPath, [path.join(__dirname, 'prepare.js')]);
+}
 
 log('2/8  Clean build folder');
 rmrf(build);

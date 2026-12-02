@@ -1,0 +1,1125 @@
+<script id="payrollModuleRuntime">
+/* payroll-module-v2: استحقاق شهري (521/213-SAL) وصرف جزئي (213-SAL/نقدية)
+   قرارات المالك (ديسمبر 2026):
+   • لا ضريبة ولا تأمينات ولا إجازات — أُلغيت من الحساب والشاشة.
+   • عمولة الشهر تُضم إلى صافي المرتب في استحقاق واحد.
+   • الموقوف لا يستحق، وفترة التجربة يستحق.
+   • راتب جزئي بالأيام لمن يُعيَّن أو ينتهي داخل الشهر.
+   • الراتب الفعلي للشهر من salaryHistory (تاريخ سريان).
+   • بدل/خصم/مكافأة الشهر والسلف تُحفظ على ملف الموظف (تُزامَن وتُنسخ احتياطياً).
+   • منح السلفة = صرف نقدي فوري من الحساب المختار.
+   • عكس استحقاق شهر قبل صرفه مع سبب يُسجَّل في سجل التدقيق.
+*/
+(function () {
+  'use strict';
+  if (window.__payrollModuleReady === true) return;
+
+  var PAY_CATEGORY = 'رواتب وأجور';
+  var CARD_ID = 'payrollCard';
+  var MIGRATION_KEY = 'payrollLocalMigratedV2';
+  var LEGACY_ADJ = 'payrollAdjustmentsV1';
+  var LEGACY_ADV = 'salaryAdvancesV1';
+
+  function toast(msg, kind) {
+    try { if (typeof showToast === 'function') { showToast(msg, kind || 'success'); return; } } catch (e) { }
+    try { if (window.showToast) window.showToast(msg, kind || 'success'); } catch (e2) { }
+  }
+  // الصلاحية القابلة للضبط: إدارة المرتبات (تُمنح من مصفوفة صلاحيات الوظائف) مع رجوع آمن للمدير
+  function adminGate() {
+    try {
+      if (typeof requirePermission === 'function') return requirePermission('manage_payroll', 'إدارة المرتبات والعمولات');
+    } catch (e) { }
+    try { if (typeof requireAdmin === 'function') return requireAdmin(); } catch (e2) { }
+    return true;
+  }
+  function escHtml(v) {
+    try { if (typeof esc === 'function') return esc(v); } catch (e) { }
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function num(v) { var n = Number(v); return isFinite(n) ? n : 0; }
+  function round2(v) { return Math.round(num(v) * 100) / 100; }
+  function money(v) {
+    var n = round2(v);
+    if (window.__esWholeNumber) return window.__esWholeNumber(n);
+    return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  }
+  function baseId(id) {
+    if (typeof window.__r13Base === 'function') return String(window.__r13Base(id));
+    return String(id == null ? '' : id).replace(/~d[^|]*$/, '').replace(/_[cb]$/, '');
+  }
+  function allEmployees() {
+    return (typeof employees !== 'undefined' && Array.isArray(employees)) ? employees : [];
+  }
+  function employeeById(empId) {
+    var list = allEmployees().filter(function (e) { return e && String(e.id) === String(empId); });
+    return list.length ? list[0] : null;
+  }
+  function allTransactions() {
+    return (typeof transactions !== 'undefined' && Array.isArray(transactions)) ? transactions : [];
+  }
+  function todayKey() {
+    if (typeof window.todayLocalKey === 'function') return window.todayLocalKey();
+    var d = new Date();
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+
+  // ── الشهر وفترة الخدمة ──
+  function monthParts(month) {
+    var m = /^(\d{4})-(\d{2})$/.exec(String(month || ''));
+    if (!m) {
+      var d = new Date();
+      return { y: d.getFullYear(), m: d.getMonth() + 1 };
+    }
+    return { y: Number(m[1]), m: Number(m[2]) };
+  }
+  function monthStart(month) { var p = monthParts(month); return p.y + '-' + pad2(p.m) + '-01'; }
+  function monthEnd(month) {
+    var p = monthParts(month);
+    var last = new Date(p.y, p.m, 0).getDate();
+    return p.y + '-' + pad2(p.m) + '-' + pad2(last);
+  }
+  function daysInMonth(month) { var p = monthParts(month); return new Date(p.y, p.m, 0).getDate(); }
+  function currentMonth() { var d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1); }
+  function inService(emp, month) {
+    if (!emp) return false;
+    var start = monthStart(month), end = monthEnd(month);
+    var hired = emp.hireDate ? String(emp.hireDate).slice(0, 10) : '';
+    var left = emp.endDate ? String(emp.endDate).slice(0, 10) : '';
+    if (hired && hired > end) return false;
+    if (left && left < start) return false;
+    return true;
+  }
+  // الموقوف لا يستحق؛ فترة التجربة والنشط يستحقان.
+  function payableStatus(emp) { return String((emp && emp.status) || 'active') !== 'suspended'; }
+  function eligible(month) {
+    return allEmployees().filter(function (e) { return e && inService(e, month) && payableStatus(e); });
+  }
+  // أيام الخدمة الفعلية داخل الشهر (للراتب الجزئي)
+  function serviceDays(emp, month) {
+    if (!emp) return 0;
+    var start = monthStart(month), end = monthEnd(month);
+    var hired = emp.hireDate ? String(emp.hireDate).slice(0, 10) : '';
+    var left = emp.endDate ? String(emp.endDate).slice(0, 10) : '';
+    var s = (hired && hired > start) ? hired : start;
+    var e = (left && left < end) ? left : end;
+    if (s > e) return 0;
+    var diff = (new Date(e).getTime() - new Date(s).getTime()) / 86400000;
+    if (!isFinite(diff) || diff < 0) return 0;
+    return Math.round(diff) + 1;
+  }
+
+  // ── بدل/خصم/مكافأة الشهر — على ملف الموظف ──
+  function monthRow(emp, month) {
+    var box = emp && emp.payrollMonthly;
+    if (!box || typeof box !== 'object') return null;
+    return box[month] || null;
+  }
+  // الراتب الساري للشهر من salaryHistory (يرجع للراتب الحالي إن لم يوجد تاريخ)
+  function salaryAt(emp, month) {
+    var end = monthEnd(month);
+    var hist = (emp && Array.isArray(emp.salaryHistory)) ? emp.salaryHistory.slice() : [];
+    hist = hist.filter(function (h) { return h && h.from; })
+      .sort(function (a, b) { return new Date(a.from) - new Date(b.from); });
+    var chosen = null;
+    hist.forEach(function (h) { if (String(h.from).slice(0, 10) <= end) chosen = h; });
+    if (chosen) {
+      return { base: num(chosen.baseSalary), allowance: num(chosen.allowance), deduction: num(chosen.deduction) };
+    }
+    return { base: num(emp && emp.baseSalary), allowance: num(emp && emp.allowance), deduction: num(emp && emp.deduction) };
+  }
+  function monthValues(emp, month) {
+    var row = monthRow(emp, month);
+    var sal = salaryAt(emp, month);
+    if (row) return { allowance: round2(row.allowance), deduction: round2(row.deduction), bonus: round2(row.bonus) };
+    return { allowance: round2(sal.allowance), deduction: round2(sal.deduction), bonus: 0 };
+  }
+  function setAdj(empId, month, field, value) {
+    var emp = employeeById(empId);
+    if (!emp) return false;
+    if (!emp.payrollMonthly || typeof emp.payrollMonthly !== 'object') emp.payrollMonthly = {};
+    var cur = emp.payrollMonthly[month] || {};
+    var next = {
+      allowance: round2(field === 'allowance' ? value : cur.allowance),
+      deduction: round2(field === 'deduction' ? value : cur.deduction),
+      bonus: round2(field === 'bonus' ? value : cur.bonus)
+    };
+    if (!next.allowance && !next.deduction && !next.bonus) delete emp.payrollMonthly[month];
+    else emp.payrollMonthly[month] = next;
+    return true;
+  }
+
+  // ── سلف راتب — على ملف الموظف ──
+  function advancesOf(emp) {
+    return (emp && Array.isArray(emp.salaryAdvances)) ? emp.salaryAdvances : [];
+  }
+  function activeAdvances(emp) {
+    return advancesOf(emp).filter(function (a) { return a && num(a.remaining) > 0.001; });
+  }
+  function advanceCutFor(emp, month) {
+    if (!emp) return 0;
+    var sum = 0;
+    activeAdvances(emp).forEach(function (a) {
+      var monthly = num(a.monthlyAmount);
+      var rem = num(a.remaining);
+      var cut = Math.min(monthly > 0 ? monthly : rem, rem);
+      if (cut > 0) sum += cut;
+    });
+    return round2(sum);
+  }
+  function reduceAdvancesOnAccrual(empId, amount) {
+    var emp = employeeById(empId);
+    if (!emp) return;
+    if (!Array.isArray(emp.salaryAdvances)) return;
+    var cutLeft = round2(amount);
+    emp.salaryAdvances.forEach(function (a) {
+      if (!a || cutLeft <= 0 || num(a.remaining) <= 0.001) return;
+      var monthly = num(a.monthlyAmount);
+      var rem = num(a.remaining);
+      var pay = Math.min(monthly > 0 ? monthly : rem, rem, cutLeft);
+      if (pay > 0) { a.remaining = round2(rem - pay); cutLeft = round2(cutLeft - pay); }
+      if (num(a.remaining) <= 0.001) a.active = false;
+    });
+  }
+  function restoreAdvances(empId, amount) {
+    var emp = employeeById(empId);
+    if (!emp || !Array.isArray(emp.salaryAdvances)) return;
+    var left = round2(amount);
+    emp.salaryAdvances.forEach(function (a) {
+      if (!a || left <= 0) return;
+      var total = num(a.amount);
+      var rem = num(a.remaining);
+      var room = round2(Math.max(total - rem, 0));
+      if (room <= 0) return;
+      var add = Math.min(room, left);
+      a.remaining = round2(rem + add);
+      a.active = true;
+      left = round2(left - add);
+    });
+  }
+
+  // ── ترحيل لمرة واحدة من localStorage إلى ملف الموظف ──
+  function migrateLegacyLocal() {
+    try {
+      if (localStorage.getItem(MIGRATION_KEY) === '1') return;
+      var changed = false;
+      var adjRaw = localStorage.getItem(LEGACY_ADJ);
+      if (adjRaw) {
+        var adj = JSON.parse(adjRaw) || {};
+        Object.keys(adj).forEach(function (key) {
+          var parts = String(key).split('|');
+          var emp = employeeById(parts[0]);
+          var month = parts[1];
+          if (!emp || !/^\d{4}-\d{2}$/.test(String(month))) return;
+          if (!emp.payrollMonthly || typeof emp.payrollMonthly !== 'object') emp.payrollMonthly = {};
+          emp.payrollMonthly[month] = {
+            allowance: round2(adj[key] && adj[key].allowance),
+            deduction: round2(adj[key] && adj[key].deduction),
+            bonus: round2(adj[key] && adj[key].bonus)
+          };
+          changed = true;
+        });
+      }
+      var advRaw = localStorage.getItem(LEGACY_ADV);
+      if (advRaw) {
+        var advs = JSON.parse(advRaw);
+        if (Array.isArray(advs)) {
+          advs.forEach(function (a) {
+            if (!a) return;
+            var emp = employeeById(a.empId);
+            if (!emp) return;
+            if (!Array.isArray(emp.salaryAdvances)) emp.salaryAdvances = [];
+            var exists = emp.salaryAdvances.some(function (x) { return x && String(x.id) === String(a.id); });
+            if (exists) return;
+            emp.salaryAdvances.push({
+              id: a.id || Date.now(),
+              amount: round2(a.amount),
+              monthlyAmount: round2(a.monthlyAmount),
+              remaining: round2(a.remaining),
+              date: String(a.date || '').slice(0, 10) || todayKey(),
+              note: a.note || '',
+              active: num(a.remaining) > 0.001
+            });
+            changed = true;
+          });
+        }
+      }
+      if (changed && typeof saveData === 'function') { try { saveData(); } catch (e) { } }
+      localStorage.setItem(MIGRATION_KEY, '1');
+    } catch (e) { /* تجاهل الترحيل */ }
+  }
+
+  // ── العمولة الشهرية (حدث واحد لكل بيع) ──
+  var commissionCache = {};
+  function commissionMap(month) {
+    if (commissionCache[month]) return commissionCache[month];
+    var map = {};
+    try {
+      if (typeof getCommissionRows === 'function') {
+        var rows = getCommissionRows({ from: monthStart(month), to: monthEnd(month) }) || [];
+        rows.forEach(function (r) {
+          if (r && r.emp) map[String(r.emp.id)] = round2(Math.max(num(r.due), 0));
+        });
+      }
+    } catch (e) { /* العمولة اختيارية */ }
+    commissionCache[month] = map;
+    return map;
+  }
+  function commissionFor(emp, month) {
+    if (!emp) return 0;
+    return num(commissionMap(month)[String(emp.id)]);
+  }
+
+  // ── صافي الراتب: أساسي + بدل + مكافأة + عمولة − (خصم + قسط سلفة) ──
+  function netFor(emp, month) {
+    var sal = salaryAt(emp, month);
+    var mv = monthValues(emp, month);
+    var comm = commissionFor(emp, month);
+    var gross = round2(sal.base + mv.allowance + mv.bonus + comm);
+    var advCut = advanceCutFor(emp, month);
+    var cuts = round2(mv.deduction + advCut);
+    var netFull = round2(Math.max(gross - cuts, 0));
+    var total = daysInMonth(month);
+    var days = serviceDays(emp, month);
+    var partial = days > 0 && days < total;
+    var factor = total > 0 ? (days / total) : 1;
+    var net = partial ? round2(netFull * factor) : netFull;
+    var commIncluded = partial ? round2(comm * factor) : comm;
+    return {
+      base: sal.base, allowance: mv.allowance, deduction: mv.deduction, bonus: mv.bonus,
+      commission: comm, commissionIncluded: commIncluded, gross: gross,
+      advance: advCut, days: days, monthDays: total, partial: partial,
+      netFull: netFull, net: net
+    };
+  }
+
+  // ── الاستحقاق المسجّل لكل موظف/شهر ──
+  function accruedFor(empId, month) {
+    var prefix = String(empId) + '|' + month;
+    var sum = 0;
+    allTransactions().forEach(function (t) {
+      if (!t || t.sourceType !== 'salary_accrual') return;
+      if (baseId(t.sourceId).indexOf(prefix) !== 0) return;
+      sum += num(t.amount);
+    });
+    return round2(sum);
+  }
+  function paidFor(empId, month) {
+    var prefix = String(empId) + '|' + month + '|pay';
+    var sum = 0;
+    allTransactions().forEach(function (t) {
+      if (!t || t.sourceType !== 'salary_payout') return;
+      if (baseId(t.sourceId).indexOf(prefix) !== 0) return;
+      sum += num(t.amount);
+    });
+    return round2(sum);
+  }
+  function nextOrderNo() {
+    var max = 0;
+    allTransactions().forEach(function (t) {
+      if (!t || t.sourceType !== 'salary_payout') return;
+      var m = /PR-(\d+)/.exec(String(t.orderNo || t.notes || ''));
+      if (m) { var n = parseInt(m[1], 10); if (isFinite(n) && n > max) max = n; }
+    });
+    return 'PR-' + String(max + 1).padStart(4, '0');
+  }
+  function nextPaySeq(empId, month) {
+    var prefix = String(empId) + '|' + month + '|pay-';
+    var max = 0;
+    allTransactions().forEach(function (t) {
+      if (!t || t.sourceType !== 'salary_payout') return;
+      var b = baseId(t.sourceId);
+      if (b.indexOf(prefix) !== 0) return;
+      var n = parseInt(b.slice(prefix.length), 10);
+      if (isFinite(n) && n > max) max = n;
+    });
+    return max + 1;
+  }
+  function payDateFor(emp, month) {
+    var p = monthParts(month);
+    var day = num(emp && emp.payDay) || 1;
+    day = Math.min(Math.max(day, 1), daysInMonth(month));
+    var d = p.y + '-' + pad2(p.m) + '-' + pad2(day);
+    var today = todayKey();
+    return d > today ? today : d;
+  }
+
+  // ── تقسيم الصرف: نقدي + بنكي ──
+  function payoutSpec(res) {
+    var cash = round2(res && res.cashAmount) || 0;
+    var bank = round2(res && res.bankAmount) || 0;
+    if (cash > 0 || bank > 0) {
+      var splitLegs = [];
+      if (cash > 0) splitLegs.push({ amount: cash, accountId: (res.cashAccountId != null && res.cashAccountId !== '') ? Number(res.cashAccountId) : null, tag: '_c' });
+      if (bank > 0) splitLegs.push({ amount: bank, accountId: (res.bankAccountId != null && res.bankAccountId !== '') ? Number(res.bankAccountId) : null, tag: '_b' });
+      return { split: true, total: round2(cash + bank), cash: cash, bank: bank, legs: splitLegs };
+    }
+    var one = round2(res && res.amount);
+    return {
+      split: false, total: one, cash: 0, bank: 0,
+      legs: one > 0 ? [{ amount: one, accountId: (res && res.accountId != null && res.accountId !== '') ? Number(res.accountId) : null, tag: '' }] : []
+    };
+  }
+  function payoutSpecError(spec) {
+    if (!spec || !spec.legs.length || !(spec.total > 0)) return 'بيانات صرف غير صالحة';
+    for (var si = 0; si < spec.legs.length; si += 1) {
+      if (!(spec.legs[si].amount > 0)) return 'بيانات صرف غير صالحة';
+      if (spec.legs[si].accountId == null) return 'اختر حساب الصرف لكل جزء (نقدي/بنكي)';
+    }
+    return '';
+  }
+  function removePosted(list) {
+    list.forEach(function (t) {
+      var idx = transactions.indexOf(t);
+      if (idx >= 0) transactions.splice(idx, 1);
+    });
+  }
+  function postPayoutTxn(emp, month, seq, orderNo, amount, accountId, tag, date, settle) {
+    var txn = null;
+    try {
+      txn = window.BusinessLogic.postTransaction({
+        type: 'expense', amount: amount, accountId: accountId, employeeId: emp.id,
+        category: PAY_CATEGORY,
+        notes: (settle ? 'تسوية نهاية خدمة ' : 'صرف راتب ') + month + ' — ' + (emp.name || ''),
+        sourceType: 'salary_payout',
+        sourceId: String(emp.id) + '|' + month + '|' + (settle ? 'settle-' : 'pay-') + seq + (tag || ''),
+        operationType: 'payout', date: date || todayKey()
+      });
+    } catch (e) { txn = null; }
+    if (!txn) return null;
+    try {
+      txn.payrollMonth = month;
+      txn.orderNo = orderNo;
+      var pn = netFor(emp, month);
+      txn.baseSalary = pn.base;
+      txn.allowance = pn.allowance;
+      txn.deduction = pn.deduction;
+      txn.bonus = pn.bonus;
+      txn.commissionIncluded = pn.commissionIncluded;
+      txn.netSalary = pn.net;
+      if (settle) txn.settlement = true;
+    } catch (e) { }
+    return txn;
+  }
+  // توزيع الجزء النقدي/البنكي على مبالغ الموظفين بما يطابق المبلغ المختار
+  function splitShare(amount, cashTarget, grandTotal, cashBefore) {
+    var cash = 0;
+    if (cashTarget > 0 && grandTotal > 0) {
+      var cashToHere = round2((cashBefore + amount) * cashTarget / grandTotal);
+      cash = round2(cashToHere - cashBefore);
+    }
+    if (cash > amount) cash = amount;
+    if (cash < 0) cash = 0;
+    return { cash: cash, bank: round2(amount - cash) };
+  }
+
+  // ── دليل الحسابات: 213-SAL و521-EXP ──
+  function ensureSalaryCoa() {
+    try {
+      if (typeof chartOfAccounts === 'undefined' || !Array.isArray(chartOfAccounts)) return false;
+      var has = {};
+      chartOfAccounts.forEach(function (a) { if (a && a.code) has[String(a.code)] = true; });
+      var defs = {
+        '213-SAL': ['رواتب مستحقة', 'liability', 'credit'],
+        '521-EXP': ['المصروفات', 'expense', 'debit']
+      };
+      var added = false;
+      Object.keys(defs).forEach(function (code) {
+        if (has[code]) return;
+        var d = defs[code];
+        chartOfAccounts.push({
+          id: 'coa-' + code.replace(/[^A-Za-z0-9_-]/g, '_'), code: code, name: d[0],
+          type: d[1], nature: d[2], parentCode: null, group: d[1], isControl: false,
+          active: true, source: 'payroll-module-v2', sourceId: '1.33.01',
+          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+        });
+        added = true;
+      });
+      if (added && typeof saveData === 'function') { try { saveData(); } catch (e) { } }
+      return added;
+    } catch (e) { return false; }
+  }
+
+  function selectedMonth() {
+    var inp = document.getElementById('payrollMonth');
+    var month = (inp && inp.value) || currentMonth();
+    if (inp && !inp.value) inp.value = month;
+    return month;
+  }
+
+  // ── الواجهة ──
+  function cardHtml() {
+    return '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">'
+      + '<strong style="flex:1;font-size:1rem;">💼 المرتبات الشهرية</strong>'
+      + '<label for="payrollMonth" style="font-size:0.82rem;color:var(--text-muted);">الشهر</label>'
+      + '<input type="month" id="payrollMonth" onchange="window.esPayrollRender()" style="padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--card-bg);color:var(--text-main);">'
+      + '<button type="button" class="btn btn-primary" onclick="window.esPayrollAccrueAll()">📗 احتساب الشهر</button>'
+      + '<button type="button" class="btn" onclick="window.esPayrollPayAll()">💸 صرف المتبقي للكل</button>'
+      + '<button type="button" class="btn" onclick="window.exportPayrollCSV()">📊 تصدير CSV</button>'
+      + '<button type="button" class="btn" onclick="window.esPayrollYTD()">📅 YTD</button>'
+      + '</div>'
+      + '<div id="payrollWarn" style="font-size:0.78rem;color:var(--warning,#b45309);margin-bottom:6px;"></div>'
+      + '<p style="color:var(--text-muted);font-size:0.8rem;margin-bottom:8px;">الصافي = الأساسي + البدل + المكافأة + عمولة الشهر − (الخصم + قسط السلفة). الاستحقاق يُسجَّل مصروفاً (521) والتزاماً (213-SAL) ولا يمسّ النقد؛ الصرف يُخفّض الالتزام من الحساب المختار، ويمكن تقسيمه نقدي + بنكي. الراتب الجزئي يُحسب بأيام الخدمة في الشهر.</p>'
+      + '<div id="payrollSummary" style="font-size:0.85rem;margin-bottom:8px;"></div>'
+      + '<div id="payrollBody" style="overflow-x:auto;"></div>'
+      + '<div id="payrollLive" role="status" aria-live="polite" style="font-size:0.8rem;color:var(--text-muted);margin-top:6px;"></div>';
+  }
+
+  function injectCard() {
+    var page = document.getElementById('admin');
+    if (!page) return null;
+    var card = document.getElementById(CARD_ID);
+    if (!card) {
+      card = document.createElement('div');
+      card.className = 'card';
+      card.id = CARD_ID;
+      card.innerHTML = cardHtml();
+      var list = document.getElementById('employeesList');
+      var cardHost = (list && list.closest) ? list.closest('.card') : null;
+      if (cardHost && cardHost.parentNode) {
+        cardHost.parentNode.insertBefore(card, cardHost.nextSibling);
+      } else if (list && list.parentNode) {
+        list.parentNode.insertBefore(card, list.nextSibling);
+      } else {
+        page.appendChild(card);
+      }
+    }
+    return card;
+  }
+
+  function rowHtml(emp, month) {
+    var net = netFor(emp, month);
+    var accrued = accruedFor(emp.id, month);
+    var paid = paidFor(emp.id, month);
+    var remaining = round2(Math.max(accrued - paid, 0));
+    var id = String(emp.id);
+    var adjAllow = net.allowance ? String(net.allowance) : '';
+    var adjDed = net.deduction ? String(net.deduction) : '';
+    var adjBonus = net.bonus ? String(net.bonus) : '';
+    var inpStyle = 'width:88px;padding:6px;border-radius:6px;border:1px solid var(--border);background:var(--card-bg);color:var(--text-main);font-size:0.82rem;text-align:center;';
+    var action;
+    if (accrued > 0) {
+      action = '<span class="badge" style="background:var(--success-light);color:var(--success);font-size:0.7rem;">✓ محتسب</span> '
+        + (paid > 0.001 ? '' : '<button type="button" class="btn-sm" style="background:var(--danger);color:#fff;" onclick="window.esPayrollReverse(\'' + id + '\')" title="عكس استحقاق الشهر">↩️</button> ');
+    } else if (net.net > 0) {
+      action = '<button type="button" class="btn-sm btn-primary" onclick="window.esPayrollAccrueOne(\'' + id + '\')">احتساب</button> ';
+    } else {
+      action = '<span style="color:var(--text-muted);font-size:0.72rem;">لا صافي</span> ';
+    }
+    action += remaining > 0
+      ? '<button type="button" class="btn-sm" style="background:var(--success);color:#fff;" onclick="window.esPayrollPayOne(\'' + id + '\')">صرف</button>'
+      : '<button type="button" class="btn-sm" disabled style="opacity:0.5;">صرف</button>';
+    var partNote = net.partial
+      ? '<div style="font-size:0.68rem;color:var(--text-muted);">' + net.days + '/' + net.monthDays + ' يوم</div>'
+      : '';
+    return '<tr>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);white-space:nowrap;">' + escHtml(emp.name || '') + partNote + '</td>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;">' + money(net.base) + '</td>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;">' + money(net.commission) + '</td>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;font-weight:700;">' + money(net.net) + '</td>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;"><input type="number" step="any" min="0" value="' + adjAllow + '" style="' + inpStyle + '" onchange="window.esPayrollAdj(\'' + id + '\',\'allowance\',this.value)"></td>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;"><input type="number" step="any" min="0" value="' + adjDed + '" style="' + inpStyle + '" onchange="window.esPayrollAdj(\'' + id + '\',\'deduction\',this.value)"></td>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;"><input type="number" step="any" min="0" value="' + adjBonus + '" style="' + inpStyle + '" onchange="window.esPayrollAdj(\'' + id + '\',\'bonus\',this.value)"></td>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;">' + money(accrued) + '</td>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;">' + money(paid) + '</td>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;font-weight:700;color:' + (remaining > 0 ? 'var(--danger)' : 'var(--success)') + ';">' + money(remaining) + '</td>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;white-space:nowrap;">' + action + '</td>'
+      + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;white-space:nowrap;">'
+      + '<button type="button" class="btn-sm" style="background:var(--primary);color:#fff;" onclick="window.esPayrollPrintPayslip(\'' + id + '\')" title="طباعة إيصال راتب">🖨️</button> '
+      + '<button type="button" class="btn-sm" style="background:#7c3aed;color:#fff;" onclick="window.esPayrollAdvance(\'' + id + '\')" title="سلفة راتب">💳</button> '
+      + '<button type="button" class="btn-sm" style="background:var(--danger);color:#fff;" onclick="window.esPayrollSettleEmployee(\'' + id + '\')" title="تسوية نهاية خدمة">🏁</button>'
+      + '</td>'
+      + '</tr>';
+  }
+
+  window.esPayrollRender = function () {
+    var card = injectCard();
+    if (!card) return;
+    var body = document.getElementById('payrollBody');
+    var sumHost = document.getElementById('payrollSummary');
+    var live = document.getElementById('payrollLive');
+    if (!body) return;
+    commissionCache = {};
+    var month = selectedMonth();
+    var allEmps = allEmployees();
+    if (!allEmps.length) {
+      body.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;padding:6px;">لا يوجد موظفون بعد — أضف موظفاً لحساب المرتبات.</div>';
+      if (sumHost) sumHost.innerHTML = '';
+      if (live) live.textContent = 'لا موظفين';
+      return;
+    }
+    var list = eligible(month);
+    var totalNet = 0, totalAccrued = 0, totalPaid = 0, totalBase = 0, totalComm = 0;
+    var rows = allEmps.map(function (emp) {
+      if (!inService(emp, month) || !payableStatus(emp)) {
+        var reason = '';
+        var hired = emp.hireDate ? String(emp.hireDate).slice(0, 10) : '';
+        var left = emp.endDate ? String(emp.endDate).slice(0, 10) : '';
+        var start = monthStart(month), end = monthEnd(month);
+        if (!payableStatus(emp)) reason = 'موقوف — لا يستحق';
+        else if (hired && hired > end) reason = 'تعيين بعد ' + end;
+        else if (left && left < start) reason = 'انتهت الخدمة قبل ' + start;
+        else reason = 'خارج الخدمة';
+        return '<tr style="opacity:0.55;">'
+          + '<td style="padding:6px;border-bottom:1px solid var(--border);white-space:nowrap;">' + escHtml(emp.name || '') + '</td>'
+          + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;">' + money(num(emp.baseSalary)) + '</td>'
+          + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;color:var(--text-muted);">—</td>'
+          + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;color:var(--text-muted);">—</td>'
+          + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;color:var(--text-muted);">—</td>'
+          + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;color:var(--text-muted);">—</td>'
+          + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;color:var(--text-muted);">—</td>'
+          + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;color:var(--text-muted);">—</td>'
+          + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;color:var(--text-muted);">—</td>'
+          + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;font-size:0.72rem;color:var(--text-muted);">خارج الاحتساب<br>' + escHtml(reason) + '</td>'
+          + '<td style="padding:6px;border-bottom:1px solid var(--border);text-align:center;color:var(--text-muted);">—</td>'
+          + '</tr>';
+      }
+      var nn = netFor(emp, month);
+      totalBase += nn.base;
+      totalComm += nn.commission;
+      totalNet += nn.net;
+      totalAccrued += accruedFor(emp.id, month);
+      totalPaid += paidFor(emp.id, month);
+      return rowHtml(emp, month);
+    }).join('');
+    var totalRemaining = round2(totalAccrued - totalPaid);
+    rows += '<tr style="background:var(--bg-alt,#f8fafc);font-weight:700;">'
+      + '<td style="padding:6px;border-top:2px solid var(--border);">الإجمالي (' + list.length + ')</td>'
+      + '<td style="padding:6px;border-top:2px solid var(--border);text-align:center;">' + money(totalBase) + '</td>'
+      + '<td style="padding:6px;border-top:2px solid var(--border);text-align:center;">' + money(totalComm) + '</td>'
+      + '<td style="padding:6px;border-top:2px solid var(--border);text-align:center;">' + money(totalNet) + '</td>'
+      + '<td style="padding:6px;border-top:2px solid var(--border);text-align:center;">—</td>'
+      + '<td style="padding:6px;border-top:2px solid var(--border);text-align:center;">—</td>'
+      + '<td style="padding:6px;border-top:2px solid var(--border);text-align:center;">—</td>'
+      + '<td style="padding:6px;border-top:2px solid var(--border);text-align:center;">' + money(totalAccrued) + '</td>'
+      + '<td style="padding:6px;border-top:2px solid var(--border);text-align:center;">' + money(totalPaid) + '</td>'
+      + '<td style="padding:6px;border-top:2px solid var(--border);text-align:center;color:' + (totalRemaining > 0 ? 'var(--danger)' : 'var(--success)') + ';">' + money(totalRemaining) + '</td>'
+      + '<td style="padding:6px;border-top:2px solid var(--border);"></td>'
+      + '</tr>';
+    var warn = '';
+    try {
+      if (typeof recurringExpenses !== 'undefined' && Array.isArray(recurringExpenses)) {
+        var recWarn = recurringExpenses.filter(function (r) { return r && /روات|salary/i.test(String(r.name || '') + ' ' + String(r.category || '')); });
+        if (recWarn.length) warn = '⚠️ يوجد مصروف متكرر باسم «رواتب» — تحقق من عدم الازدواج.';
+      }
+    } catch (e) { }
+    var warnHost = document.getElementById('payrollWarn');
+    if (!warnHost) {
+      warnHost = document.createElement('div');
+      warnHost.id = 'payrollWarn';
+      warnHost.style.cssText = 'font-size:0.78rem;color:var(--warning,#b45309);margin-bottom:6px;';
+      var c2 = document.getElementById(CARD_ID);
+      if (c2) c2.insertBefore(warnHost, c2.querySelector('#payrollSummary'));
+    }
+    if (warnHost) warnHost.textContent = warn;
+    body.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:0.82rem;">'
+      + '<thead><tr style="background:var(--bg-alt,#f8fafc);color:var(--text-muted);font-size:0.75rem;">'
+      + '<th style="padding:6px;text-align:right;">الموظف</th>'
+      + '<th style="padding:6px;">الأساسي</th>'
+      + '<th style="padding:6px;">عمولة الشهر</th>'
+      + '<th style="padding:6px;">الصافي</th>'
+      + '<th style="padding:6px;">بدل الشهر</th>'
+      + '<th style="padding:6px;">خصم الشهر</th>'
+      + '<th style="padding:6px;">مكافأة</th>'
+      + '<th style="padding:6px;">المستحق</th>'
+      + '<th style="padding:6px;">المصروف</th>'
+      + '<th style="padding:6px;">المتبقي</th>'
+      + '<th style="padding:6px;">إجراء</th>'
+      + '<th style="padding:6px;">أدوات</th>'
+      + '</tr></thead><tbody>' + rows + '</tbody></table>';
+    var remaining = round2(totalAccrued - totalPaid);
+    if (sumHost) {
+      sumHost.innerHTML = 'شهر <strong>' + escHtml(month) + '</strong> — موظفون: <strong>' + allEmps.length + '</strong> (في الخدمة: ' + list.length + ') • صافي الشهر: <strong>' + money(totalNet) + ' ج</strong> • المستحق: <strong>' + money(totalAccrued) + ' ج</strong> • المصروف: <strong>' + money(totalPaid) + ' ج</strong> • المتبقي: <strong style="color:' + (remaining > 0 ? 'var(--danger)' : 'var(--success)') + ';">' + money(remaining) + ' ج</strong>';
+    }
+    if (live) live.textContent = 'تم تحديث جدول مرتبات ' + month;
+  };
+
+  window.esPayrollAdj = async function (empId, field, value) {
+    if (!adminGate()) return;
+    var month = selectedMonth();
+    if (!setAdj(empId, month, field, value)) { toast('الموظف غير موجود', 'error'); return; }
+    if (typeof saveData === 'function') { try { await saveData(); } catch (e) { } }
+    window.esPayrollRender();
+  };
+
+  function postAccrual(emp, month) {
+    var net = netFor(emp, month);
+    if (net.net <= 0) return null;
+    var sourceId = String(emp.id) + '|' + month;
+    var exists = allTransactions().some(function (t) {
+      return t && t.sourceType === 'salary_accrual' && baseId(t.sourceId) === sourceId;
+    });
+    if (exists) return null;
+    var txnDate = monthEnd(month);
+    var today = todayKey();
+    if (txnDate > today) txnDate = today;
+    var txn = null;
+    try {
+      txn = window.BusinessLogic.postTransaction({
+        type: 'expense', amount: net.net, employeeId: emp.id, category: PAY_CATEGORY,
+        notes: 'استحقاق راتب ' + month + ' — ' + (emp.name || ''),
+        sourceType: 'salary_accrual', sourceId: sourceId,
+        operationType: 'accrue', date: txnDate
+      });
+    } catch (e) { txn = null; }
+    if (txn) {
+      try {
+        txn.payrollMonth = month;
+        txn.baseSalary = net.base;
+        txn.allowance = net.allowance;
+        txn.deduction = net.deduction;
+        txn.bonus = net.bonus;
+        txn.commissionIncluded = net.commissionIncluded;
+        txn.netSalary = net.net;
+        txn.advanceCut = net.advance;
+        txn.serviceDays = net.days;
+        txn.monthDays = net.monthDays;
+      } catch (e) { }
+      try { if (net.advance > 0) reduceAdvancesOnAccrual(emp.id, net.advance); } catch (e) { }
+    }
+    return txn;
+  }
+
+  window.esPayrollAccrueOne = async function (empId) {
+    if (!adminGate()) return;
+    var month = selectedMonth();
+    var emp = employeeById(empId);
+    if (!emp) { toast('الموظف غير موجود', 'error'); return; }
+    if (!inService(emp, month)) { toast('الموظف خارج الخدمة في ' + month, 'error'); return; }
+    if (!payableStatus(emp)) { toast('الموظف موقوف — لا يستحق راتب ' + month, 'error'); return; }
+    if (accruedFor(emp.id, month) > 0) { toast('راتب هذا الشهر محتسب بالفعل — استخدم ↩️ للعكس', 'error'); return; }
+    if (netFor(emp, month).net <= 0) { toast('صافي الراتب صفر — راجع الأساسي/البدل/الخصم', 'error'); return; }
+    ensureSalaryCoa();
+    var txn = postAccrual(emp, month);
+    if (!txn) {
+      toast('تعذر احتساب الراتب (فترة مقفولة أو قيد مرفوض)', 'error');
+      return;
+    }
+    if (typeof saveData === 'function') await saveData();
+    window.esPayrollRender();
+    toast('تم احتساب راتب ' + (emp.name || '') + ' لشهر ' + month);
+  };
+
+  window.esPayrollAccrueAll = async function () {
+    if (!adminGate()) return;
+    var month = selectedMonth();
+    var list = eligible(month);
+    if (!list.length) { toast('لا يوجد موظفون في الخدمة خلال ' + month, 'error'); return; }
+    ensureSalaryCoa();
+    var posted = 0, already = 0, zero = 0, failed = 0;
+    var allEmps = allEmployees();
+    var outOfService = Math.max(allEmps.length - list.length, 0);
+    for (var i = 0; i < list.length; i += 1) {
+      var emp = list[i];
+      if (accruedFor(emp.id, month) > 0) { already += 1; continue; }
+      if (netFor(emp, month).net <= 0) { zero += 1; continue; }
+      var txn = postAccrual(emp, month);
+      if (txn) posted += 1; else failed += 1;
+    }
+    if (posted > 0 && typeof saveData === 'function') await saveData();
+    if (typeof refreshAllViews === 'function') { try { refreshAllViews(); } catch (e) { } }
+    window.esPayrollRender();
+    var msg = 'احتساب ' + month + ': ' + posted + ' موظف';
+    if (already) msg += ' • محتسب سابقاً: ' + already;
+    if (outOfService) msg += ' • خارج الاحتساب: ' + outOfService;
+    if (zero) msg += ' • صافي صفر: ' + zero;
+    if (failed) msg += ' • فشل: ' + failed + ' (فترة مقفولة؟)';
+    toast(msg, failed ? 'error' : 'success');
+  };
+
+  window.esPayrollPayOne = async function (empId) {
+    if (!adminGate()) return;
+    var month = selectedMonth();
+    var emp = employeeById(empId);
+    if (!emp) { toast('الموظف غير موجود', 'error'); return; }
+    var accrued = accruedFor(emp.id, month);
+    var paid = paidFor(emp.id, month);
+    var remaining = round2(Math.max(accrued - paid, 0));
+    if (remaining <= 0) {
+      toast(accrued <= 0 ? 'لم يُحتسب راتب هذا الشهر بعد — اضغط «احتساب الشهر» أولاً' : 'لا يوجد متبقٍ من راتب هذا الشهر', 'error');
+      return;
+    }
+    if (typeof showPaymentModal !== 'function') { toast('نافذة الدفع غير متاحة', 'error'); return; }
+    var res = await showPaymentModal(
+      'صرف راتب ' + (emp.name || '') + ' لشهر ' + month + '\nالمتبقي: ' + money(remaining) + ' ج',
+      String(remaining),
+      '💼 صرف مرتب',
+      { requireAccount: true, showDate: true, defaultDate: payDateFor(emp, month), defaultAccountId: (window.BusinessLogic && window.BusinessLogic.defaultAccountId ? window.BusinessLogic.defaultAccountId() : null) }
+    );
+    if (!res || !res.amount) return;
+    var spec = payoutSpec(res);
+    var specErr = payoutSpecError(spec);
+    if (specErr) { toast(specErr, 'error'); return; }
+    var amount = spec.total;
+    if (amount > remaining + 0.001) { toast('المبلغ أكبر من المتبقي (' + remaining + ' ج)', 'error'); return; }
+    var seq = nextPaySeq(emp.id, month);
+    var orderNo = nextOrderNo();
+    var created = [];
+    for (var li = 0; li < spec.legs.length; li += 1) {
+      var leg = spec.legs[li];
+      var t = postPayoutTxn(emp, month, seq, orderNo, leg.amount, leg.accountId, leg.tag, res.date, false);
+      if (!t) { removePosted(created); toast('تعذر تسجيل الصرف (فترة مقفولة أو قيد مرفوض)', 'error'); return; }
+      created.push(t);
+    }
+    if (typeof saveData === 'function') await saveData();
+    if (typeof refreshAllViews === 'function') { try { refreshAllViews(); } catch (e) { } }
+    window.esPayrollRender();
+    toast('تم صرف ' + money(amount) + ' ج لـ ' + (emp.name || ''));
+  };
+
+  window.esPayrollReverse = async function (empId) {
+    if (!adminGate()) return;
+    var month = selectedMonth();
+    var emp = employeeById(empId);
+    if (!emp) { toast('الموظف غير موجود', 'error'); return; }
+    var accrued = accruedFor(emp.id, month);
+    var paid = paidFor(emp.id, month);
+    if (accrued <= 0) { toast('لا يوجد استحقاق لهذا الشهر', 'error'); return; }
+    if (paid > 0.001) { toast('لا يمكن عكس استحقاق صُرف منه ' + money(paid) + ' ج', 'error'); return; }
+    var reason = window.showPromptModal
+      ? await window.showPromptModal('سبب عكس استحقاق ' + month + ' لـ ' + (emp.name || '') + ' (مطلوب)', '', '↩️ عكس استحقاق')
+      : prompt('سبب عكس الاستحقاق:');
+    if (reason == null) return;
+    reason = String(reason).trim();
+    if (!reason) { toast('اكتب سبب العكس', 'error'); return; }
+    var ok = await showConfirmModal(
+      'سيُلغى قيد استحقاق ' + money(accrued) + ' ج لشهر ' + month + ' لـ ' + (emp.name || '') + '.\nالسبب: ' + reason,
+      '↩️ تأكيد العكس'
+    );
+    if (!ok) return;
+    var prefix = String(emp.id) + '|' + month;
+    var removed = 0, advBack = 0;
+    for (var i = transactions.length - 1; i >= 0; i -= 1) {
+      var t = transactions[i];
+      if (!t || t.sourceType !== 'salary_accrual') continue;
+      if (baseId(t.sourceId).indexOf(prefix) !== 0) continue;
+      advBack += num(t.advanceCut);
+      transactions.splice(i, 1);
+      removed += 1;
+    }
+    if (!removed) { toast('لم يُعثر على قيد الاستحقاق', 'error'); return; }
+    if (advBack > 0) restoreAdvances(emp.id, advBack);
+    try {
+      if (typeof logAudit === 'function') {
+        logAudit('reverse', 'استحقاق راتب', emp.name || '', 'عكس استحقاق ' + month + ' بمبلغ ' + money(accrued) + ' ج — السبب: ' + reason);
+      }
+    } catch (e) { }
+    if (typeof saveData === 'function') await saveData();
+    if (typeof refreshAllViews === 'function') { try { refreshAllViews(); } catch (e) { } }
+    window.esPayrollRender();
+    toast('تم عكس استحقاق ' + month + ' — السبب مسجَّل في سجل التدقيق');
+  };
+
+  window.esPayrollPrintPayslip = function (empId) {
+    var month = selectedMonth();
+    var emp = employeeById(empId);
+    if (!emp) { toast('الموظف غير موجود', 'error'); return; }
+    var net = netFor(emp, month);
+    var accrued = accruedFor(emp.id, month);
+    var paid = paidFor(emp.id, month);
+    var remaining = round2(Math.max(accrued - paid, 0));
+    var pw = window.open('', '_blank', 'width=700,height=700');
+    if (!pw) { toast('يرجى السماح بفتح النوافذ المنبثقة', 'error'); return; }
+    var rowStyle = 'padding:10px;border-bottom:1px solid #e2e8f0;';
+    pw.document.write('<!DOCTYPE html>\n<html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>إيصال راتب</title><style>*{box-sizing:border-box;margin:0;padding:0;}body{background:#f8fafc;font-family:Segoe UI,Tahoma,Arial,sans-serif;padding:30px;}@media print{body{background:white}@page{margin:1cm;size:A4}}</style></head><body>'
+      + '<div style="text-align:center;border-bottom:3px solid #4f46e5;padding-bottom:14px;margin-bottom:20px;"><div style="font-size:1.5rem;font-weight:bold;color:#0f172a;">💼 إيصال راتب</div><div style="color:#64748b;font-size:0.9rem;margin-top:6px;">إدارة المشروع</div></div>'
+      + '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:16px;font-size:0.95rem;">'
+      + '<div><span style="color:#64748b;">الموظف: </span><strong>' + escHtml(emp.name || '') + '</strong></div>'
+      + '<div><span style="color:#64748b;">الشهر: </span><strong>' + escHtml(month) + '</strong></div>'
+      + (net.partial ? '<div><span style="color:#64748b;">أيام الخدمة: </span><strong>' + net.days + '/' + net.monthDays + '</strong></div>' : '')
+      + '</div>'
+      + '<table style="width:100%;border-collapse:collapse;background:#fff;border:1px solid #cbd5e1;border-radius:10px;overflow:hidden;">'
+      + '<tbody>'
+      + '<tr><td style="' + rowStyle + '">الراتب الأساسي</td><td style="' + rowStyle + 'text-align:center;">' + money(net.base) + ' ج</td></tr>'
+      + '<tr><td style="' + rowStyle + '">البدل</td><td style="' + rowStyle + 'text-align:center;">' + money(net.allowance) + ' ج</td></tr>'
+      + '<tr><td style="' + rowStyle + '">المكافأة</td><td style="' + rowStyle + 'text-align:center;">' + money(net.bonus) + ' ج</td></tr>'
+      + '<tr><td style="' + rowStyle + '">عمولة الشهر</td><td style="' + rowStyle + 'text-align:center;">' + money(net.commission) + ' ج</td></tr>'
+      + '<tr><td style="' + rowStyle + '">الخصم</td><td style="' + rowStyle + 'text-align:center;">' + money(net.deduction) + ' ج</td></tr>'
+      + '<tr><td style="' + rowStyle + '">قسط سلفة</td><td style="' + rowStyle + 'text-align:center;">' + money(net.advance) + ' ج</td></tr>'
+      + (net.partial ? '<tr><td style="' + rowStyle + '">تعديل الشهر الجزئي</td><td style="' + rowStyle + 'text-align:center;">' + money(net.netFull) + ' ← ' + money(net.net) + ' ج</td></tr>' : '')
+      + '<tr style="background:#eef2ff;font-weight:700;"><td style="' + rowStyle + '">الصافي</td><td style="' + rowStyle + 'text-align:center;">' + money(net.net) + ' ج</td></tr>'
+      + '<tr><td style="' + rowStyle + '">المستحق</td><td style="' + rowStyle + 'text-align:center;">' + money(accrued) + ' ج</td></tr>'
+      + '<tr><td style="' + rowStyle + '">المصروف</td><td style="' + rowStyle + 'text-align:center;">' + money(paid) + ' ج</td></tr>'
+      + '<tr style="background:#fef2f2;font-weight:700;"><td style="padding:10px;">المتبقي</td><td style="padding:10px;text-align:center;">' + money(remaining) + ' ج</td></tr>'
+      + '</tbody></table>'
+      + '<div style="position:fixed;top:12px;left:12px;"><button onclick="window.print()" style="padding:10px 20px;background:#4f46e5;color:white;border:none;border-radius:8px;cursor:pointer;font-size:0.95rem;">🖨️ طباعة / حفظ PDF</button></div>'
+      + '</body></html>');
+    pw.document.close();
+    toast('تم فتح نافذة الطباعة');
+  };
+
+  window.exportPayrollCSV = function () {
+    var month = selectedMonth();
+    var rows = allEmployees().map(function (emp) {
+      var net = netFor(emp, month);
+      var accrued = accruedFor(emp.id, month);
+      var paid = paidFor(emp.id, month);
+      var remaining = round2(Math.max(accrued - paid, 0));
+      return [emp.name || '', net.base, net.allowance, net.bonus, net.commission, net.deduction, net.advance, net.net, accrued, paid, remaining];
+    });
+    var BOM = '\uFEFF';
+    var escCsv = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
+    var csv = [];
+    csv.push(['كشف مرتبات ' + month]);
+    csv.push([]);
+    csv.push(['الموظف', 'الأساسي', 'البدل', 'المكافأة', 'عمولة الشهر', 'الخصم', 'قسط سلفة', 'الصافي', 'المستحق', 'المصروف', 'المتبقي']);
+    rows.forEach(function (r) { csv.push(r); });
+    var blob = new Blob([BOM + csv.map(function (r) { return r.map(escCsv).join(','); }).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'كشف_مرتبات_' + month + '.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+    toast('✅ تم تصدير كشف المرتبات');
+  };
+
+  window.esPayrollSettleEmployee = async function (empId) {
+    if (!adminGate()) return;
+    var month = selectedMonth();
+    var emp = employeeById(empId);
+    if (!emp) { toast('الموظف غير موجود', 'error'); return; }
+    var accrued = accruedFor(emp.id, month);
+    var paid = paidFor(emp.id, month);
+    var salRemaining = round2(Math.max(accrued - paid, 0));
+    var commRemaining = 0;
+    try {
+      if (typeof getCommissionRows === 'function') {
+        var crow = getCommissionRows({ from: null, to: null }).filter(function (r) { return r && r.emp && String(r.emp.id) === String(emp.id); })[0];
+        if (crow) commRemaining = round2(crow.remaining || 0);
+      }
+    } catch (e) { }
+    var ok = await showConfirmModal('تسوية نهاية خدمة: ' + (emp.name || '') + '\nالمتبقي من الراتب: ' + money(salRemaining) + ' ج\nالمتبقي من العمولة: ' + money(commRemaining) + ' ج\nسيُسجَّل صرف الراتب (إن وُجد) ويُعيَّن تاريخ انتهاء الخدمة = اليوم. صرف العمولة من صفحة العمولات.', '🏁 تأكيد التسوية');
+    if (!ok) return;
+    if (salRemaining > 0.001) {
+      if (typeof showPaymentModal !== 'function') { toast('نافذة الدفع غير متاحة', 'error'); return; }
+      var res = await showPaymentModal('صرف راتب نهائي ' + (emp.name || '') + ' — المتبقي: ' + money(salRemaining) + ' ج', String(salRemaining), '💼 صرف نهائي', { requireAccount: true, showDate: true, defaultDate: todayKey(), defaultAccountId: (window.BusinessLogic && window.BusinessLogic.defaultAccountId ? window.BusinessLogic.defaultAccountId() : null) });
+      if (!res || !res.amount) { toast('تم إلغاء الصرف — لم تُحدَّث end date', 'warning'); return; }
+      var spec = payoutSpec(res);
+      var specErr = payoutSpecError(spec);
+      if (specErr) { toast(specErr, 'error'); return; }
+      var seq = nextPaySeq(emp.id, month);
+      var orderNo = nextOrderNo();
+      var created = [];
+      for (var li = 0; li < spec.legs.length; li += 1) {
+        var leg = spec.legs[li];
+        var t = postPayoutTxn(emp, month, seq, orderNo, leg.amount, leg.accountId, leg.tag, res.date, true);
+        if (!t) { removePosted(created); toast('تعذر تسجيل الصرف (فترة مقفولة؟)', 'error'); return; }
+        created.push(t);
+      }
+      if (typeof saveData === 'function') await saveData();
+    }
+    emp.endDate = todayKey();
+    if (typeof saveData === 'function') await saveData();
+    if (typeof refreshAllViews === 'function') { try { refreshAllViews(); } catch (e) { } }
+    window.esPayrollRender();
+    if (typeof renderEmployees === 'function') { try { renderEmployees(); } catch (e) { } }
+    toast('تمت تسوية ' + (emp.name || '') + ' — end date = ' + emp.endDate + (commRemaining > 0.001 ? ' • صرف العمولة من صفحة العمولات' : ''));
+  };
+
+  // سلفة = صرف نقدي فوري من الحساب المختار، ثم تُخصم أقساطها من الاستحقاق
+  window.esPayrollAdvance = async function (empId) {
+    if (!adminGate()) return;
+    var emp = employeeById(empId);
+    if (!emp) { toast('الموظف غير موجود', 'error'); return; }
+    var amt;
+    if (window.showNumberPromptModal) {
+      amt = await window.showNumberPromptModal('مبلغ السلفة لـ ' + (emp.name || '') + ' (ج)', '', '💳 سلفة راتب');
+    } else {
+      amt = prompt('مبلغ السلفة (ج):');
+    }
+    if (amt == null) return;
+    amt = round2(amt);
+    if (!(amt > 0)) { toast('مبلغ غير صالح', 'error'); return; }
+    var monthly;
+    if (window.showNumberPromptModal) {
+      monthly = await window.showNumberPromptModal('الخصم الشهري من الراتب (ج) — 0 = سداد كامل في شهر واحد', String(amt), '💳 قسط السلفة');
+    } else {
+      monthly = prompt('الخصم الشهري (ج):', String(amt));
+    }
+    if (monthly == null) return;
+    monthly = round2(monthly);
+    if (!(monthly > 0)) monthly = amt;
+    if (monthly > amt) monthly = amt;
+    if (typeof showPaymentModal !== 'function') { toast('نافذة الدفع غير متاحة', 'error'); return; }
+    var res = await showPaymentModal(
+      'سلفة راتب لـ ' + (emp.name || '') + '\nسيُسجَّل صرف نقدي الآن بمبلغ ' + money(amt) + ' ج',
+      String(amt),
+      '💳 صرف سلفة',
+      { requireAccount: true, showDate: true, defaultDate: todayKey(), defaultAccountId: (window.BusinessLogic && window.BusinessLogic.defaultAccountId ? window.BusinessLogic.defaultAccountId() : null), hideSplit: true }
+    );
+    if (!res || !res.amount || res.accountId == null) return;
+    var amount = round2(res.amount);
+    if (!(amount > 0)) return;
+    var advId = Date.now();
+    var txn = null;
+    try {
+      txn = window.BusinessLogic.postTransaction({
+        type: 'expense', amount: amount, accountId: res.accountId, employeeId: emp.id,
+        category: PAY_CATEGORY, notes: 'سلفة راتب — ' + (emp.name || ''),
+        sourceType: 'salary_advance', sourceId: String(emp.id) + '|adv-' + advId,
+        operationType: 'advance', date: res.date || todayKey()
+      });
+    } catch (e) { txn = null; }
+    if (!txn) { toast('تعذر تسجيل صرف السلفة (فترة مقفولة أو قيد مرفوض)', 'error'); return; }
+    if (!Array.isArray(emp.salaryAdvances)) emp.salaryAdvances = [];
+    emp.salaryAdvances.push({
+      id: advId, amount: amount, monthlyAmount: monthly,
+      remaining: amount, date: res.date || todayKey(), note: '', active: true
+    });
+    if (typeof saveData === 'function') await saveData();
+    if (typeof refreshAllViews === 'function') { try { refreshAllViews(); } catch (e) { } }
+    window.esPayrollRender();
+    toast('تم صرف سلفة ' + money(amount) + ' ج لـ ' + (emp.name || '') + ' — خصم شهري ' + money(monthly) + ' ج');
+  };
+
+  window.esPayrollYTD = function () {
+    var y = new Date().getFullYear();
+    var lines = allEmployees().map(function (emp) {
+      var accrued = 0, paid = 0;
+      allTransactions().forEach(function (t) {
+        if (!t || String(t.employeeId) !== String(emp.id)) return;
+        var d = new Date(t.date);
+        if (isNaN(d.getTime()) || d.getFullYear() !== y) return;
+        if (t.sourceType === 'salary_accrual') accrued += num(t.amount);
+        if (t.sourceType === 'salary_payout') paid += num(t.amount);
+      });
+      var commPaid = 0, commInSalary = 0;
+      allTransactions().forEach(function (t) {
+        if (!t || String(t.employeeId) !== String(emp.id)) return;
+        var d = new Date(t.date);
+        if (isNaN(d.getTime()) || d.getFullYear() !== y) return;
+        if (t.sourceType === 'commission_payout') commPaid += num(t.amount);
+        if (t.sourceType === 'salary_accrual') commInSalary += num(t.commissionIncluded);
+      });
+      return (emp.name || '') + ' — مستحق: ' + money(accrued) + ' / مصروف: ' + money(paid) + ' / متبقي: ' + money(round2(accrued - paid))
+        + ' | عمولة في المرتب: ' + money(commInSalary) + ' • عمولة مصروفة منفصلة: ' + money(commPaid);
+    }).join('\n');
+    alert('YTD ' + y + '\n' + (lines || 'لا موظفين'));
+  };
+
+  window.esPayrollPayAll = async function () {
+    if (!adminGate()) return;
+    var month = selectedMonth();
+    var list = eligible(month).filter(function (emp) { return paidFor(emp.id, month) < accruedFor(emp.id, month); });
+    if (!list.length) { toast('لا يوجد متبقٍ لصرفه في ' + month, 'error'); return; }
+    if (typeof showPaymentModal !== 'function') { toast('نافذة الدفع غير متاحة', 'error'); return; }
+    var totalRemaining = list.reduce(function (s, emp) { return s + (accruedFor(emp.id, month) - paidFor(emp.id, month)); }, 0);
+    totalRemaining = round2(Math.max(totalRemaining, 0));
+    var res = await showPaymentModal(
+      'صرف المتبقي للكل لشهر ' + month + '\nعدد الموظفين: ' + list.length + '\nالمجموع: ' + money(totalRemaining) + ' ج',
+      String(totalRemaining),
+      '💼 صرف مرتبات الكل',
+      { requireAccount: true, showDate: true, defaultDate: todayKey(), defaultAccountId: (window.BusinessLogic && window.BusinessLogic.defaultAccountId ? window.BusinessLogic.defaultAccountId() : null) }
+    );
+    if (!res || !res.amount) return;
+    var spec = payoutSpec(res);
+    var specErr = payoutSpecError(spec);
+    if (specErr) { toast(specErr, 'error'); return; }
+    var amount = spec.total;
+    ensureSalaryCoa();
+    var orderNo = nextOrderNo();
+    var paidCount = 0;
+    var plan = [];
+    var plannedTotal = 0;
+    for (var i = 0; i < list.length; i += 1) {
+      var emp = list[i];
+      var remaining = round2(Math.max(accruedFor(emp.id, month) - paidFor(emp.id, month), 0));
+      if (remaining <= 0) continue;
+      var payAmount = remaining;
+      if (amount < totalRemaining - 0.001) {
+        payAmount = round2(Math.min(remaining, amount * (remaining / totalRemaining)));
+      }
+      if (payAmount <= 0) continue;
+      if (payAmount > remaining + 0.001) payAmount = remaining;
+      plan.push({ emp: emp, amount: payAmount });
+      plannedTotal = round2(plannedTotal + payAmount);
+    }
+    if (!plan.length) { toast('لا يوجد متبقٍ لصرفه في ' + month, 'error'); return; }
+    var cashBefore = 0;
+    var created = [];
+    var failedEmp = null;
+    for (var p = 0; p < plan.length && !failedEmp; p += 1) {
+      var item = plan[p];
+      var seq = nextPaySeq(item.emp.id, month);
+      var legs = [];
+      if (spec.split) {
+        var share = splitShare(item.amount, spec.cash, plannedTotal, cashBefore);
+        cashBefore = round2(cashBefore + share.cash);
+        if (share.cash > 0) legs.push({ amount: share.cash, accountId: spec.legs[0].accountId, tag: "_c" });
+        if (share.bank > 0) legs.push({ amount: share.bank, accountId: spec.legs[spec.legs.length - 1].accountId, tag: "_b" });
+      } else {
+        legs.push({ amount: item.amount, accountId: spec.legs[0].accountId, tag: "" });
+      }
+      for (var li = 0; li < legs.length; li += 1) {
+        var t = postPayoutTxn(item.emp, month, seq, orderNo, legs[li].amount, legs[li].accountId, legs[li].tag, res.date, false);
+        if (!t) { failedEmp = item.emp; break; }
+        created.push(t);
+      }
+      if (!failedEmp) paidCount += 1;
+    }
+    if (failedEmp || !created.length) {
+      removePosted(created);
+      toast('تعذر صرف مرتبات ' + month + ' — لم يُسجَّل أي صرف', 'error');
+      return;
+    }
+    if (typeof saveData === 'function') await saveData();
+    if (typeof refreshAllViews === 'function') { try { refreshAllViews(); } catch (e) { } }
+    window.esPayrollRender();
+    toast('صرف ' + month + ': ' + paidCount + ' موظف', 'success');
+  };
+
+  window.esPayrollFocus = function (empId) {
+    try { if (typeof switchPage === 'function') switchPage('admin'); } catch (e) { }
+    try { if (typeof renderEmployees === 'function') renderEmployees(); } catch (e) { }
+    if (typeof window.esPayrollRender === 'function') { try { window.esPayrollRender(); } catch (e) { } }
+    setTimeout(function () {
+      try {
+        var card = document.getElementById(CARD_ID);
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (e) { }
+    }, 200);
+  };
+
+  function boot(attempt) {
+    try { ensureSalaryCoa(); } catch (e) { }
+    try { migrateLegacyLocal(); } catch (e) { }
+    injectCard();
+    window.esPayrollRender();
+    if ((attempt || 0) < 20 && !document.getElementById(CARD_ID)) {
+      setTimeout(function () { boot((attempt || 0) + 1); }, 300);
+    }
+  }
+
+  try {
+    var tabBtn = document.querySelector ? document.querySelector('button[data-page="admin"]') : null;
+    if (tabBtn && tabBtn.addEventListener) tabBtn.addEventListener('click', function () { setTimeout(window.esPayrollRender, 80); });
+  } catch (e) { }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function () { boot(0); });
+  else boot(0);
+
+  window.esPayrollAccrueMonth = window.esPayrollAccrueAll;
+  window.esPayrollPay = window.esPayrollPayOne;
+
+  window.__payrollModule = {
+    ready: true,
+    render: window.esPayrollRender,
+    accrue: window.esPayrollAccrueAll,
+    accrueAll: window.esPayrollAccrueAll,
+    pay: window.esPayrollPayOne,
+    payOne: window.esPayrollPayOne,
+    payAll: window.esPayrollPayAll,
+    reverse: window.esPayrollReverse,
+    netFor: netFor,
+    accruedFor: accruedFor,
+    paidFor: paidFor,
+    salaryAt: salaryAt,
+    serviceDays: serviceDays,
+    commissionFor: commissionFor
+  };
+  window.__payrollModuleReady = true;
+})();
+</script>
