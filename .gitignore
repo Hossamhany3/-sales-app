@@ -36,3 +36,6 @@ tools/*.zip
 
 # ملفات تشخيص مؤقتة
 android-apk/tools/prepare-debug.js
+
+# سرّ إصدار مفاتيح الترخيص (محلي فقط)
+sync-server/.license-admin-secret
