@@ -1,5 +1,21 @@
 # Sync Server Deploy (Cloudflare Worker + D1)
 
+## 0) الحالة الحالية (2026-12-03)
+
+| البيئة | الرابط | القاعدة | الحالة |
+|---|---|---|---|
+| preview | https://sales-manager-sync-yssc74-preview.freebuff.site | D1 خاصة (بيانات التشغيل الحالية) | منشورة، آخر نشر 2026-12-02 |
+| production | https://sales-manager-sync-yssc74.freebuff.site | D1 جديدة فارغة | منشورة، أول نشر 2026-12-03 |
+
+- البيئتان مستقلتان: كل واحدة لها قاعدة D1 منفصلة، ولا تنتقل البيانات بينهما.
+- السيرفر الافتراضي داخل التطبيق (`DEFAULT_URL`) ما زال على
+  `https://sales-manager-sync.hossamhany2842002.workers.dev`، وهي نسخة **قديمة**
+  (لا تطبق سياسة الأصل على كل المسارات). تحديثها يحتاج صلاحية Cloudflare:
+  `wrangler deploy` أو متغير `CLOUDFLARE_API_TOKEN`.
+- بديل فوري بدون صلاحيات Cloudflare: تغيير `DEFAULT_URL` في
+  `android-apk/tools/index-cached-source.html` إلى رابط البيئة المنشورة، ثم إعادة بناء APK.
+
+
 ## Prereqs
 - Cloudflare account + Wrangler CLI authenticated (`wrangler login`)
 - From this folder: `sync-server/`
