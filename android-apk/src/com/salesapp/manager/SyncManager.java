@@ -117,7 +117,7 @@ public final class SyncManager {
             }
             String baseUrl = db.get("syncUrl");
             if (!"1".equals(enabled) || isEmpty(token)) return;
-            if (isEmpty(baseUrl)) baseUrl = "https://sales-manager-sync.hossamhany2842002.workers.dev";
+            if (isEmpty(baseUrl)) baseUrl = "https://sales-manager-sync-yssc74-preview.freebuff.site";
             baseUrl = trimSlash(baseUrl);
             String deviceId = nz(db.get("syncDeviceId"));
             String role = nz(db.get("syncRole"), "member");

@@ -12654,6 +12654,13 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
     // تهيئة period lock input عند تحميل الإعدادات
     (function initPeriodLock() {
         try {
+            // الإقفال يفرض القفل: لو ضاع تاريخ القفل (استعادة نسخة/ترقية) يُستعاد من آخر إقفال
+            const lastClose = (typeof window.lastFiscalClosing === 'function') ? window.lastFiscalClosing() : null;
+            if (lastClose && lastClose.lockTo
+                && (!periodLockDate || String(periodLockDate).slice(0, 10) < String(lastClose.lockTo).slice(0, 10))) {
+                periodLockDate = String(lastClose.lockTo).slice(0, 10);
+                lsSet('periodLockDate', periodLockDate);
+            }
             const input = document.getElementById('periodLockInput');
             if (input && periodLockDate) input.value = periodLockDate;
             const st = document.getElementById('periodLockStatus');
@@ -23461,7 +23468,7 @@ const backup = {
 /* ==================== المزامنة بين الأجهزة (سجل عمليات) ==================== */
 (function () {
   'use strict';
-  var DEFAULT_URL = 'https://sales-manager-sync.hossamhany2842002.workers.dev';
+  var DEFAULT_URL = 'https://sales-manager-sync-yssc74-preview.freebuff.site';
   var OUTBOX_KEY = 'syncOutbox';
   var MAX_OUTBOX = 8000;
   var SNAPSHOT_KEY = '__lastSnapshotPushAt';

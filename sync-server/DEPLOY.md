@@ -8,12 +8,13 @@
 | production | https://sales-manager-sync-yssc74.freebuff.site | D1 جديدة فارغة | منشورة، أول نشر 2026-12-03 |
 
 - البيئتان مستقلتان: كل واحدة لها قاعدة D1 منفصلة، ولا تنتقل البيانات بينهما.
-- السيرفر الافتراضي داخل التطبيق (`DEFAULT_URL`) ما زال على
-  `https://sales-manager-sync.hossamhany2842002.workers.dev`، وهي نسخة **قديمة**
-  (لا تطبق سياسة الأصل على كل المسارات). تحديثها يحتاج صلاحية Cloudflare:
-  `wrangler deploy` أو متغير `CLOUDFLARE_API_TOKEN`.
-- بديل فوري بدون صلاحيات Cloudflare: تغيير `DEFAULT_URL` في
-  `android-apk/tools/index-cached-source.html` إلى رابط البيئة المنشورة، ثم إعادة بناء APK.
+- السيرفر الافتراضي داخل التطبيق (`DEFAULT_URL` في صفحة المزامنة وفي `SyncManager.java`)
+  صار رابط preview أعلاه بدءاً من الإصدار **1.33.19**، فلم يبق أي مسار افتراضي على خادم قديم.
+- إنشاء APK جديد: الرابط موجود في `android-apk/tools/index-cached-source.html`
+  و`android-apk/src/com/salesapp/manager/SyncManager.java` (وقالب التوليد `prepare.js`).
+- خادم `https://sales-manager-sync.hossamhany2842002.workers.dev` القديم ما زال يعمل بنسخة
+  غير محصّنة (لا يطبق سياسة الأصل على كل المسارات) ولا يستخدمه التطبيق افتراضياً؛
+  تحديثه أو إيقافه يحتاج صلاحية Cloudflare: `wrangler deploy` أو `CLOUDFLARE_API_TOKEN`.
 
 
 ## Prereqs

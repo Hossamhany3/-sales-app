@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.salesapp.manager"
-            android:versionCode="173"
-        android:versionName="1.33.17">
+            android:versionCode="175"
+        android:versionName="1.33.19">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
 
