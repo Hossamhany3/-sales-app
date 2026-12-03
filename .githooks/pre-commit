@@ -1,0 +1,6 @@
+#!/bin/sh
+# بوابة قبل الالتزام: تمنع التزام حزمة لا تطابق المصدر أو فحصًا فاشلًا.
+set -e
+cd "$(git rev-parse --show-toplevel)"
+echo "▶ verify-build قبل الالتزام..."
+node tools/verify-build.js

@@ -12869,10 +12869,21 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         try { r = JSON.parse(localStorage.getItem('backupHealth') || 'null'); } catch (e) { r = null; }
         if (!r) { box.innerHTML = '<span style="color:var(--text-muted);">لم يُجرَ فحص بعد.</span>'; return; }
         const when = new Date(r.at).toLocaleString('ar-EG-u-nu-latn');
+        // قدم آخر نسخة: صمت النسخ خطر أكبر من فشلها لأنه لا يُلاحَظ.
+        let ageLine = '';
+        try {
+            const rawB = localStorage.getItem('autoBackup_last');
+            const bd = rawB ? JSON.parse(rawB) : null;
+            const lastTs = bd && bd.date ? new Date(bd.date).getTime() : 0;
+            const days = lastTs ? Math.floor((Date.now() - lastTs) / 86400000) : -1;
+            if (days < 0) ageLine = '<div style="color:var(--warning,#e0a300);font-size:0.78rem;margin-top:4px;">⏰ لا توجد نسخة تلقائية مسجّلة — خذ نسخة الآن</div>';
+            else if (days >= 2) ageLine = '<div style="color:var(--danger);font-size:0.78rem;margin-top:4px;">⏰ لم تُؤخذ نسخة منذ ' + days + ' يوم — خذ نسخة الآن</div>';
+        } catch (e) { }
         box.innerHTML = (r.ok
             ? '<div style="color:var(--success);font-weight:600;">✅ سليم — ' + r.records + ' سجل · ' + r.sizeKb + ' ك.ب · ' + esc(String(r.backups)) + ' نسخة</div>'
             : '<div style="color:var(--danger);font-weight:600;">⚠️ مشاكل: ' + r.issues.map(function (x) { return esc(x); }).join(' · ') + '</div>')
-            + '<div style="color:var(--text-muted);font-size:0.75rem;margin-top:4px;">آخر فحص: ' + esc(when) + '</div>';
+            + '<div style="color:var(--text-muted);font-size:0.75rem;margin-top:4px;">آخر فحص: ' + esc(when) + '</div>'
+            + ageLine;
     };
     // فحص تلقائي مرة كل يوم عند الإقلاع (صامت ما لم توجد مشكلة)
     setTimeout(function () {
@@ -15299,7 +15310,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
 
     document.getElementById('productForm').addEventListener('submit', (e) => {
         e.preventDefault();
-        if (window.esCanUse && !window.esCanUse('products','saveProduct')) return;
+        if (!window.esRequire('products','saveProduct')) return;
         try {
             let name = document.getElementById('prodName').value.trim();
             if (!validateRequired(name, 'اسم الصنف')) return;
@@ -16029,7 +16040,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
 
     document.getElementById('incomeForm').addEventListener('submit', (e) => {
         e.preventDefault();
-        if (window.esCanUse && !window.esCanUse('transactions','addIncome')) return;
+        if (!window.esRequire('transactions','addIncome')) return;
         try {
             let name = document.getElementById('incomeName').value.trim();
             let amount = parseFloat(document.getElementById('incomeAmount').value);
@@ -16084,7 +16095,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
 
     document.getElementById('expenseForm').addEventListener('submit', (e) => {
         e.preventDefault();
-        if (window.esCanUse && !window.esCanUse('transactions','addExpense')) return;
+        if (!window.esRequire('transactions','addExpense')) return;
         try {
             if (!requirePermission('expense_create', 'تسجيل المصروفات')) return;
             let name = document.getElementById('expenseName').value.trim();
@@ -16133,7 +16144,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
 
     document.getElementById('employeeForm').addEventListener('submit', async (e) => {
         e.preventDefault();
-        if (window.esCanUse && !window.esCanUse('admin','saveEmployee')) return;
+        if (!window.esRequire('admin','saveEmployee')) return;
         try {
             const id = document.getElementById('empId').value;
             const name = document.getElementById('empName').value.trim();
@@ -16391,7 +16402,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
 
     document.getElementById('recurringForm').addEventListener('submit', (e) => {
         e.preventDefault();
-        if (window.esCanUse && !window.esCanUse('settings','saveRecurring')) return;
+        if (!window.esRequire('settings','saveRecurring')) return;
         try {
             const id = document.getElementById('recId').value;
             const name = document.getElementById('recName').value.trim();
@@ -16997,7 +17008,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
 
     document.getElementById('installmentForm').addEventListener('submit', (e) => {
         e.preventDefault();
-        if (window.esCanUse && !window.esCanUse('installments','saveInstallment')) return;
+        if (!window.esRequire('installments','saveInstallment')) return;
         try {
             if (!requirePermission('installment_create', 'إنشاء عقود التقسيط')) return;
             let name = document.getElementById('instName').value.trim();
@@ -18155,7 +18166,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
 
     document.getElementById('arabonForm').addEventListener('submit', (e) => {
         e.preventDefault();
-        if (window.esCanUse && !window.esCanUse('arabonSales','saveArabon')) return;
+        if (!window.esRequire('arabonSales','saveArabon')) return;
         try {
             if (!requirePermission('arabon_create', 'عقود العربون')) return;
             let name = document.getElementById('arabonName').value.trim();
@@ -21252,7 +21263,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
 
     document.getElementById('partnerForm').addEventListener('submit', (e) => {
         e.preventDefault();
-        if (window.esCanUse && !window.esCanUse('partners','savePartner')) return;
+        if (!window.esRequire('partners','savePartner')) return;
         try {
             if (!requireAdmin()) return;
             let name = document.getElementById('partnerName').value.trim();
@@ -21623,7 +21634,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
 
     document.getElementById('accountForm').addEventListener('submit', (e) => {
         e.preventDefault();
-        if (window.esCanUse && !window.esCanUse('accounts','saveAccount')) return;
+        if (!window.esRequire('accounts','saveAccount')) return;
         try {
             if (!requireAdmin()) return;
             let name = document.getElementById('accountName').value.trim();
@@ -22622,7 +22633,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
 
     // ====== إعادة تعيين البيانات ======
     document.getElementById('resetAllBtn').addEventListener('click', async () => {
-        if (window.esCanUse && !window.esCanUse('settings','resetAll')) return;
+        if (!window.esRequire('settings','resetAll')) return;
         let ok1 = await showConfirmModal('هذا سيحذف جميع البيانات: المخزون، العملاء، الحركات، العقود، العقود العربون، مبيعات/مشتريات التجار، الموظفون، الشركاء، الحسابات، سجل التدقيق، سلة المحذوفات، والنسخ الاحتياطية.\n\nالمسح يخصّ الفرع النشط فقط — بيانات الفروع الأخرى تبقى سليمة.\n\nلا يمكن التراجع عن هذا الإجراء!', '⚠️ تحذير شديد');
         if (!ok1) return;
         let ok2 = await showConfirmModal('هل تريد فعلاً مسح كل البيانات؟', '🔴 تأكيد نهائي');
@@ -22873,7 +22884,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
         input.addEventListener('change', (e) => {
             const file = e.target.files[0];
             if (!file) return;
-            if (window.esCanUse && !window.esCanUse('products','importProducts')) return;
+            if (!window.esRequire('products','importProducts')) return;
             const reader = new FileReader();
             reader.onload = (ev) => {
                 try {
@@ -32866,6 +32877,13 @@ function repairSplitLegAccounts() {
   }
   window.esCanUse = esCanUse;
   window.esGuard = esGuard;
+  // بوابة استخدام موحّدة: ترفض مع رسالة واضحة بدل رجوع صامت يبدو كزر معطّل.
+  window.esRequire = function (module, func) {
+    if (typeof esCanUse !== 'function') return true;
+    if (esCanUse(module, func)) return true;
+    esDeny(module, func);
+    return false;
+  };
 
   var wrapped = 0;
   var missing = [];
