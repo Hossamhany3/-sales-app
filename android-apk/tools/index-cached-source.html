@@ -3257,6 +3257,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             var rawGet = Storage.prototype.getItem;
             var rawSet = Storage.prototype.setItem;
             var rawRemove = Storage.prototype.removeItem;
+            var rawClear = Storage.prototype.clear;
             var EXEMPT = {
                 'appPassword': 1, 'lockUntil': 1, 'esOwnerUnlocked': 1, 'secureScreen': 1,
                 'notifEnabled': 1, 'autoBackup': 1, 'driveClientId': 1,
@@ -3270,7 +3271,38 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             window.__branchDbSuffix = active ? ('__' + active) : '';
             window.__branchKeyPrefix = active ? ('b:' + active + ':') : '';
             var prefix = window.__branchKeyPrefix;
-            if (!prefix) return; // الفرع الرئيسي: لا اعتراض ولا تغيير على بياناتك
+
+            // مسح بيانات الفرع النشط فقط: لا يمسّ مفاتيح الفروع الأخرى ولا قائمة الفروع.
+            var __clearingBranch = false;
+            window.clearActiveBranchStorage = function () {
+                // لا حذف لقاعدة IndexedDB هنا: القاعدة المفتوحة تجعل deleteDatabase معلّقاً
+                // فيتجمّد التطبيق. الحالة الفارغة تُكتب فوقها بعد ذلك بواسطة saveData.
+                if (__clearingBranch) return 0;
+                __clearingBranch = true;
+                var keys = [];
+                try {
+                    for (var i = 0; i < window.localStorage.length; i++) {
+                        var k = window.localStorage.key(i);
+                        if (k) keys.push(k);
+                    }
+                } catch (e) { }
+                var removed = 0;
+                keys.forEach(function (k) {
+                    var mine = prefix
+                        ? (k.indexOf(prefix) === 0)
+                        : (k.indexOf('b:') !== 0 && k !== 'branches.v1' && k.indexOf('branch.') !== 0);
+                    if (!mine) return;
+                    try { rawRemove.call(window.localStorage, k); removed++; } catch (e) { }
+                });
+                __clearingBranch = false;
+                return removed;
+            };
+            // localStorage.clear() صار مقصوراً على الفرع النشط (كان يمسح كل الفروع والحساب).
+            Storage.prototype.clear = function () {
+                if (!isLocal(this)) return rawClear.call(this);
+                try { return window.clearActiveBranchStorage(); } catch (e) { return 0; }
+            };
+            if (!prefix) return; // الفرع الرئيسي: لا اعتراض على قراءة/كتابة بياناتك
             Storage.prototype.getItem = function (k) { return rawGet.call(this, (isLocal(this) && !exempt(k)) ? prefix + k : k); };
             Storage.prototype.setItem = function (k, v) { return rawSet.call(this, (isLocal(this) && !exempt(k)) ? prefix + k : k, v); };
             Storage.prototype.removeItem = function (k) { return rawRemove.call(this, (isLocal(this) && !exempt(k)) ? prefix + k : k); };
@@ -22587,13 +22619,18 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
     // ====== إعادة تعيين البيانات ======
     document.getElementById('resetAllBtn').addEventListener('click', async () => {
         if (window.esCanUse && !window.esCanUse('settings','resetAll')) return;
-        let ok1 = await showConfirmModal('هذا سيحذف جميع البيانات: المخزون، العملاء، الحركات، العقود، العقود العربون، مبيعات/مشتريات التجار، الموظفون، الشركاء، الحسابات، سجل التدقيق، سلة المحذوفات، والنسخ الاحتياطية.\n\nلا يمكن التراجع عن هذا الإجراء!', '⚠️ تحذير شديد');
+        let ok1 = await showConfirmModal('هذا سيحذف جميع البيانات: المخزون، العملاء، الحركات، العقود، العقود العربون، مبيعات/مشتريات التجار، الموظفون، الشركاء، الحسابات، سجل التدقيق، سلة المحذوفات، والنسخ الاحتياطية.\n\nالمسح يخصّ الفرع النشط فقط — بيانات الفروع الأخرى تبقى سليمة.\n\nلا يمكن التراجع عن هذا الإجراء!', '⚠️ تحذير شديد');
         if (!ok1) return;
         let ok2 = await showConfirmModal('هل تريد فعلاً مسح كل البيانات؟', '🔴 تأكيد نهائي');
         if (!ok2) return;
 
         // مسح كل مخازن البيانات (كان العربون وحركات المخزون والموظفون وباقي المخازن تبقى بعد الحذف)
         BusinessLogic.clearAllData();
+        // قصر المسح على الفرع النشط: مفاتيح الفروع الأخرى وقائمة الفروع لا تُلمس
+        try {
+            var __clearedKeys = (typeof window.clearActiveBranchStorage === 'function') ? window.clearActiveBranchStorage() : 0;
+            logAudit('system', 'إعادة تعيين البيانات', window.__branchId || 'main', 'مسح ' + __clearedKeys + ' مفتاحاً من الفرع النشط فقط');
+        } catch (e) { console.warn('clearActiveBranchStorage', e); }
         msgTemplates = { reminder: '', late: '' };
         expenseCategories = [...DEFAULT_EXPENSE_CATEGORIES];
         incomeCategories = [...DEFAULT_INCOME_CATEGORIES];
