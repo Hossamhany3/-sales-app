@@ -22452,6 +22452,18 @@ const backup = {
     let driveToken = localStorage.getItem('driveToken') || null;
     let driveFileId = localStorage.getItem('driveFileId') || null;
     let driveTokenExpiry = parseInt(localStorage.getItem('driveTokenExpiry') || '0', 10) || 0;
+    // على الويب تُهيّأ الخزنة بعد تحميل السكربت: حدّث الرمز عند جهوزيتها.
+    try {
+        if (window.__secureTokenReady && typeof window.__secureTokenReady.then === 'function') {
+            window.__secureTokenReady.then(function () {
+                var __driveFresh = localStorage.getItem('driveToken');
+                if (__driveFresh && __driveFresh !== driveToken) {
+                    driveToken = __driveFresh;
+                    try { updateDriveUI(); } catch (e) { }
+                }
+            }).catch(function () { });
+        }
+    } catch (e) { }
 
     function driveTokenIsValid() {
         return !!driveToken && (!driveTokenExpiry || Date.now() < driveTokenExpiry);
@@ -23670,11 +23682,58 @@ const backup = {
   }
 
   function persistCursor() { lsSet('syncCursor', cfg.cursor); }
+  function applyFullSnapshotPayload(payload) {
+    if (!payload || typeof payload !== 'object') return false;
+    for (var name in STORES) {
+      if (!Object.prototype.hasOwnProperty.call(STORES, name)) continue;
+      if (!Object.prototype.hasOwnProperty.call(payload, name)) continue;
+      var target = STORES[name]();
+      var incoming = payload[name];
+      if (Array.isArray(target) && Array.isArray(incoming)) {
+        target.length = 0;
+        for (var i = 0; i < incoming.length; i++) target.push(incoming[i]);
+      } else if (target && typeof target === 'object' && !Array.isArray(target)
+          && incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+        Object.keys(target).forEach(function (k) { delete target[k]; });
+        for (var k2 in incoming) { if (Object.prototype.hasOwnProperty.call(incoming, k2)) target[k2] = incoming[k2]; }
+      }
+    }
+    try {
+      if (Object.prototype.hasOwnProperty.call(payload, 'openingCapital') && typeof openingCapital !== 'undefined') openingCapital = Number(payload.openingCapital) || 0;
+    } catch (e) { }
+    try {
+      if (payload.periodLockDate != null) lsSet('periodLockDate', String(payload.periodLockDate));
+    } catch (e) { }
+    return true;
+  }
+
+  async function resyncFromSnapshot(page) {
+    if (outboxCount() > 0) throw new Error('توجد تغييرات غير مرفوعة — تعذّرت إعادة المزامنة الآمنة');
+    var res = await api('/api/snapshot/latest', 'GET');
+    var snap = res && res.snapshot;
+    if (!snap || !snap.payload) throw new Error('لا توجد نسخة كاملة على الخادم — تعذّرت إعادة المزامنة');
+    applying = true;
+    try {
+      applyFullSnapshotPayload(snap.payload);
+      try { if (typeof window.saveData === 'function') await window.saveData(); } catch (e) { }
+    } finally { applying = false; }
+    cfg.cursor = Number(page && page.prunedThrough) || 0;
+    persistCursor();
+    snapshot = takeSnapshot();
+    refreshCurrentPage();
+    showToast('🔄 استُعيدت أحدث نسخة كاملة بعد تقليم الخادم', 'success');
+    return true;
+  }
 
   async function pullAll() {
     var guard = 0, anyChanged = false, deferredLogged = false;
     while (guard++ < 80) {
       var page = await api('/api/ops?since=' + cfg.cursor + '&limit=500', 'GET');
+      if (page && page.resyncRequired) {
+        await resyncFromSnapshot(page);
+        anyChanged = true;
+        continue;
+      }
       var ops = (page && page.ops) || [];
       if (!ops.length) { if (page && page.cursor) { cfg.cursor = page.cursor; persistCursor(); } break; }
       var lockedUntil = (typeof periodLockDate !== 'undefined') ? String(periodLockDate || '') : '';
@@ -23852,6 +23911,16 @@ const backup = {
   window.__syncGetConfig = function () { return { enabled: cfg.enabled, url: cfg.url, token: cfg.token, deviceId: cfg.deviceId, workspaceId: cfg.workspaceId, role: cfg.role, cursor: cfg.cursor, outbox: outboxCount() }; };
 
   function boot() {
+    // الرموز مشفّرة في الخزنة: ننتظر جهوزيتها قبل قراءة الرمز.
+    var __tokenReady = window.__secureTokenReady;
+    if (__tokenReady && typeof __tokenReady.then === 'function' && !window.__syncTokenHydrated) {
+      window.__syncTokenHydrated = true;
+      __tokenReady.then(function () {
+        cfg.token = ls('syncToken', '');
+        boot();
+      }).catch(function () { boot(); });
+      return;
+    }
     if (!patchSaveData()) { setTimeout(boot, 500); return; }
     mountCard();
     var startSync = function () {
@@ -26421,8 +26490,38 @@ const backup = {
     window.__lockNow = wrapped;
   }
 
+  var ES_OWNER_ATTEMPTS_KEY = 'esOwnerAttempts';
+  var ES_OWNER_LOCK_KEY = 'esOwnerLockUntil';
+  function esOwnerLockRemaining() {
+    try {
+      var until = parseInt(localStorage.getItem(ES_OWNER_LOCK_KEY) || '0', 10) || 0;
+      return Math.max(0, until - Date.now());
+    } catch (e) { return 0; }
+  }
+  function esOwnerRegisterFailure() {
+    try {
+      var n = (parseInt(localStorage.getItem(ES_OWNER_ATTEMPTS_KEY) || '0', 10) || 0) + 1;
+      if (n >= 5) {
+        localStorage.setItem(ES_OWNER_LOCK_KEY, String(Date.now() + 15 * 60 * 1000));
+        localStorage.removeItem(ES_OWNER_ATTEMPTS_KEY);
+        return 5;
+      }
+      localStorage.setItem(ES_OWNER_ATTEMPTS_KEY, String(n));
+      return n;
+    } catch (e) { return 1; }
+  }
+  function esOwnerClearFailures() {
+    try { localStorage.removeItem(ES_OWNER_ATTEMPTS_KEY); localStorage.removeItem(ES_OWNER_LOCK_KEY); } catch (e) { }
+  }
+  window.esOwnerLockRemaining = esOwnerLockRemaining;
+
   window.esUnlockOwner = async function () {
     try {
+      var left = esOwnerLockRemaining();
+      if (left > 0) {
+        showToast('⏳ محاولات كثيرة — حاول بعد ' + Math.ceil(left / 60000) + ' دقيقة', 'error');
+        return false;
+      }
       var stored = '';
       try { stored = localStorage.getItem('appPassword') || ''; } catch (e) { }
       if (!stored) {
@@ -26438,9 +26537,15 @@ const backup = {
         var pin = window.prompt('أدخل رمز الدخول لوضع المدير:');
         if (pin === null) return false;
         var r = await verifyPin(pin, stored);
-        if (!r.ok) { showToast('❌ رمز الدخول غير صحيح', 'error'); return false; }
+        if (!r.ok) {
+          var failures = esOwnerRegisterFailure();
+          if (failures >= 5) showToast('⛔ تم قفل وضع المدير 15 دقيقة بعد 5 محاولات فاشلة', 'error');
+          else showToast('❌ رمز الدخول غير صحيح — تبقّى ' + (5 - failures) + ' محاولات', 'error');
+          return false;
+        }
         if (r.upgraded) { appPassword = r.upgraded; try { localStorage.setItem('appPassword', appPassword); } catch (e) { } }
       }
+      esOwnerClearFailures();
       try { localStorage.setItem(ES_OWNER_KEY, '1'); } catch (e) { }
       currentSession = { name: 'المدير', role: 'admin', isOwner: true, ts: new Date().toISOString() };
       try { if (typeof applyPermissions === 'function') applyPermissions(); } catch (e) { }
