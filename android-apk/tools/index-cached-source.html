@@ -3982,6 +3982,12 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         } catch (e) { console.warn('audit log فشل', e); }
     }
 
+    // نسخة تُثبّت السجل فورًا: سجل الفروع/الصلاحيات لا يجوز أن يضيع إن أُعيد تحميل الصفحة قبل حفظ كامل.
+    window.__logAuditPersist = function (action, entity, ref, detail) {
+        try { logAudit(action, entity, ref, detail); } catch (e) { }
+        try { localStorage.setItem('auditLog', JSON.stringify(auditLog)); } catch (e) { }
+    };
+
 
     let initDiags = [];
 
@@ -13049,7 +13055,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         if (list.some(function (b) { return b.name === n; })) { showToast('الاسم مستخدم بالفعل', 'error'); return false; }
         list.push({ id: 'br' + Date.now(), name: n, createdAt: new Date().toISOString() });
         window.saveBranches(list);
-        try { logAudit('system', 'فرع', n, 'إنشاء فرع جديد (بيانات منفصلة)'); } catch (e) { }
+        try { window.__logAuditPersist('system', 'فرع', n, 'إنشاء فرع جديد (بيانات منفصلة)'); } catch (e) { }
         window.renderBranches();
         showToast('✅ أُنشئ الفرع «' + n + '» — بياناته تبدأ فارغة ومستقلة');
         return true;
@@ -13073,7 +13079,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         window._confirmModal = async function () {
             var el = document.getElementById('branchRenameInput');
             var v = el ? String(el.value || '').trim() : '';
-            if (v) { b.name = v; window.saveBranches(list); try { logAudit('system', 'فرع', v, 'تغيير اسم الفرع'); } catch (e) { } }
+            if (v) { b.name = v; window.saveBranches(list); try { window.__logAuditPersist('system', 'فرع', v, 'تغيير اسم الفرع'); } catch (e) { } }
             window._closeModal();
             window.renderBranches();
         };
@@ -13114,7 +13120,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             localStorage.removeItem('branch.removed.' + key);
         } catch (e) { }
         try { indexedDB.deleteDatabase('SalesManagementDB__' + key); } catch (e) { }
-        try { logAudit('system', 'فرع', key, 'حذف فرع وكل بياناته'); } catch (e) { }
+        try { window.__logAuditPersist('system', 'فرع', key, 'حذف فرع وكل بياناته'); } catch (e) { }
         window._closeModal();
         window.renderBranches();
         showToast('🗑️ حُذف الفرع وبياناته المحلية');
@@ -13128,7 +13134,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         if (!b) { showToast('الفرع غير موجود', 'error'); return; }
         try { await saveData(); } catch (e) { }
         try { localStorage.setItem('branch.active', target); } catch (e) { }
-        try { logAudit('system', 'فرع', b.name, 'التبديل إلى فرع: ' + b.name); } catch (e) { }
+        try { window.__logAuditPersist('system', 'فرع', b.name, 'التبديل إلى فرع: ' + b.name); } catch (e) { }
         showToast('🔄 تحميل فرع «' + b.name + '»...');
         setTimeout(function () { location.reload(); }, 400);
     };
@@ -24714,6 +24720,96 @@ const backup = {
           refreshMaster();
         });
 
+        // ── بحث سريع في الإعدادات ──
+        var searchWrap = document.createElement('div');
+        searchWrap.className = 'settings-search-wrap';
+        searchWrap.innerHTML = '<input id="settingsSearchInput" type="search" class="settings-search-input" placeholder="🔍 ابحث في الإعدادات…" aria-label="بحث في الإعدادات" autocomplete="off">' +
+          '<button type="button" id="settingsSearchClear" class="settings-search-clear" aria-label="مسح البحث" style="display:none;">✕</button>';
+        page.insertBefore(searchWrap, btn);
+
+        var st2 = document.createElement('style');
+        st2.textContent = [
+          '.settings-search-wrap{display:flex;align-items:center;gap:8px;margin:0 0 10px;}',
+          '.settings-search-input{flex:1;min-width:0;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--card,#fff);color:inherit;font-family:inherit;font-size:.92rem;}',
+          '.settings-search-input:focus{outline:2px solid var(--primary);outline-offset:1px;}',
+          '.settings-search-clear{padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:transparent;color:var(--primary);font-family:inherit;font-size:.9rem;cursor:pointer;}',
+          '.settings-search-empty{padding:14px;text-align:center;color:var(--muted,#6b7280);font-size:.9rem;border:1px dashed var(--border);border-radius:10px;margin:0 0 12px;}'
+        ].join('');
+        document.head.appendChild(st2);
+
+        var searchInput = searchWrap.querySelector('#settingsSearchInput');
+        var searchClear = searchWrap.querySelector('#settingsSearchClear');
+        var emptyNote = document.createElement('div');
+        emptyNote.className = 'settings-search-empty';
+        emptyNote.textContent = 'لا توجد إعدادات مطابقة لبحثك';
+        emptyNote.style.display = 'none';
+        page.insertBefore(emptyNote, btn);
+
+        function normalizeText(t) {
+          return String(t || '')
+            .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+            .replace(/[أإآ]/g, 'ا')
+            .replace(/ى/g, 'ي')
+            .replace(/ة/g, 'ه')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+        }
+
+        // وحدات البحث: (عنوان قسم + بطاقته) أو بطاقة/تفاصيل مستقلة.
+        function searchUnits() {
+          var out = [];
+          var cs = page.children;
+          for (var k = 0; k < cs.length; k++) {
+            var c = cs[k];
+            if (!c || !c.classList) continue;
+            if (c === btn || c === searchWrap || c === emptyNote) continue;
+            if (c.tagName === 'H2' && c.__settingsSectionCard) { out.push({ head: c, card: c.__settingsSectionCard }); continue; }
+            if (c.__settingsHasSectionHead) continue;
+            if (c.classList.contains('card') || c.tagName === 'DETAILS') out.push({ head: null, card: c });
+          }
+          return out;
+        }
+
+        function applyFilter(raw) {
+          var q = normalizeText(raw);
+          searchClear.style.display = q ? '' : 'none';
+          var units = searchUnits();
+          var shown = 0;
+          units.forEach(function (u) {
+            if (!q) {
+              if (u.head) {
+                u.head.style.display = '';
+                u.card.style.display = u.head.classList.contains('settings-collapsed') ? 'none' : '';
+              } else {
+                u.card.style.display = u.card.__settingsAppHidden ? 'none' : '';
+              }
+              return;
+            }
+            var hay = normalizeText((u.head ? u.head.textContent : '') + ' ' + (u.card.textContent || ''));
+            var match = hay.indexOf(q) !== -1;
+            if (u.head) u.head.style.display = match ? '' : 'none';
+            u.card.style.display = match ? '' : 'none';
+            if (match) shown++;
+          });
+          emptyNote.style.display = (q && !shown) ? '' : 'none';
+          // زر الطي الرئيسي لا يعمل أثناء البحث لأنه يقيس الحالة الظاهرة.
+          btn.disabled = !!q;
+          btn.style.opacity = q ? '.5' : '';
+          btn.style.pointerEvents = q ? 'none' : '';
+        }
+
+        searchInput.addEventListener('input', function () { applyFilter(searchInput.value); });
+        searchInput.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape') { searchInput.value = ''; applyFilter(''); }
+        });
+        searchClear.addEventListener('click', function () {
+          searchInput.value = '';
+          applyFilter('');
+          try { searchInput.focus(); } catch (e) { }
+        });
+        window.__settingsApplyFilter = applyFilter;
+
         // السماح لقسم الملخص بتحديث حالة الزر الرئيسي عند طيه/فتحه من عنوانه.
         window.__refreshSettingsMaster = refreshMaster;
       }
@@ -33405,6 +33501,285 @@ function repairSplitLegAccounts() {
   document.addEventListener('visibilitychange', function () {
     if (!document.hidden) { try { checkRecurringNow(); } catch (e) { } }
   });
+})();
+</script>
+
+<!-- branch-pin-v1: PIN اختياري لكل فرع (حماية وصول فقط — ليست تشفيرًا للبيانات) -->
+<script>
+(function () {
+  var unlocked = {};          // جلسة فقط: تُصفَّر عند إعادة تحميل الصفحة
+  var overlay = null, box = null;
+
+  function keyOf(id) { return (!id || id === 'main') ? '' : String(id); }
+  function list() { try { return window.getBranches() || []; } catch (e) { return []; } }
+  function findBranch(key) { return list().find(function (b) { return keyOf(b.id) === key; }) || null; }
+  function hasPin(b) { return !!(b && b.pinHash); }
+  function activeKey() { var a = localStorage.getItem('branch.active'); return keyOf(a); }
+
+  function hex(buf) {
+    var b = new Uint8Array(buf), s = '';
+    for (var i = 0; i < b.length; i++) s += ('0' + b[i].toString(16)).slice(-2);
+    return s;
+  }
+  function fnv(text) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = (h * 0x01000193) >>> 0; }
+    return ('00000000' + h.toString(16)).slice(-8);
+  }
+  function fallbackHash(text) {
+    return fnv(text + '|a') + fnv(text + '|b') + fnv(text + '|c') + fnv(text + '|d');
+  }
+  function newSalt() {
+    return Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+  function hashPin(pin, salt) {
+    var text = salt + ':' + pin;
+    var subtle = window.crypto && window.crypto.subtle;
+    if (subtle && window.TextEncoder) {
+      try {
+        return Promise.resolve(subtle.digest('SHA-256', new TextEncoder().encode(text))).then(function (d) {
+          return { algo: 'sha256', hash: hex(d) };
+        }).catch(function () { return { algo: 'fnv', hash: fallbackHash(text) }; });
+      } catch (e) { }
+    }
+    return Promise.resolve({ algo: 'fnv', hash: fallbackHash(text) });
+  }
+  function verifyPin(b, pin) {
+    if (!hasPin(b)) return Promise.resolve(true);
+    return hashPin(String(pin || ''), b.pinSalt || '').then(function (r) {
+      return r.algo === (b.pinAlgo || 'fnv') && r.hash === b.pinHash;
+    });
+  }
+
+  function ensureUI() {
+    if (overlay && document.body.contains(overlay)) return;
+    overlay = document.createElement('div');
+    overlay.id = 'branchPinOverlay';
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;z-index:100000;padding:18px;';
+    box = document.createElement('div');
+    box.style.cssText = 'background:var(--card,#fff);color:inherit;border-radius:14px;padding:18px;width:100%;max-width:360px;box-shadow:0 12px 40px rgba(0,0,0,.35);font-family:inherit;';
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+  }
+  function hidePinBox() { if (overlay) overlay.style.display = 'none'; }
+
+  function el(tag, css, text) {
+    var e = document.createElement(tag);
+    if (css) e.style.cssText = css;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  // cfg: {title, message, okText, cancelable, onSubmit(pin) -> Promise<string|null>, extra(buttons container)}
+  function showPinBox(cfg) {
+    ensureUI();
+    box.innerHTML = '';
+    box.appendChild(el('div', 'font-weight:700;font-size:1rem;margin-bottom:6px;', cfg.title));
+    if (cfg.message) box.appendChild(el('div', 'font-size:.82rem;color:var(--text-muted,#6b7280);margin-bottom:10px;line-height:1.7;', cfg.message));
+    var inp = el('input', 'width:100%;padding:12px;border-radius:10px;border:1px solid var(--border);font-size:1.05rem;text-align:center;letter-spacing:6px;font-family:inherit;background:transparent;color:inherit;');
+    inp.id = 'branchPinInput';
+    inp.type = 'password';
+    inp.inputMode = 'numeric';
+    inp.autocomplete = 'off';
+    inp.setAttribute('aria-label', cfg.title);
+    box.appendChild(inp);
+    var err = el('div', 'color:var(--danger,#e74c3c);font-size:.8rem;min-height:18px;margin-top:6px;', '');
+    box.appendChild(err);
+    var row = el('div', 'display:flex;gap:8px;margin-top:8px;');
+    box.appendChild(row);
+    var ok = el('button', 'flex:1;', cfg.okText || 'تأكيد');
+    ok.type = 'button';
+    ok.className = 'btn-sm btn-success';
+    var cancel = null;
+    if (cfg.cancelable !== false) {
+      cancel = el('button', 'flex:1;', 'إلغاء');
+      cancel.type = 'button';
+      cancel.className = 'btn-sm btn-outline';
+      cancel.addEventListener('click', function () { hidePinBox(); });
+    }
+    row.appendChild(ok);
+    if (cancel) row.appendChild(cancel);
+    if (typeof cfg.extra === 'function') cfg.extra(row);
+
+    function submit() {
+      var v = String(inp.value || '').trim();
+      if (!v) { err.textContent = 'أدخل الرقم'; return; }
+      ok.disabled = true;
+      err.textContent = '';
+      Promise.resolve(cfg.onSubmit(v)).then(function (msg) {
+        ok.disabled = false;
+        if (msg) { err.textContent = msg; inp.value = ''; } else { hidePinBox(); }
+      }).catch(function (e) {
+        ok.disabled = false;
+        err.textContent = 'تعذّر التحقق: ' + (e && e.message ? e.message : e);
+      });
+    }
+    ok.addEventListener('click', submit);
+    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+    overlay.style.display = 'flex';
+    setTimeout(function () { try { inp.focus(); } catch (e) { } }, 60);
+  }
+
+  function validPin(v) { return /^[0-9]{4,8}$/.test(v); }
+
+  // تعيين PIN جديد (مع تأكيد الرقم)
+  function askNewPin(key, firstPin) {
+    var b = findBranch(key);
+    if (!b) { showToast('الفرع غير موجود', 'error'); return; }
+    var step1 = firstPin == null;
+    showPinBox({
+      title: step1 ? '🔒 تعيين PIN للفرع' : '🔒 تأكيد PIN',
+      message: step1
+        ? 'الفرع: ' + b.name + ' — أدخل 4 إلى 8 أرقام. سيُطلب الرقم عند فتح هذا الفرع أو التبديل إليه. احفظ الرقم: لا توجد استعادة من داخل التطبيق.'
+        : 'أعد إدخال الرقم نفسه للتأكيد.',
+      okText: step1 ? 'متابعة' : 'حفظ',
+      onSubmit: function (v) {
+        if (!validPin(v)) return Promise.resolve('الرقم يجب أن يكون من 4 إلى 8 أرقام');
+        if (step1) { askNewPin(key, v); return Promise.resolve(null); }
+        if (v !== firstPin) { askNewPin(key, null); return Promise.resolve('الرقمان غير متطابقين — أعد المحاولة'); }
+        var salt = newSalt();
+        return hashPin(v, salt).then(function (r) {
+          var all = list();
+          var target = all.find(function (x) { return keyOf(x.id) === key; });
+          if (!target) return 'الفرع غير موجود';
+          target.pinSalt = salt;
+          target.pinHash = r.hash;
+          target.pinAlgo = r.algo;
+          window.saveBranches(all);
+          unlocked[key] = true;
+          try { (window.__logAuditPersist || window.logAudit)('system', 'فرع', target.name, 'تعيين PIN للفرع'); } catch (e) { }
+          try { window.renderBranches(); } catch (e) { }
+          showToast('🔒 فُعّل PIN للفرع «' + target.name + '»');
+          return null;
+        });
+      }
+    });
+  }
+
+  function removePin(key) {
+    var b = findBranch(key);
+    if (!b || !hasPin(b)) return;
+    showPinBox({
+      title: '🔓 إزالة PIN',
+      message: 'أدخل PIN الفرع «' + b.name + '» لإزالته.',
+      okText: 'إزالة',
+      onSubmit: function (v) {
+        return verifyPin(b, v).then(function (ok) {
+          if (!ok) return 'PIN غير صحيح';
+          var all = list();
+          var target = all.find(function (x) { return keyOf(x.id) === key; });
+          if (target) { delete target.pinHash; delete target.pinSalt; delete target.pinAlgo; window.saveBranches(all); }
+          try { (window.__logAuditPersist || window.logAudit)('system', 'فرع', b.name, 'إزالة PIN الفرع'); } catch (e) { }
+          try { window.renderBranches(); } catch (e) { }
+          showToast('🔓 أُزيل PIN الفرع');
+          return null;
+        });
+      }
+    });
+  }
+
+  function verifyThen(b, onOk, title, message) {
+    showPinBox({
+      title: title || '🔒 فرع محمي',
+      message: message || ('أدخل PIN فرع «' + b.name + '» للمتابعة.'),
+      okText: 'فتح',
+      onSubmit: function (v) {
+        return verifyPin(b, v).then(function (ok) {
+          if (!ok) return 'PIN غير صحيح';
+          unlocked[keyOf(b.id)] = true;
+          onOk();
+          return null;
+        });
+      }
+    });
+  }
+
+  // زر PIN في قائمة الفروع
+  function decorateBranchRows() {
+    var boxEl = document.getElementById('branchesList');
+    if (!boxEl) return;
+    var rows = boxEl.children;
+    var all = list();
+    for (var i = 0; i < rows.length && i < all.length; i++) {
+      var row = rows[i];
+      if (!row || row.querySelector('.branch-pin-btn')) continue;
+      var b = all[i];
+      var btn = el('button', 'width:auto;font-size:0.75rem;', hasPin(b) ? '🔒' : '🔓');
+      btn.type = 'button';
+      btn.className = 'btn-sm btn-outline branch-pin-btn';
+      btn.title = hasPin(b) ? 'PIN مفعّل — تعيين/تغيير/إزالة' : 'تعيين PIN لهذا الفرع';
+      btn.addEventListener('click', function (branch) {
+        return function (ev) {
+          ev.preventDefault();
+          var key = keyOf(branch.id);
+          if (!hasPin(branch)) { askNewPin(key, null); return; }
+          showPinBox({
+            title: '🔒 PIN فرع «' + branch.name + '»',
+            message: 'PIN مفعّل لهذا الفرع. يمكنك تغييره (يتطلب الرقم الحالي) أو إزالته.',
+            okText: 'تغيير PIN',
+            onSubmit: function (v) {
+              return verifyPin(branch, v).then(function (ok) {
+                if (!ok) return 'PIN غير صحيح';
+                setTimeout(function () { askNewPin(key, null); }, 120);
+                return null;
+              });
+            },
+            extra: function (rowEl) {
+              var rm = el('button', 'flex:1;', 'إزالة');
+              rm.type = 'button';
+              rm.className = 'btn-sm btn-danger';
+              rm.addEventListener('click', function () { setTimeout(function () { removePin(key); }, 120); hidePinBox(); });
+              rowEl.insertBefore(rm, rowEl.firstChild);
+            }
+          });
+        };
+      }(b));
+      row.appendChild(btn);
+    }
+  }
+
+  var origRender = window.renderBranches;
+  window.renderBranches = function () {
+    try { if (typeof origRender === 'function') origRender.apply(window, arguments); } catch (e) { }
+    try { decorateBranchRows(); } catch (e) { }
+  };
+
+  // حجب التبديل إلى فرع محمي
+  var origSwitch = window.switchBranch;
+  window.switchBranch = function (id) {
+    var key = keyOf(id);
+    var b = findBranch(key);
+    var current = (window.__branchId || 'main') === 'main' ? '' : window.__branchId;
+    // ملاحظة: لا نستخدم unlocked هنا — التبديل يجب أن يطلب PIN دائمًا لأن الصفحة ستُعاد تحميلها.
+    if (!b || !hasPin(b) || key === current) {
+      return typeof origSwitch === 'function' ? origSwitch.apply(window, arguments) : undefined;
+    }
+    verifyThen(b, function () {
+      if (typeof origSwitch === 'function') origSwitch.call(window, id);
+    }, '🔒 فتح فرع «' + b.name + '»', 'هذا الفرع محمي بـ PIN. أدخل الرقم للتبديل إليه.');
+    return undefined;
+  };
+
+  window.setBranchPin = function (id) { askNewPin(keyOf(id), null); };
+  window.clearBranchPin = function (id) { removePin(keyOf(id)); };
+  window.isBranchLocked = function (id) {
+    var key = keyOf(id);
+    var b = findBranch(key);
+    return !!hasPin(b) && !unlocked[key];
+  };
+
+  // قفل عند فتح التطبيق إن كان الفرع النشط محميًا
+  function bootLock() {
+    var key = activeKey();
+    var b = findBranch(key);
+    if (!b || !hasPin(b) || unlocked[key]) return;
+    verifyThen(b, function () { showToast('🔓 فُتح الفرع «' + b.name + '»'); }, '🔒 فرع مقفل — ' + b.name, 'هذا الفرع محمي بـ PIN. أدخل الرقم للدخول إلى بياناته.');
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () { setTimeout(bootLock, 700); });
+  } else {
+    setTimeout(bootLock, 700);
+  }
 })();
 </script>
 </body>
