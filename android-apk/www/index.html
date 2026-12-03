@@ -2928,6 +2928,17 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 </div>
             </div>
 
+            <div class="card" id="licenseCard">
+                <h3 style="margin:0 0 8px 0; font-size:1rem;">🔑 الترخيص (اختياري)</h3>
+                <p style="color:var(--text-muted);font-size:0.82rem;margin-bottom:8px;">الترخيص اختياري ولا يمنع أي وظيفة: البيع والسداد والتقارير والإقفال تعمل دائماً. القفل — إن فُعّل من مزوّد الخدمة — لا يبدأ قبل تفعيل مفتاح صالح.</p>
+                <div id="licenseStatusBox" style="font-size:0.85rem;margin-bottom:8px;">غير مفعّل — لا قيود.</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <input id="licenseKeyInput" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" autocomplete="off" style="flex:1;min-width:150px;padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--card-bg);color:var(--text-main);letter-spacing:1px;">
+                    <button class="btn-sm btn-outline" style="width:auto;" onclick="window.activateLicenseFromUI()">تفعيل</button>
+                    <button class="btn-sm btn-outline" style="width:auto;" onclick="window.refreshLicenseUI()">تحديث</button>
+                </div>
+            </div>
+
             <div class="card">
                 <h3 style="margin:0 0 10px 0; font-size:1rem;">💾 نسخ احتياطية متعددة (حتى 5)</h3>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
@@ -24358,6 +24369,48 @@ const backup = {
   }
 
   async function newCode() { if (!cfg.token) return; try { var res = await api('/api/pair/code', 'POST', {}); var ttl = Number(res && res.ttlMinutes) > 0 ? Number(res.ttlMinutes) : 30; showToast('🔑 كود إضافة جهاز آخر: ' + res.pairCode + ' (صالح ' + ttl + ' دقيقة، ولمرة واحدة)', 'success'); var info = document.getElementById('syncInfo'); if (info) info.textContent = 'كود الجهاز الجديد: ' + res.pairCode; } catch (e) { showToast('تعذّر إنشاء الكود: ' + (e.message || e), 'error'); } }
+  var __licenseCache = null;
+  function licenseCached() { try { return JSON.parse(localStorage.getItem('licenseInfo') || 'null'); } catch (e) { return null; } }
+  function licenseSave(info) { try { lsSet('licenseInfo', JSON.stringify(info || null)); } catch (e) { } }
+  window.renderLicenseUI = function () {
+    var box = document.getElementById('licenseStatusBox');
+    if (!box) return;
+    var info = __licenseCache || licenseCached() || {};
+    var escLocal = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); };
+    var html;
+    if (!cfg.token) html = '<span style="color:var(--text-muted);">غير مربوط بالمزامنة — الترخيص غير مطلوب ولا يقيّد أي شيء.</span>';
+    else if (!info || !Object.keys(info).length) html = '<span style="color:var(--text-muted);">لم يُفحص بعد.</span>';
+    else if (info.error) html = '<span style="color:var(--text-muted);">تعذّر الفحص (' + escLocal(info.error) + ') — لا قيود.</span>';
+    else if (info.active) html = '<span style="color:var(--success);font-weight:700;">✅ مفعّل — ' + escLocal(info.plan || '') +
+      (info.expiresAt ? ' · ينتهي ' + String(info.expiresAt).slice(0, 10) : '') +
+      (info.enforced ? ' · التقييد مفعّل من المزوّد' : ' · التقييد معطّل — لا قيود') + '</span>';
+    else html = '<span style="color:var(--text-muted);">غير مفعّل (' + escLocal(info.reason || 'no_license') + ') — لا قيود على أي وظيفة.</span>';
+    box.innerHTML = html;
+  };
+  window.refreshLicenseUI = function () {
+    if (!cfg.token) { window.renderLicenseUI(); return Promise.resolve({ error: 'no_sync' }); }
+    return api('/api/license/status', 'GET').then(function (info) {
+      __licenseCache = info; licenseSave(info); window.renderLicenseUI(); return info;
+    }).catch(function (e) {
+      var info = { error: (e && e.message) || 'fetch_failed' };
+      __licenseCache = info; licenseSave(info); window.renderLicenseUI(); return info;
+    });
+  };
+  window.activateLicenseFromUI = function () {
+    var input = document.getElementById('licenseKeyInput');
+    var key = input ? String(input.value || '').trim() : '';
+    if (!key) { showToast('اكتب مفتاح الترخيص أولاً', 'error'); return; }
+    if (!cfg.token) { showToast('اربط المزامنة أولاً ثم فعّل الترخيص', 'error'); return; }
+    api('/api/license/activate', 'POST', { key: key }).then(function (res) {
+      if (input) input.value = '';
+      __licenseCache = res; licenseSave(res); window.renderLicenseUI();
+      showToast('🔑 تم تفعيل الترخيص' + (res.enforced ? '' : ' (التقييد معطّل — لا قيود)'));
+    }).catch(function (e) {
+      var msg = (e && e.message) || 'فشل التفعيل';
+      showToast('تعذّر التفعيل: ' + msg, 'error');
+    });
+  };
+
   function unpair() { cfg.enabled = false; cfg.token = ''; cfg.deviceId = ''; cfg.workspaceId = ''; cfg.cursor = 0; cfg.role = 'member'; lsSet('syncEnabled', '0'); window.__secureStoreSet('syncToken', ''); lsSet('syncDeviceId', ''); lsSet('syncWorkspaceId', ''); lsSet('syncCursor', '0'); lsSet('syncRole', 'member'); saveOutbox([]); snapshot = takeSnapshot(); renderCard(); showToast('تم فصل الجهاز عن المزامنة (بياناتك المحلية لم تُمسّ)'); }
   function openDashboard() { if (!cfg.enabled || !cfg.token) { showToast('اربط الجهاز أولاً', 'error'); return; } var base = cfg.url.replace(/\/+$/, ''); var url = base + '/dashboard'; try { if (window.AndroidBridge && window.AndroidBridge.openExternal) { window.AndroidBridge.openExternal(url); return; } } catch (e) {} window.open(url, '_blank'); }
 
@@ -24443,7 +24496,10 @@ const backup = {
       setInterval(function () { if (cfg.enabled && cfg.token && snapshotReady) syncNow({ silent: true }).catch(function () {}); }, 45000);
       setInterval(function () { if (cfg.enabled && cfg.token && snapshotReady) pushSnapshot(false).catch(function () {}); }, 10 * 60 * 1000);
     };
-    var finishBoot = function (snap) { snapshot = snap || takeSnapshot(); snapshotReady = true; startSync(); renderStatus(); };
+    var finishBoot = function (snap) {
+      snapshot = snap || takeSnapshot(); snapshotReady = true; startSync(); renderStatus();
+      setTimeout(function () { try { window.renderLicenseUI(); if (cfg.token) window.refreshLicenseUI(); } catch (e) { } }, 2500);
+    };
     if (typeof takeSnapshotAsync === 'function') {
       setTimeout(function () { takeSnapshotAsync().then(finishBoot).catch(function () { finishBoot(null); }); }, 1200);
     } else {
