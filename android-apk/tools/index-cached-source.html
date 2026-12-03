@@ -2396,6 +2396,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                     <div style="border-top:2px solid var(--border);padding-top:8px;">
                         <div class="flex-between" style="padding:6px 0;"><span>🏛️ أرباح محتجزة (فترات مقفولة)</span> <strong id="repRetained" style="color:var(--success)">0</strong></div>
                         <div class="flex-between" style="padding:6px 0;"><span>📆 أرباح غير مرحّلة (لم تُقفل)</span> <strong id="repOpenProfit">0</strong></div>
+                        <div class="flex-between" style="padding:6px 0;" title="فائدة التعاقدات لم تُحصّل بعد — لا تدخل الربح حتى السداد"><span>⏳ فائدة مؤجلة (غير مكتسبة)</span> <strong id="repDeferredInterest" style="color:var(--text-muted)">0</strong></div>
                         <div class="flex-between" style="padding:8px 0;font-weight:700;border-top:1px dashed var(--border);color:var(--primary);">
                             <span>💰 إجمالي الأرباح (محتجزة + غير مرحّلة)</span> <strong id="repTotalProfit">0</strong>
                         </div>
@@ -2933,6 +2934,13 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                     <button class="btn-sm btn-success" style="width:auto;" onclick="createBackup(); renderBackupsList();">💾 نسخة احتياطية الآن</button>
                 </div>
                 <div id="backupsList" style="font-size:0.82rem;"></div>
+            </div>
+
+            <div class="card">
+                <h3 style="margin:0 0 8px 0; font-size:1rem;">🩺 فحص صحة النسخ الاحتياطي</h3>
+                <p style="color:var(--text-muted);font-size:0.82rem;margin-bottom:8px;">يتحقق من بصمة النسخة الأخيرة وعدد الحركات وتطابق أرباح الإقفال — ثم يعيد النتيجة كل 24 ساعة.</p>
+                <div id="backupHealthBox" style="font-size:0.85rem;margin-bottom:8px;"></div>
+                <button class="btn-sm btn-outline" style="width:auto;" onclick="window.verifyBackupHealth(false)">🔎 فحص الآن</button>
             </div>
 
             <div class="card">
@@ -3823,6 +3831,16 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
     // الإقفالات الشهرية: كل شهر مقفول يحمل صافي ربحه المجمّد + تاريخ القفل السابق (للفتح)
     let fiscalClosings = safeParse(localStorage.getItem('fiscalClosings'), []);
     if (!Array.isArray(fiscalClosings)) fiscalClosings = [];
+    // ═══ إصدار مخطط البيانات: نسخة أحدث لا تُدمج أبداً داخل تطبيق أقدم ═══
+    var CURRENT_SCHEMA_VERSION = 1;
+    function readSchemaVersion() {
+        var v = parseInt(localStorage.getItem('schemaVersion') || '0', 10);
+        return isFinite(v) && v > 0 ? v : 0;
+    }
+    function schemaIsNewer(payloadVersion) {
+        var v = Number(payloadVersion);
+        return isFinite(v) && v > 0 && v > CURRENT_SCHEMA_VERSION;
+    }
     // جلسات جرد المخزون (اختياري — بيانات قديمة تفتح بدونها)
     let stocktakeSessions = safeParse(localStorage.getItem('stocktakeSessions'), []);
     // سجل الإلغاءات الدائم (لا يُقصّ ولا يُصفَّر مع إعادة الضبط)
@@ -9045,6 +9063,11 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         if (last && monthKey < last.month) { showToast('لا يمكن إقفال شهر قبل آخر شهر مقفول (' + fiscalMonthLabel(last.month) + ')', 'error'); return false; }
         const today0 = new Date(); today0.setHours(0, 0, 0, 0);
         if (r.to >= today0) { showToast('لا يمكن إقفال شهر لم ينتهِ بعد', 'error'); return false; }
+        // بوابة المطابقة: لا نُقفل شهراً وفيه فروق معروفة دون علمك وتوثيقها.
+        let reconIssues = [];
+        try { if (typeof BusinessLogic !== 'undefined' && typeof BusinessLogic.reconcile === 'function') reconIssues = BusinessLogic.reconcile() || []; } catch (e) { reconIssues = []; }
+        const closeOpts = (typeof arguments[1] === 'object' && arguments[1]) ? arguments[1] : {};
+        if (reconIssues.length && !closeOpts.force) { window.showFiscalIssues(monthKey, reconIssues); return false; }
         const inc = computeIncomeStatement({ from: r.from, to: r.to });
         const rec = {
             id: 'FC' + Date.now(),
@@ -9061,7 +9084,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             lockTo: fiscalDayKey(r.next),
             prevLock: periodLockDate || null,
             createdAt: new Date().toISOString(),
-            createdBy: (typeof currentActor === 'function' ? (currentActor().name || 'المدير') : 'المدير')
+            createdBy: (typeof currentActor === 'function' ? (currentActor().name || 'المدير') : 'المدير'),
+            reconcileIssues: reconIssues.slice(0, 20).map(function (x) { return (x && (x.message || x.issue || x.text)) ? String(x.message || x.issue || x.text).slice(0, 200) : String(x).slice(0, 200); })
         };
         fiscalClosings.push(rec);
         fiscalClosings.sort((a, b) => (a.month < b.month ? -1 : (a.month > b.month ? 1 : 0)));
@@ -9150,9 +9174,76 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border);">' +
             '<span style="flex:1;font-size:0.85rem;">🔐 <strong>' + esc(fiscalMonthLabel(c.month)) + '</strong><br>' +
             '<span style="font-size:0.72rem;color:var(--text-muted);">' + esc(c.from) + ' → ' + esc(c.to) + ' · ربح مرحّل: ' + fiscalMoney(c.net) + ' ج · قفل حتى ' + esc(c.lockTo) + '</span></span>' +
+            '<button class="btn-sm btn-outline" style="width:auto;font-size:0.75rem;" onclick="window.showClosingDetails(\'' + esc(c.id) + '\')">🔍 تفاصيل</button>' +
             '<button class="btn-sm btn-outline" style="width:auto;font-size:0.75rem;" onclick="window.askReopenMonth(\'' + esc(c.id) + '\')">🔓 فتح</button></div>'
         ).join('');
     };
+    // مودال فروق المطابقة قبل الإقفال
+    window.showFiscalIssues = function (monthKey, issues) {
+        const list = (issues || []).slice(0, 25).map(function (x) {
+            const t = (x && (x.message || x.issue || x.text)) ? (x.message || x.issue || x.text) : String(x);
+            return '<li style="margin-bottom:4px;">' + esc(String(t)) + '</li>';
+        }).join('');
+        document.getElementById('modalIcon').textContent = '⚠️';
+        document.getElementById('modalTitle').textContent = 'فروق قبل إقفال ' + fiscalMonthLabel(monthKey);
+        document.getElementById('modalMessage').innerHTML =
+            '<div style="margin-bottom:10px;">وُجدت فروق مطابقة يجب معرفتها قبل تجميد أرباح الشهر:</div>' +
+            '<ul style="margin:0 0 10px 18px;padding:0;font-size:0.85rem;line-height:1.7;">' + list + '</ul>' +
+            '<div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:10px;">«إقفال مع الملاحظات» يُجمّد الرقم كما هو ويُسجّل الفروق داخل سجل الإقفال وسجل التدقيق.</div>' +
+            '<div style="display:flex;gap:8px;">' +
+            '<button class="btn-sm btn-success" style="flex:1;width:auto;" onclick="window._closeModal(); window.closeMonth(&quot;' + esc(monthKey) + '&quot;, { force: true })">إقفال مع الملاحظات</button>' +
+            '<button class="btn-sm btn-outline" style="flex:1;width:auto;" onclick="window._closeModal()">إلغاء</button>' +
+            '</div>';
+        document.getElementById('modalInput').style.display = 'none';
+        document.getElementById('modalNumberInput').style.display = 'none';
+        document.getElementById('modalSelectInput').style.display = 'none';
+        document.getElementById('modalAccountRow').style.display = 'none';
+        document.getElementById('modalConfirmBtn').style.display = 'none';
+        document.getElementById('modalCancelBtn').style.display = 'none';
+        document.getElementById('modalOverlay').classList.add('show');
+        try {
+            logAudit('finance', 'محاولة إقفال بفروق', monthKey, 'فروق: ' + (issues || []).length + ' — ' + (issues || []).slice(0, 3).join(' | '));
+        } catch (e) { }
+    };
+    // تفاصيل الإقفال: مكوّنات الربح + أثره في سجل التدقيق
+    window.showClosingDetails = function (id) {
+        const c = (window.getFiscalClosings ? window.getFiscalClosings() : []).find(function (x) { return String(x.id) === String(id); });
+        if (!c) { showToast('الإقفال غير موجود', 'error'); return; }
+        const row = function (label, val, color) {
+            return '<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px dashed var(--border);font-size:0.85rem;">' +
+                '<span>' + label + '</span><strong style="color:' + (color || 'inherit') + ';">' + fiscalMoney(val) + ' ج</strong></div>';
+        };
+        const related = (auditLog || []).filter(function (e) {
+            try { return JSON.stringify(e).indexOf(c.month) >= 0; } catch (err) { return false; }
+        }).slice(-12).reverse();
+        const auditHtml = related.length ? related.map(function (e) {
+            return '<div style="font-size:0.75rem;color:var(--text-muted);padding:3px 0;">' +
+                esc(String(e.ts || '').slice(0, 16).replace('T', ' ')) + ' — ' + esc(e.actor || '') + ': ' + esc(e.detail || e.action || '') + '</div>';
+        }).join('') : '<div style="font-size:0.78rem;color:var(--text-muted);">لا سجلات مرتبطة.</div>';
+        document.getElementById('modalIcon').textContent = '🔍';
+        document.getElementById('modalTitle').textContent = 'تفاصيل إقفال ' + fiscalMonthLabel(c.month);
+        document.getElementById('modalMessage').innerHTML =
+            '<div style="margin-bottom:8px;">' +
+            row('الإيراد', c.revenue) + row('تكلفة المبيعات', -c.cogs) + row('المصروفات', -c.expenses) +
+            row('فائدة التقسيط المثبتة', c.interestProfit, 'var(--success)') + row('العمولات', -c.commissions) +
+            '<div style="display:flex;justify-content:space-between;padding:8px 0;font-weight:800;">' +
+            '<span>صافي الشهر المُرحّل</span><span style="color:' + (c.net >= 0 ? 'var(--success)' : 'var(--danger)') + ';">' + fiscalMoney(c.net) + ' ج</span></div>' +
+            (c.reconcileIssues && c.reconcileIssues.length
+                ? '<div style="font-size:0.78rem;color:var(--danger);margin-top:6px;">⚠️ أُقفل مع ' + c.reconcileIssues.length + ' ملاحظة مطابقة: ' + esc(c.reconcileIssues.slice(0, 3).join(' | ')) + '</div>'
+                : '<div style="font-size:0.78rem;color:var(--success);margin-top:6px;">✅ أُقفل بدون فروق مطابقة</div>') +
+            '</div>' +
+            '<div style="border-top:1px solid var(--border);padding-top:6px;"><div style="font-weight:700;font-size:0.82rem;margin-bottom:4px;">📜 سجل التدقيق</div>' + auditHtml + '</div>';
+        document.getElementById('modalInput').style.display = 'none';
+        document.getElementById('modalNumberInput').style.display = 'none';
+        document.getElementById('modalSelectInput').style.display = 'none';
+        document.getElementById('modalAccountRow').style.display = 'none';
+        document.getElementById('modalConfirmBtn').textContent = 'إغلاق';
+        document.getElementById('modalConfirmBtn').style.display = '';
+        document.getElementById('modalConfirmBtn').onclick = function () { window._closeModal(); };
+        document.getElementById('modalCancelBtn').style.display = 'none';
+        document.getElementById('modalOverlay').classList.add('show');
+    };
+
     function sessionEmployeeId() {
         return currentSession && currentSession.role !== 'admin' ? currentSession.employeeId : null;
     }
@@ -9821,7 +9912,51 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         });
     }
 
-    let _lsQuotaWarned = false;
+    // ═══ خزنة الرموز: Android Keystore (secretSet/secretGet) بدل localStorage النصي ═══
+    // التوكنات كانت تُخزَّن نصاً صريحاً — أي استخراج نسخة WebView يسرّب صلاحية المزامنة.
+    var __SECRET_KEYS = ['syncToken', 'driveToken'];
+    window.__secureStoreAvailable = false;
+    window.__secureStoreGet = function (key, def) {
+        try {
+            var A = window.AndroidBridge;
+            if (A && typeof A.secretGet === 'function') {
+                var v = A.secretGet(String(key));
+                if (v != null && v !== '') return v;
+            }
+        } catch (e) { }
+        try { var plain = localStorage.getItem(String(key)); return plain == null ? def : plain; } catch (e) { return def; }
+    };
+    window.__secureStoreSet = function (key, val) {
+        var s = val == null ? '' : String(val);
+        try {
+            var A = window.AndroidBridge;
+            if (A && typeof A.secretSet === 'function') {
+                if (s) A.secretSet(String(key), s);
+                else if (typeof A.secretRemove === 'function') A.secretRemove(String(key));
+                window.__secureStoreAvailable = true;
+                try { localStorage.removeItem(String(key)); } catch (e) { }
+                return true;
+            }
+        } catch (e) { console.warn('secureSet فشل', key, e); }
+        try { localStorage.setItem(String(key), s); } catch (e) { }
+        return false;
+    };
+    // ترحيل فوري: انقل أي توكن نصي موجود إلى الخزنة ثم امسحه من localStorage.
+    window.__secureTokenReady = (function () {
+        try {
+            if (!(window.AndroidBridge && typeof window.AndroidBridge.secretGet === 'function')) return Promise.resolve(false);
+            window.__secureStoreAvailable = true;
+            __SECRET_KEYS.forEach(function (k) {
+                try {
+                    var plain = localStorage.getItem(k);
+                    if (!plain) return;
+                    window.AndroidBridge.secretSet(k, plain);
+                    localStorage.removeItem(k);
+                } catch (e) { }
+            });
+            return Promise.resolve(true);
+        } catch (e) { return Promise.resolve(false); }
+    })();
 
     let __storageWriteVersion = 0;
     function lsSet(key, val) {
@@ -9867,13 +10002,18 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 // ملاحظة أداء: لا نضمّن recycleBin/backups هنا — كان ذلك يجعل كل لقطة
                 // تحتوي النسخ السابقة فتتضخم أُسّيًا (عشرات الميجابايتات) ويبطئ كل حفظ.
                 periodLockDate: periodLockDate,
-                fiscalClosings: __cloneDeep(fiscalClosings)
+                fiscalClosings: __cloneDeep(fiscalClosings),
+                schemaVersion: CURRENT_SCHEMA_VERSION
             };
         } catch (e) { console.warn('snapshotAll', e); return null; }
     }
 
     function restoreAllSnap(s) {
         if (!s) return false;
+        if (schemaIsNewer(s.schemaVersion)) {
+            try { showToast('⛔ هذه النسخة من إصدار أحدث (' + s.schemaVersion + ') — حدّث التطبيق قبل الاستعادة', 'error'); } catch (e) { }
+            return false;
+        }
         products = s.products || [];
         merchants = s.merchants || [];
         transactions = s.transactions || [];
@@ -10255,6 +10395,22 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         }
         return Math.max(paidShare(atMs), 0);
     }
+
+    // الفائدة التعاقدية التي لم تُكتسب بعد (أقساط لم تُسدَّد) — رقم إعلامي لا يدخل الربح.
+    window.deferredInterestTotal = function (atMs) {
+        const at = atMs || Date.now();
+        let deferred = 0;
+        (installments || []).forEach(function (inst) {
+            if (!inst) return;
+            if (inst.settlement && inst.settlement.date) return; // عقد مسوّى: فائدته أُثبتت/أُسقطت بالتسوية
+            const total = (typeof installmentTotalInterest === 'function') ? (installmentTotalInterest(inst) || 0) : 0;
+            if (!(total > 0)) return;
+            const earned = installmentInterestEarnedAt(inst, at) || 0;
+            const rest = total - earned;
+            if (rest > 0) deferred += rest;
+        });
+        return fiscalRound(deferred);
+    };
 
     // طبيعة التصنيف تحدد حسابه: مصروف 521 | مسحوبات 313 | أصل 114 | التزام 211 | إيراد 412/411.
     var categoryNatures = (function () { try { return JSON.parse(localStorage.getItem('categoryNatures') || '{}') || {}; } catch (e) { return {}; } })();
@@ -11364,6 +11520,9 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 document.getElementById('repRetained').innerHTML = fiscalMoney(fs.retained) + ' ج';
                 document.getElementById('repOpenProfit').innerHTML = fiscalMoney(fs.openNet) + ' ج';
                 document.getElementById('repTotalProfit').innerHTML = fiscalMoney(fs.total) + ' ج';
+                if (document.getElementById('repDeferredInterest')) {
+                    document.getElementById('repDeferredInterest').innerHTML = fiscalMoney(window.deferredInterestTotal ? window.deferredInterestTotal() : 0) + ' ج';
+                }
             }
         } catch (e) { }
 
@@ -12562,6 +12721,76 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         return entry.id;
     };
 
+    // ═══ فحص صحة النسخ الاحتياطية: تكامل + بنية + تطابق الإقفالات ═══
+    window.verifyBackupHealth = async function (silent) {
+        const report = { at: new Date().toISOString(), ok: true, issues: [], backups: (backups || []).length, records: 0, sizeKb: 0, schema: null };
+        try {
+            const list = Array.isArray(backups) ? backups : [];
+            if (!list.length) { report.ok = false; report.issues.push('لا توجد نسخة احتياطية محفوظة'); }
+            const latest = list[0];
+            if (latest) {
+                report.schema = latest.snapshot && latest.snapshot.schemaVersion != null ? latest.snapshot.schemaVersion : null;
+                if (!latest.snapshot || typeof latest.snapshot !== 'object') {
+                    report.ok = false; report.issues.push('النسخة الأخيرة بلا بيانات');
+                } else {
+                    if (latest.integrity && latest.integrity.value && typeof window.__phase2Checksum === 'function'
+                        && window.__phase2Checksum(latest.snapshot) !== latest.integrity.value) {
+                        report.ok = false; report.issues.push('بصمة النسخة الأخيرة لا تطابق محتواها (تلف)');
+                    }
+                    let records = 0;
+                    ['products', 'transactions', 'installments', 'merchants', 'accounts', 'journalEntries'].forEach(function (k) {
+                        if (Array.isArray(latest.snapshot[k])) records += latest.snapshot[k].length;
+                    });
+                    report.records = records;
+                    if (records === 0) { report.ok = false; report.issues.push('النسخة الأخيرة فارغة من الحركات'); }
+                    try { report.sizeKb = Math.round(JSON.stringify(latest.snapshot).length / 1024); } catch (e) { }
+                    const snapClosings = Array.isArray(latest.snapshot.fiscalClosings) ? latest.snapshot.fiscalClosings : [];
+                    const snapRetained = snapClosings.reduce(function (s, c) { return s + (Number(c && c.net) || 0); }, 0);
+                    const curRetained = (typeof window.fiscalStats === 'function') ? window.fiscalStats(null).retained : null;
+                    if (curRetained != null && snapClosings.length && Math.abs(snapRetained - curRetained) > 1) {
+                        report.ok = false;
+                        report.issues.push('أرباح الإقفال في النسخة (' + snapRetained.toFixed(2) + ') لا تطابق الحالي (' + Number(curRetained).toFixed(2) + ') — أنشئ نسخة جديدة');
+                    }
+                }
+            }
+        } catch (e) {
+            report.ok = false; report.issues.push('فشل الفحص: ' + (e && e.message ? e.message : e));
+        }
+        try { lsSet('backupHealth', JSON.stringify(report)); } catch (e) { }
+        try { window.renderBackupHealth(); } catch (e) { }
+        if (!report.ok) {
+            try { logAudit('backup', 'فحص النسخ', 'failed', report.issues.join(' | ')); } catch (e) { }
+            if (!silent) showToast('🩺 النسخ الاحتياطي يحتاج انتباهك: ' + report.issues[0], 'error');
+        } else if (!silent) {
+            showToast('✅ النسخ الاحتياطي سليم (' + report.records + ' سجل، ' + report.sizeKb + ' ك.ب)');
+        }
+        return report;
+    };
+    window.renderBackupHealth = function () {
+        const box = document.getElementById('backupHealthBox');
+        if (!box) return;
+        let r = null;
+        try { r = JSON.parse(localStorage.getItem('backupHealth') || 'null'); } catch (e) { r = null; }
+        if (!r) { box.innerHTML = '<span style="color:var(--text-muted);">لم يُجرَ فحص بعد.</span>'; return; }
+        const when = new Date(r.at).toLocaleString('ar-EG-u-nu-latn');
+        box.innerHTML = (r.ok
+            ? '<div style="color:var(--success);font-weight:600;">✅ سليم — ' + r.records + ' سجل · ' + r.sizeKb + ' ك.ب · ' + esc(String(r.backups)) + ' نسخة</div>'
+            : '<div style="color:var(--danger);font-weight:600;">⚠️ مشاكل: ' + r.issues.map(function (x) { return esc(x); }).join(' · ') + '</div>')
+            + '<div style="color:var(--text-muted);font-size:0.75rem;margin-top:4px;">آخر فحص: ' + esc(when) + '</div>';
+    };
+    // فحص تلقائي مرة كل يوم عند الإقلاع (صامت ما لم توجد مشكلة)
+    setTimeout(function () {
+        try {
+            let last = null;
+            try { last = JSON.parse(localStorage.getItem('backupHealth') || 'null'); } catch (e) { last = null; }
+            if (!last || (Date.now() - new Date(last.at).getTime()) > 24 * 3600 * 1000) {
+                window.verifyBackupHealth(true);
+            } else {
+                window.renderBackupHealth();
+            }
+        } catch (e) { }
+    }, 4000);
+
     window.restoreBackup = async function (id) {
         if (!requireAdmin()) return false;
         const entry = (backups || []).find(x => x.id === id);
@@ -12651,6 +12880,67 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         } catch (err) { showToast('تعذر فتح سلة المحذوفات: ' + err.message, 'error'); }
     };
 
+    // ═══ ترحيلات مخطط البيانات: تُنفَّذ مرة واحدة عند الترقية فقط ═══
+    var SCHEMA_MIGRATIONS = {
+        1: function () {
+            // v1: سلامة الإقفالات (ترتيب + إزالة تكرار) واستعادة تاريخ القفل من آخر إقفال.
+            if (!Array.isArray(fiscalClosings)) fiscalClosings = [];
+            var seen = {}, list = [];
+            fiscalClosings.forEach(function (c) {
+                if (!c || !c.month) return;
+                var k = String(c.month);
+                if (seen[k]) return;
+                seen[k] = 1; list.push(c);
+            });
+            list.sort(function (a, b) { return String(a.month) < String(b.month) ? -1 : (String(a.month) > String(b.month) ? 1 : 0); });
+            var changed = list.length !== fiscalClosings.length;
+            fiscalClosings = list;
+            var lastClose = list.length ? list[list.length - 1] : null;
+            if (lastClose && lastClose.lockTo && (!periodLockDate || String(periodLockDate).slice(0, 10) < String(lastClose.lockTo).slice(0, 10))) {
+                periodLockDate = String(lastClose.lockTo).slice(0, 10);
+                lsSet('periodLockDate', periodLockDate);
+                changed = true;
+            }
+            if (changed) lsSet('fiscalClosings', JSON.stringify(fiscalClosings));
+            return changed ? 'fixed' : 'clean';
+        }
+    };
+    function migrateSchema() {
+        var from = readSchemaVersion();
+        if (from > CURRENT_SCHEMA_VERSION) {
+            try { logAudit('system', 'مخطط البيانات', 'blocked', 'البيانات بإصدار ' + from + ' أعلى من إصدار التطبيق ' + CURRENT_SCHEMA_VERSION); } catch (e) { }
+            try { showToast('⛔ بياناتك من إصدار أحدث من التطبيق — لن تُعدَّل. حدّث التطبيق.', 'error'); } catch (e) { }
+            return { ok: false, from: from, to: from, ran: [] };
+        }
+        var ran = [];
+        for (var v = from + 1; v <= CURRENT_SCHEMA_VERSION; v++) {
+            var fn = SCHEMA_MIGRATIONS[v];
+            if (typeof fn !== 'function') { lsSet('schemaVersion', String(v)); continue; }
+            try { fn(); ran.push(v); lsSet('schemaVersion', String(v)); }
+            catch (e) { console.warn('schema migration ' + v + ' failed', e); break; }
+        }
+        var to = readSchemaVersion();
+        if (from !== to) { try { logAudit('system', 'مخطط البيانات', 'migrate', 'ترقية من ' + from + ' إلى ' + to); } catch (e) { } }
+        return { ok: true, from: from, to: to, ran: ran };
+    }
+    // تذكير: الشهر السابق لم يُقفل بعد (أول 10 أيام فقط، ومرة واحدة للشهر).
+    window.checkMonthCloseDue = function () {
+        try {
+            const now = new Date();
+            if (now.getDate() > 10) return;
+            const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+            const key = prev.getFullYear() + '-' + String(prev.getMonth() + 1).padStart(2, '0');
+            if ((fiscalClosings || []).some(function (c) { return c && c.month === key; })) return;
+            if ((localStorage.getItem('closeReminderShown') || '') === key) return;
+            localStorage.setItem('closeReminderShown', key);
+            showToast('📅 شهر ' + key + ' لم يُقفل بعد — الإعدادات ← الإقفال الشهري لترحيل أرباحه', 'error');
+        } catch (e) { }
+    };
+    try { window.__schemaMigration = migrateSchema(); } catch (e) { console.warn('migrateSchema', e); }
+    window.SCHEMA_VERSION = CURRENT_SCHEMA_VERSION;
+    window.readSchemaVersion = readSchemaVersion;
+    window.__schemaInfo = function () { return { current: CURRENT_SCHEMA_VERSION, stored: readSchemaVersion() }; };
+
     // تهيئة period lock input عند تحميل الإعدادات
     (function initPeriodLock() {
         try {
@@ -12666,6 +12956,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             const st = document.getElementById('periodLockStatus');
             if (st) st.textContent = periodLockDate ? ('🔒 مغلق حتى ' + periodLockDate) : '🔓 غير مغلق';
             window.renderFiscalClosings();
+            try { window.renderBackupHealth(); } catch (e2) { /* تجاهل */ }
+            try { setTimeout(function () { window.checkMonthCloseDue(); }, 6000); } catch (e3) { /* تجاهل */ }
         } catch (e) { /* تجاهل */ }
     })();
 
@@ -22449,14 +22741,14 @@ const backup = {
         return stored && stored.trim() ? stored.trim() : DEFAULT_DRIVE_CLIENT_ID;
     }
     const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
-    let driveToken = localStorage.getItem('driveToken') || null;
+    let driveToken = window.__secureStoreGet('driveToken', null) || null;
     let driveFileId = localStorage.getItem('driveFileId') || null;
     let driveTokenExpiry = parseInt(localStorage.getItem('driveTokenExpiry') || '0', 10) || 0;
     // على الويب تُهيّأ الخزنة بعد تحميل السكربت: حدّث الرمز عند جهوزيتها.
     try {
         if (window.__secureTokenReady && typeof window.__secureTokenReady.then === 'function') {
             window.__secureTokenReady.then(function () {
-                var __driveFresh = localStorage.getItem('driveToken');
+                var __driveFresh = window.__secureStoreGet('driveToken', '');
                 if (__driveFresh && __driveFresh !== driveToken) {
                     driveToken = __driveFresh;
                     try { updateDriveUI(); } catch (e) { }
@@ -22579,7 +22871,7 @@ const backup = {
     function saveDriveToken(token, expiresInSec) {
         driveToken = token;
         driveTokenExpiry = Date.now() + (expiresInSec ? expiresInSec * 1000 : 3600000);
-        localStorage.setItem('driveToken', token);
+        window.__secureStoreSet('driveToken', token);
         localStorage.setItem('driveTokenExpiry', String(driveTokenExpiry));
         updateDriveUI();
     }
@@ -23102,7 +23394,7 @@ const backup = {
                 }
             } catch (e) { /* تجاهل */ }
             add('آخر نسخة تلقائية', auto || 'لا توجد');
-            const synced = localStorage.getItem('syncEnabled') === '1' && !!localStorage.getItem('syncToken');
+            const synced = localStorage.getItem('syncEnabled') === '1' && !!window.__secureStoreGet('syncToken', '');
             const lastSync = localStorage.getItem('syncLastAt') || '';
             add('المزامنة', synced ? ('مربوطة — آخر مزامنة: ' + (lastSync ? new Date(lastSync).toLocaleString('ar-EG-u-nu-latn') : 'لم تتم')) : 'غير مربوطة');
             let pending = 0;
@@ -23507,7 +23799,7 @@ const backup = {
   var cfg = {
     enabled: ls('syncEnabled', '0') === '1',
     url: String(ls('syncUrl', DEFAULT_URL)).replace(/\/+$/, ''),
-    token: ls('syncToken', ''),
+    token: window.__secureStoreGet('syncToken', ''),
     deviceId: ls('syncDeviceId', ''),
     workspaceId: ls('syncWorkspaceId', ''),
     deviceName: ls('syncDeviceName', '') || defaultDeviceName(),
@@ -23684,6 +23976,7 @@ const backup = {
   function persistCursor() { lsSet('syncCursor', cfg.cursor); }
   function applyFullSnapshotPayload(payload) {
     if (!payload || typeof payload !== 'object') return false;
+    if (typeof schemaIsNewer === 'function' && schemaIsNewer(payload.schemaVersion)) return false;
     for (var name in STORES) {
       if (!Object.prototype.hasOwnProperty.call(STORES, name)) continue;
       if (!Object.prototype.hasOwnProperty.call(payload, name)) continue;
@@ -23832,7 +24125,7 @@ const backup = {
       var platform = 'web'; try { if (window.AndroidBridge && window.AndroidBridge.getPlatform && window.AndroidBridge.getPlatform() === 'android') platform = 'android'; } catch (e) {}
       var res = await api('/api/pair', 'POST', { deviceName: name, platform: platform, code: code }, true);
       cfg.token = res.token || ''; cfg.deviceId = res.deviceId || ''; cfg.workspaceId = res.workspaceId || ''; cfg.deviceName = name; cfg.cursor = 0; cfg.enabled = true; cfg.role = res.role || 'member';
-      lsSet('syncToken', cfg.token); lsSet('syncDeviceId', cfg.deviceId); lsSet('syncWorkspaceId', cfg.workspaceId); lsSet('syncDeviceName', name); lsSet('syncCursor', '0'); lsSet('syncEnabled', '1'); lsSet('syncRole', cfg.role);
+      window.__secureStoreSet('syncToken', cfg.token); lsSet('syncDeviceId', cfg.deviceId); lsSet('syncWorkspaceId', cfg.workspaceId); lsSet('syncDeviceName', name); lsSet('syncCursor', '0'); lsSet('syncEnabled', '1'); lsSet('syncRole', cfg.role);
       snapshot = takeSnapshot();
       if (res.pairCode) { await seedAll(); await syncNow({ snapshot: true }); showToast('✅ تم إنشاء مساحة مزامنة — كود إضافة جهاز آخر: ' + res.pairCode, 'success'); }
       else { await syncNow({ snapshot: true }); showToast('✅ تم ربط هذا الجهاز بالمزامنة', 'success'); }
@@ -23844,7 +24137,7 @@ const backup = {
   }
 
   async function newCode() { if (!cfg.token) return; try { var res = await api('/api/pair/code', 'POST', {}); var ttl = Number(res && res.ttlMinutes) > 0 ? Number(res.ttlMinutes) : 30; showToast('🔑 كود إضافة جهاز آخر: ' + res.pairCode + ' (صالح ' + ttl + ' دقيقة، ولمرة واحدة)', 'success'); var info = document.getElementById('syncInfo'); if (info) info.textContent = 'كود الجهاز الجديد: ' + res.pairCode; } catch (e) { showToast('تعذّر إنشاء الكود: ' + (e.message || e), 'error'); } }
-  function unpair() { cfg.enabled = false; cfg.token = ''; cfg.deviceId = ''; cfg.workspaceId = ''; cfg.cursor = 0; cfg.role = 'member'; lsSet('syncEnabled', '0'); lsSet('syncToken', ''); lsSet('syncDeviceId', ''); lsSet('syncWorkspaceId', ''); lsSet('syncCursor', '0'); lsSet('syncRole', 'member'); saveOutbox([]); snapshot = takeSnapshot(); renderCard(); showToast('تم فصل الجهاز عن المزامنة (بياناتك المحلية لم تُمسّ)'); }
+  function unpair() { cfg.enabled = false; cfg.token = ''; cfg.deviceId = ''; cfg.workspaceId = ''; cfg.cursor = 0; cfg.role = 'member'; lsSet('syncEnabled', '0'); window.__secureStoreSet('syncToken', ''); lsSet('syncDeviceId', ''); lsSet('syncWorkspaceId', ''); lsSet('syncCursor', '0'); lsSet('syncRole', 'member'); saveOutbox([]); snapshot = takeSnapshot(); renderCard(); showToast('تم فصل الجهاز عن المزامنة (بياناتك المحلية لم تُمسّ)'); }
   function openDashboard() { if (!cfg.enabled || !cfg.token) { showToast('اربط الجهاز أولاً', 'error'); return; } var base = cfg.url.replace(/\/+$/, ''); var url = base + '/dashboard'; try { if (window.AndroidBridge && window.AndroidBridge.openExternal) { window.AndroidBridge.openExternal(url); return; } } catch (e) {} window.open(url, '_blank'); }
 
   function cardHtml() {
@@ -28375,7 +28668,14 @@ const backup = {
     // Documented adjustments (profit correction, owner-drawings reclass, monthly
     // accrual true-up) are accepted exactly as posted so the reconciler never
     // flags its own adjustments.
-    var documentedTypes = ['profit-policy-correction', 'owner-drawings-reclass', 'category-nature-reclass', 'profit-trueup'];
+    //
+    // Module-native entries (payroll accrual/payout/advance, recurring expenses)
+    // also post GL directly. Their local mirror row can disappear through
+    // deletion/reversal flows while the balanced GL entry stays behind, so they
+    // are documented as posted instead of forcing the UI back to the legacy
+    // trial balance.
+    var documentedTypes = ['profit-policy-correction', 'owner-drawings-reclass', 'category-nature-reclass', 'profit-trueup',
+      'salary_accrual', 'salary_payout', 'salary_advance', 'recurring_expense'];
     stores().je.forEach(function (e) {
       if (!e) return;
       var st = String(e.sourceType || '');
@@ -28383,6 +28683,8 @@ const backup = {
       var docKey = String(e.sourceKey || '');
       var docRows = autoGlByEntry[String(e.id)] || [];
       if (!docKey || !docRows.length) return;
+      // Already documented from its legacy transaction: do not count it twice.
+      if (expected[docKey]) return;
       addExpected(docKey, st, String(e.sourceId || ''), docRows, true,
         e.date || new Date().toISOString());
     });
