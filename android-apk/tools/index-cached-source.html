@@ -2944,6 +2944,16 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             </div>
 
             <div class="card">
+                <h3 style="margin:0 0 10px 0; font-size:1rem;">🏬 الفروع (بيانات منفصلة لكل فرع)</h3>
+                <p style="color:var(--text-muted);font-size:0.82rem;margin-bottom:8px;">كل فرع له مخزونه وحركاته ودفاتره وتقاريره. التبديل يعيد تحميل الشاشة على بيانات الفرع المختار — ولا يمسّ بيانات الفرع الآخر.</p>
+                <div id="branchesList" style="font-size:0.85rem;margin-bottom:8px;"></div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <input id="newBranchName" placeholder="اسم الفرع الجديد" style="flex:1;min-width:150px;padding:8px;border-radius:8px;border:1px solid var(--border);background:var(--card-bg);color:var(--text-main);">
+                    <button class="btn-sm btn-outline" style="width:auto;" onclick="window.addBranch(document.getElementById('newBranchName').value).then(function(ok){ if(ok) document.getElementById('newBranchName').value=''; })">➕ إضافة فرع</button>
+                </div>
+            </div>
+
+            <div class="card">
                 <h3 style="margin:0 0 10px 0; font-size:1rem;">🔒 قفل فترة</h3>
                 <p style="color:var(--text-muted);font-size:0.82rem;margin-bottom:8px;">عند التفعيل، لا يمكن تعديل/حذف سجلات بتاريخ أقدم من التاريخ المحدد.</p>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -3241,6 +3251,32 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
     //  [23] Service Worker + الإقلاع ................... ~سطر 10340
     //  [24] الاختبار الذاتي ?selftest .................. ~سطر 10460
     // ════════════════════════════════════════════════════════════════
+    // ═══ الفروع: عزل كامل (بادئة مفاتيح localStorage + قاعدة IndexedDB مستقلة) ═══
+    (function initBranchNamespace() {
+        try {
+            var rawGet = Storage.prototype.getItem;
+            var rawSet = Storage.prototype.setItem;
+            var rawRemove = Storage.prototype.removeItem;
+            var EXEMPT = {
+                'appPassword': 1, 'lockUntil': 1, 'esOwnerUnlocked': 1, 'secureScreen': 1,
+                'notifEnabled': 1, 'autoBackup': 1, 'driveClientId': 1,
+                'branch.active': 1, 'branches.v1': 1
+            };
+            var isLocal = function (store) { try { return store === window.localStorage; } catch (e) { return false; } };
+            var exempt = function (k) { return !!EXEMPT[String(k)] || String(k).indexOf('branch.') === 0; };
+            var active = '';
+            try { active = rawGet.call(window.localStorage, 'branch.active') || ''; } catch (e) { active = ''; }
+            window.__branchId = active || 'main';
+            window.__branchDbSuffix = active ? ('__' + active) : '';
+            window.__branchKeyPrefix = active ? ('b:' + active + ':') : '';
+            var prefix = window.__branchKeyPrefix;
+            if (!prefix) return; // الفرع الرئيسي: لا اعتراض ولا تغيير على بياناتك
+            Storage.prototype.getItem = function (k) { return rawGet.call(this, (isLocal(this) && !exempt(k)) ? prefix + k : k); };
+            Storage.prototype.setItem = function (k, v) { return rawSet.call(this, (isLocal(this) && !exempt(k)) ? prefix + k : k, v); };
+            Storage.prototype.removeItem = function (k) { return rawRemove.call(this, (isLocal(this) && !exempt(k)) ? prefix + k : k); };
+        } catch (e) { console.warn('branch namespace', e); }
+    })();
+
     if (!CanvasRenderingContext2D.prototype.roundRect) {
         CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, r) {
             if (r instanceof Array) r = [r[0], r[1], r[2], r[3]];
@@ -3517,7 +3553,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         });
     };
 
-    const DB_NAME = 'SalesManagementDB';
+    const DB_NAME = 'SalesManagementDB' + (window.__branchDbSuffix || '');
     const DB_VERSION = 8;
     const STORE_NAMES = ['products', 'merchants', 'transactions', 'installments', 'msgTemplates', 'merchantSales', 'merchantPayments', 'merchantPurchases', 'merchantPaymentsOut', 'partners', 'accounts', 'stockMovements', 'arabonSales', 'employees', 'recurringExpenses', 'auditLog', 'expenseCategories', 'incomeCategories', 'chartOfAccounts', 'journalEntries', 'journalLines', 'generalLedger', 'glMeta'];
 
@@ -9916,11 +9952,15 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
     // التوكنات كانت تُخزَّن نصاً صريحاً — أي استخراج نسخة WebView يسرّب صلاحية المزامنة.
     var __SECRET_KEYS = ['syncToken', 'driveToken'];
     window.__secureStoreAvailable = false;
+    function __branchSecretKey(key) {
+        var b = window.__branchId || 'main';
+        return b === 'main' ? String(key) : String(key) + '@' + b;
+    }
     window.__secureStoreGet = function (key, def) {
         try {
             var A = window.AndroidBridge;
             if (A && typeof A.secretGet === 'function') {
-                var v = A.secretGet(String(key));
+                var v = A.secretGet(__branchSecretKey(key));
                 if (v != null && v !== '') return v;
             }
         } catch (e) { }
@@ -9931,8 +9971,9 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         try {
             var A = window.AndroidBridge;
             if (A && typeof A.secretSet === 'function') {
-                if (s) A.secretSet(String(key), s);
-                else if (typeof A.secretRemove === 'function') A.secretRemove(String(key));
+                var sk = __branchSecretKey(key);
+                if (s) A.secretSet(sk, s);
+                else if (typeof A.secretRemove === 'function') A.secretRemove(sk);
                 window.__secureStoreAvailable = true;
                 try { localStorage.removeItem(String(key)); } catch (e) { }
                 return true;
@@ -10090,7 +10131,12 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         // IDB أولاً: أي فشل يعني عدم تحديث مرآة localStorage (لا تعارض مصادر البيانات)
         // phase2: القيمة false تعني فشل الالتزام؛ لا تُكتب المرآة ولا يُبلغ عن نجاح.
         try {
-            const __phase2IdbOk = await saveAllToIDB();
+            let __phase2IdbOk = false;
+            for (let __attempt = 0; __attempt < 3; __attempt++) {
+                __phase2IdbOk = await saveAllToIDB();
+                if (__phase2IdbOk === true) break;
+                await new Promise(r => setTimeout(r, 200 * (__attempt + 1)));
+            }
             if (__phase2IdbOk !== true) throw new Error('idb_save_failed');
         } catch (e) {
             showToast('❌ فشل حفظ قاعدة البيانات — لم تُحفظ العملية', 'error');
@@ -12924,6 +12970,143 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         return { ok: true, from: from, to: to, ran: ran };
     }
     // تذكير: الشهر السابق لم يُقفل بعد (أول 10 أيام فقط، ومرة واحدة للشهر).
+    // ═══ إدارة الفروع: كل فرع بياناته ومخزونه ودفاتره مستقلة ═══
+    window.getBranches = function () {
+        try {
+            var list = JSON.parse(localStorage.getItem('branches.v1') || '[]');
+            if (!Array.isArray(list) || !list.length) list = [{ id: '', name: 'الفرع الرئيسي', createdAt: null }];
+            return list;
+        } catch (e) { return [{ id: '', name: 'الفرع الرئيسي', createdAt: null }]; }
+    };
+    window.saveBranches = function (list) {
+        try { localStorage.setItem('branches.v1', JSON.stringify(list)); } catch (e) { }
+    };
+    window.activeBranch = function () {
+        var id = window.__branchId || 'main';
+        var key = id === 'main' ? '' : id;
+        return window.getBranches().find(function (b) { return b.id === key; }) || { id: key, name: 'فرع' };
+    };
+    window.addBranch = async function (name) {
+        var n = String(name || '').trim();
+        if (!n) { showToast('اكتب اسم الفرع', 'error'); return false; }
+        var list = window.getBranches();
+        if (list.some(function (b) { return b.name === n; })) { showToast('الاسم مستخدم بالفعل', 'error'); return false; }
+        list.push({ id: 'br' + Date.now(), name: n, createdAt: new Date().toISOString() });
+        window.saveBranches(list);
+        try { logAudit('system', 'فرع', n, 'إنشاء فرع جديد (بيانات منفصلة)'); } catch (e) { }
+        window.renderBranches();
+        showToast('✅ أُنشئ الفرع «' + n + '» — بياناته تبدأ فارغة ومستقلة');
+        return true;
+    };
+    window.renameBranch = async function (id) {
+        var list = window.getBranches();
+        var b = list.find(function (x) { return x.id === String(id); });
+        if (!b) return;
+        if (b.id === '') { showToast('لا يمكن تغيير اسم الفرع الرئيسي', 'error'); return; }
+        document.getElementById('modalIcon').textContent = '✏️';
+        document.getElementById('modalTitle').textContent = 'تعديل اسم الفرع';
+        document.getElementById('modalMessage').innerHTML = '<input id="branchRenameInput" value="' + esc(b.name) + '" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.95rem;">';
+        document.getElementById('modalInput').style.display = 'none';
+        document.getElementById('modalNumberInput').style.display = 'none';
+        document.getElementById('modalSelectInput').style.display = 'none';
+        document.getElementById('modalAccountRow').style.display = 'none';
+        document.getElementById('modalConfirmBtn').textContent = 'حفظ';
+        document.getElementById('modalConfirmBtn').style.display = '';
+        document.getElementById('modalCancelBtn').style.display = '';
+        document.getElementById('modalOverlay').classList.add('show');
+        window._confirmModal = async function () {
+            var el = document.getElementById('branchRenameInput');
+            var v = el ? String(el.value || '').trim() : '';
+            if (v) { b.name = v; window.saveBranches(list); try { logAudit('system', 'فرع', v, 'تغيير اسم الفرع'); } catch (e) { } }
+            window._closeModal();
+            window.renderBranches();
+        };
+    };
+    window.deleteBranch = function (id) {
+        var key = String(id || '');
+        if (!key) { showToast('لا يمكن حذف الفرع الرئيسي', 'error'); return; }
+        var list = window.getBranches();
+        var b = list.find(function (x) { return x.id === key; });
+        if (!b) return;
+        if ((window.__branchId || 'main') === key) { showToast('بدّل إلى فرع آخر قبل الحذف', 'error'); return; }
+        document.getElementById('modalIcon').textContent = '🗑️';
+        document.getElementById('modalTitle').textContent = 'حذف فرع';
+        document.getElementById('modalMessage').innerHTML =
+            '<div style="line-height:1.8;margin-bottom:10px;">حذف فرع <strong>' + esc(b.name) + '</strong> وكل بياناته المحلية (مخزون، حركات، دفاتر، إقفالات)؟<br>' +
+            '<span style="color:var(--danger);font-size:0.82rem;">لا يمكن التراجع — صدّر نسخة احتياطية من داخل الفرع أولاً إن كنت تحتاجها.</span></div>' +
+            '<div style="display:flex;gap:8px;">' +
+            '<button class="btn-sm btn-danger" style="flex:1;width:auto;" onclick="window.__branchDeleteConfirmed(\'' + esc(key) + '\')">🗑️ نعم، احذف</button>' +
+            '<button class="btn-sm btn-outline" style="flex:1;width:auto;" onclick="window._closeModal()">إلغاء</button></div>';
+        document.getElementById('modalInput').style.display = 'none';
+        document.getElementById('modalNumberInput').style.display = 'none';
+        document.getElementById('modalSelectInput').style.display = 'none';
+        document.getElementById('modalAccountRow').style.display = 'none';
+        document.getElementById('modalConfirmBtn').style.display = 'none';
+        document.getElementById('modalCancelBtn').style.display = 'none';
+        document.getElementById('modalOverlay').classList.add('show');
+    };
+    window.__branchDeleteConfirmed = function (id) {
+        var key = String(id || '');
+        var list = window.getBranches().filter(function (x) { return x.id !== key; });
+        if (!list.length) list = [{ id: '', name: 'الفرع الرئيسي', createdAt: null }];
+        window.saveBranches(list);
+        try {
+            var prefix = 'b:' + key + ':';
+            var toRemove = [];
+            for (var i = 0; i < localStorage.length; i++) {
+                var k = localStorage.key(i);
+                if (k && k.indexOf(prefix) === 0) toRemove.push(k);
+            }
+            toRemove.forEach(function (k) { localStorage.removeItem(k); });
+            localStorage.removeItem('branch.removed.' + key);
+        } catch (e) { }
+        try { indexedDB.deleteDatabase('SalesManagementDB__' + key); } catch (e) { }
+        try { logAudit('system', 'فرع', key, 'حذف فرع وكل بياناته'); } catch (e) { }
+        window._closeModal();
+        window.renderBranches();
+        showToast('🗑️ حُذف الفرع وبياناته المحلية');
+    };
+    window.switchBranch = async function (id) {
+        var target = String(id || '');
+        var current = (window.__branchId || 'main') === 'main' ? '' : window.__branchId;
+        if (target === current) { showToast('أنت في هذا الفرع بالفعل'); return; }
+        var list = window.getBranches();
+        var b = list.find(function (x) { return x.id === target; });
+        if (!b) { showToast('الفرع غير موجود', 'error'); return; }
+        try { await saveData(); } catch (e) { }
+        try { localStorage.setItem('branch.active', target); } catch (e) { }
+        try { logAudit('system', 'فرع', b.name, 'التبديل إلى فرع: ' + b.name); } catch (e) { }
+        showToast('🔄 تحميل فرع «' + b.name + '»...');
+        setTimeout(function () { location.reload(); }, 400);
+    };
+    window.renderBranches = function () {
+        var box = document.getElementById('branchesList');
+        if (!box) return;
+        var list = window.getBranches();
+        var current = window.__branchId || 'main';
+        var countOf = function (bid) {
+            try {
+                var p = bid === '' ? '' : ('b:' + bid + ':');
+                // قراءة خام: localStorage هنا يحمل بادئة الفرع الحالي
+                var rawGet = Storage.prototype.getItem;
+                var v = rawGet.call(window.localStorage, p + 'transactions');
+                var arr = JSON.parse(v || '[]');
+                return Array.isArray(arr) ? arr.length : 0;
+            } catch (e) { return 0; }
+        };
+        box.innerHTML = list.map(function (b) {
+            var key = b.id === '' ? 'main' : b.id;
+            var isMe = key === current;
+            return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--border);">' +
+                '<span style="flex:1;font-size:0.85rem;">' + (isMe ? '📍 ' : '🏬 ') + '<strong>' + esc(b.name) + '</strong>' +
+                '<br><span style="font-size:0.72rem;color:var(--text-muted);">' + countOf(b.id) + ' حركة' + (isMe ? ' · الفرع الحالي' : '') + '</span></span>' +
+                (isMe ? '' : '<button class="btn-sm btn-outline" style="width:auto;font-size:0.75rem;" onclick="window.switchBranch(\'' + esc(key) + '\')">تبديل</button>') +
+                (b.id === '' ? '' : '<button class="btn-sm btn-outline" style="width:auto;font-size:0.75rem;" onclick="window.renameBranch(\'' + esc(b.id) + '\')">✏️</button>') +
+                (b.id === '' || isMe ? '' : '<button class="btn-sm btn-outline" style="width:auto;font-size:0.75rem;" onclick="window.deleteBranch(\'' + esc(b.id) + '\')">🗑️</button>') +
+                '</div>';
+        }).join('');
+    };
+
     window.checkMonthCloseDue = function () {
         try {
             const now = new Date();
@@ -12958,6 +13141,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             window.renderFiscalClosings();
             try { window.renderBackupHealth(); } catch (e2) { /* تجاهل */ }
             try { setTimeout(function () { window.checkMonthCloseDue(); }, 6000); } catch (e3) { /* تجاهل */ }
+            try { window.renderBranches(); } catch (e4) { /* تجاهل */ }
         } catch (e) { /* تجاهل */ }
     })();
 
@@ -30344,7 +30528,7 @@ function repairSplitLegAccounts() {
     if (!sourceId) return Promise.resolve(false);
     return new Promise(function (resolve) {
       try {
-        var open = indexedDB.open('SalesManagementDB');
+        var open = indexedDB.open('SalesManagementDB' + (window.__branchDbSuffix || ''));
         open.onsuccess = function () {
           var db = open.result;
           try {
