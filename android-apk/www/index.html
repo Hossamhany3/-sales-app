@@ -3265,58 +3265,71 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
     // ═══ الفروع: عزل كامل (بادئة مفاتيح localStorage + قاعدة IndexedDB مستقلة) ═══
     (function initBranchNamespace() {
         try {
-            var rawGet = Storage.prototype.getItem;
-            var rawSet = Storage.prototype.setItem;
-            var rawRemove = Storage.prototype.removeItem;
-            var rawClear = Storage.prototype.clear;
-            var EXEMPT = {
+            var proto = Storage.prototype;
+            var rawGet = proto.getItem, rawSet = proto.setItem, rawRemove = proto.removeItem;
+            var rawClear = proto.clear, rawKey = proto.key;
+
+            // مفاتيح مشتركة بين كل الفروع: إعدادات الجهاز/الدخول + قائمة الفروع.
+            var SHARED = {
                 'appPassword': 1, 'lockUntil': 1, 'esOwnerUnlocked': 1, 'secureScreen': 1,
                 'notifEnabled': 1, 'autoBackup': 1, 'driveClientId': 1,
                 'branch.active': 1, 'branches.v1': 1
             };
-            var isLocal = function (store) { try { return store === window.localStorage; } catch (e) { return false; } };
-            var exempt = function (k) { return !!EXEMPT[String(k)] || String(k).indexOf('branch.') === 0; };
+            var isShared = function (k) { return !!SHARED[k] || String(k).indexOf('branch.') === 0; };
+            var isLocal = function (s) { try { return s === window.localStorage; } catch (e) { return false; } };
+
             var active = '';
-            try { active = rawGet.call(window.localStorage, 'branch.active') || ''; } catch (e) { active = ''; }
+            try { active = rawGet.call(window.localStorage, 'branch.active') || ''; } catch (e) { }
+            var prefix = active ? ('b:' + active + ':') : '';
             window.__branchId = active || 'main';
             window.__branchDbSuffix = active ? ('__' + active) : '';
-            window.__branchKeyPrefix = active ? ('b:' + active + ':') : '';
-            var prefix = window.__branchKeyPrefix;
+            window.__branchKeyPrefix = prefix;
+            // مرجع واحد للعزل في كل الأسطح: تخزين الصفحة + خزنة الأسرار.
+            window.__branchScope = function (k) { return prefix ? (String(k) + '@' + active) : String(k); };
 
-            // مسح بيانات الفرع النشط فقط: لا يمسّ مفاتيح الفروع الأخرى ولا قائمة الفروع.
-            var __clearingBranch = false;
+            var physical = function (k) { k = String(k); return (prefix && !isShared(k)) ? prefix + k : k; };
+            // كل المفاتيح الفعلية في الجهاز (كل الفروع) — تُبنى عند الطلب فقط.
+            var allKeys = function () {
+                var out = [], i = 0, k;
+                while ((k = rawKey.call(window.localStorage, i++)) != null) out.push(k);
+                return out;
+            };
+            var isMine = function (k) {
+                return prefix
+                    ? (k.indexOf(prefix) === 0 && !isShared(k.slice(prefix.length)))
+                    : (k.indexOf('b:') !== 0 && !isShared(k));
+            };
+
+            if (prefix) {
+                // داخل الفرع: قراءة/كتابة/حذف فقط. التعداد له مساعدات صريحة أدناه
+                // (تجاوز Storage.prototype.key/length كان يجمّد WebView في حلقات العدّ).
+                proto.getItem = function (k) { return rawGet.call(this, isLocal(this) ? physical(k) : k); };
+                proto.setItem = function (k, v) { return rawSet.call(this, isLocal(this) ? physical(k) : k, v); };
+                proto.removeItem = function (k) { return rawRemove.call(this, isLocal(this) ? physical(k) : k); };
+            }
+
+            // مفاتيح الفرع النشط كما يراها التطبيق (بدون البادئة).
+            window.__storedKeys = function () {
+                return allKeys().filter(isMine).map(function (k) { return prefix ? k.slice(prefix.length) : k; });
+            };
+            // وصول خام لكل الفروع: للحذف/العدّ عبر الفروع فقط.
+            window.__physicalKeys = function () { return allKeys(); };
+            window.__physicalGet = function (k) { return rawGet.call(window.localStorage, String(k)); };
+            window.__physicalRemove = function (k) { return rawRemove.call(window.localStorage, String(k)); };
+
+            // المسح: مفاتيح الفرع النشط فقط، ولا يمسّ الفروع الأخرى ولا المفاتيح المشتركة.
             window.clearActiveBranchStorage = function () {
-                // لا حذف لقاعدة IndexedDB هنا: القاعدة المفتوحة تجعل deleteDatabase معلّقاً
-                // فيتجمّد التطبيق. الحالة الفارغة تُكتب فوقها بعد ذلك بواسطة saveData.
-                if (__clearingBranch) return 0;
-                __clearingBranch = true;
-                var keys = [];
-                try {
-                    for (var i = 0; i < window.localStorage.length; i++) {
-                        var k = window.localStorage.key(i);
-                        if (k) keys.push(k);
-                    }
-                } catch (e) { }
                 var removed = 0;
-                keys.forEach(function (k) {
-                    var mine = prefix
-                        ? (k.indexOf(prefix) === 0)
-                        : (k.indexOf('b:') !== 0 && k !== 'branches.v1' && k.indexOf('branch.') !== 0);
-                    if (!mine) return;
+                allKeys().forEach(function (k) {
+                    if (!isMine(k)) return;
                     try { rawRemove.call(window.localStorage, k); removed++; } catch (e) { }
                 });
-                __clearingBranch = false;
                 return removed;
             };
-            // localStorage.clear() صار مقصوراً على الفرع النشط (كان يمسح كل الفروع والحساب).
-            Storage.prototype.clear = function () {
+            proto.clear = function () {
                 if (!isLocal(this)) return rawClear.call(this);
-                try { return window.clearActiveBranchStorage(); } catch (e) { return 0; }
+                return window.clearActiveBranchStorage();
             };
-            if (!prefix) return; // الفرع الرئيسي: لا اعتراض على قراءة/كتابة بياناتك
-            Storage.prototype.getItem = function (k) { return rawGet.call(this, (isLocal(this) && !exempt(k)) ? prefix + k : k); };
-            Storage.prototype.setItem = function (k, v) { return rawSet.call(this, (isLocal(this) && !exempt(k)) ? prefix + k : k, v); };
-            Storage.prototype.removeItem = function (k) { return rawRemove.call(this, (isLocal(this) && !exempt(k)) ? prefix + k : k); };
         } catch (e) { console.warn('branch namespace', e); }
     })();
 
@@ -9995,15 +10008,11 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
     // التوكنات كانت تُخزَّن نصاً صريحاً — أي استخراج نسخة WebView يسرّب صلاحية المزامنة.
     var __SECRET_KEYS = ['syncToken', 'driveToken'];
     window.__secureStoreAvailable = false;
-    function __branchSecretKey(key) {
-        var b = window.__branchId || 'main';
-        return b === 'main' ? String(key) : String(key) + '@' + b;
-    }
     window.__secureStoreGet = function (key, def) {
         try {
             var A = window.AndroidBridge;
             if (A && typeof A.secretGet === 'function') {
-                var v = A.secretGet(__branchSecretKey(key));
+                var v = A.secretGet(window.__branchScope(key));
                 if (v != null && v !== '') return v;
             }
         } catch (e) { }
@@ -10014,7 +10023,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         try {
             var A = window.AndroidBridge;
             if (A && typeof A.secretSet === 'function') {
-                var sk = __branchSecretKey(key);
+                var sk = window.__branchScope(key);
                 if (s) A.secretSet(sk, s);
                 else if (typeof A.secretRemove === 'function') A.secretRemove(sk);
                 window.__secureStoreAvailable = true;
@@ -10233,9 +10242,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         }
         try {
             let total = 0;
-            for (let i = 0; i < localStorage.length; i++) {
-                const key = localStorage.key(i);
-                if (!key) continue;
+            for (const key of window.__storedKeys()) {
                 const val = localStorage.getItem(key);
                 total += (key.length + (val ? val.length : 0)) * 2;
             }
@@ -12984,12 +12991,6 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             list.sort(function (a, b) { return String(a.month) < String(b.month) ? -1 : (String(a.month) > String(b.month) ? 1 : 0); });
             var changed = list.length !== fiscalClosings.length;
             fiscalClosings = list;
-            var lastClose = list.length ? list[list.length - 1] : null;
-            if (lastClose && lastClose.lockTo && (!periodLockDate || String(periodLockDate).slice(0, 10) < String(lastClose.lockTo).slice(0, 10))) {
-                periodLockDate = String(lastClose.lockTo).slice(0, 10);
-                lsSet('periodLockDate', periodLockDate);
-                changed = true;
-            }
             if (changed) lsSet('fiscalClosings', JSON.stringify(fiscalClosings));
             return changed ? 'fixed' : 'clean';
         }
@@ -13095,12 +13096,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         window.saveBranches(list);
         try {
             var prefix = 'b:' + key + ':';
-            var toRemove = [];
-            for (var i = 0; i < localStorage.length; i++) {
-                var k = localStorage.key(i);
-                if (k && k.indexOf(prefix) === 0) toRemove.push(k);
-            }
-            toRemove.forEach(function (k) { localStorage.removeItem(k); });
+            var toRemove = window.__physicalKeys().filter(function (k) { return k.indexOf(prefix) === 0; });
+            toRemove.forEach(function (k) { window.__physicalRemove(k); });
             localStorage.removeItem('branch.removed.' + key);
         } catch (e) { }
         try { indexedDB.deleteDatabase('SalesManagementDB__' + key); } catch (e) { }
@@ -13130,9 +13127,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         var countOf = function (bid) {
             try {
                 var p = bid === '' ? '' : ('b:' + bid + ':');
-                // قراءة خام: localStorage هنا يحمل بادئة الفرع الحالي
-                var rawGet = Storage.prototype.getItem;
-                var v = rawGet.call(window.localStorage, p + 'transactions');
+                // قراءة خام: خارج بادئة الفرع الحالي
+                var v = window.__physicalGet(p + 'transactions');
                 var arr = JSON.parse(v || '[]');
                 return Array.isArray(arr) ? arr.length : 0;
             } catch (e) { return 0; }
@@ -13177,10 +13173,7 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
                 periodLockDate = String(lastClose.lockTo).slice(0, 10);
                 lsSet('periodLockDate', periodLockDate);
             }
-            const input = document.getElementById('periodLockInput');
-            if (input && periodLockDate) input.value = periodLockDate;
-            const st = document.getElementById('periodLockStatus');
-            if (st) st.textContent = periodLockDate ? ('🔒 مغلق حتى ' + periodLockDate) : '🔓 غير مغلق';
+            window.updatePeriodLockStatus();
             window.renderFiscalClosings();
             try { window.renderBackupHealth(); } catch (e2) { /* تجاهل */ }
             try { setTimeout(function () { window.checkMonthCloseDue(); }, 6000); } catch (e3) { /* تجاهل */ }
@@ -26005,11 +25998,7 @@ const backup = {
       receiptSeq: receiptSeq
     };
     localStorage.setItem(ES_BACKUP_PREFIX + key, JSON.stringify(data));
-    var keys = [];
-    for (var i = 0; i < localStorage.length; i++) {
-      var k = localStorage.key(i);
-      if (k && k.indexOf(ES_BACKUP_PREFIX) === 0) keys.push(k);
-    }
+    var keys = window.__storedKeys().filter(function (k) { return k.indexOf(ES_BACKUP_PREFIX) === 0; });
     keys.sort(function (a, b) {
       try { return String(JSON.parse(localStorage.getItem(b)).savedAt).localeCompare(JSON.parse(localStorage.getItem(a)).savedAt); }
       catch (e) { return 0; }
@@ -26020,8 +26009,7 @@ const backup = {
   window.esTakeBackup = function (label) { return esTakeBackup(label || 'manual'); };
   window.esListBackups = function () {
     var out = [];
-    for (var i = 0; i < localStorage.length; i++) {
-      var k = localStorage.key(i);
+    for (const k of window.__storedKeys()) {
       if (!k || k.indexOf(ES_BACKUP_PREFIX) !== 0) continue;
       try {
         var d = JSON.parse(localStorage.getItem(k));
