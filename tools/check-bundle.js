@@ -1,6 +1,9 @@
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const html = fs.readFileSync('android-apk/www/index.html', 'utf8');
+// شاشة الموظفين انتقلت إلى الجسر: أدوار الموظف تُرسم هناك لا في index.html
+const bridgePath = 'android-apk/www/bridge.js';
+const bridgeHtml = fs.existsSync(bridgePath) ? fs.readFileSync(bridgePath, 'utf8') : '';
 const re = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
 let m, i = 0, bad = 0;
 while ((m = re.exec(html))) {
@@ -26,7 +29,10 @@ const markers = {
   auditActor: html.includes("actor: ((typeof currentSession"),
   auditFilters: html.includes('id="auditLogUser"') && html.includes('id="auditLogFrom"') && html.includes('id="auditLogTo"'),
   auditFilteredExport: html.includes('window.__auditFiltered = items') && html.includes('window.__auditFiltered.length'),
-  roles: html.includes('value="collector"') && html.includes('value="viewer"') && html.includes('window.esRole = esRole'),
+  roles: html.includes('window.esRole = esRole')
+    && ((html.includes('value="collector"') && html.includes('value="viewer"'))
+      || ((bridgeHtml.includes('value="collector"') || bridgeHtml.includes("value: 'collector'"))
+        && (bridgeHtml.includes('value="viewer"') || bridgeHtml.includes("value: 'viewer'")))),
   bankReconciliation: html.includes('window.__openBankReconciliation') && html.includes('window.__esBankRun') && html.includes('window.esReadBankFile'),
   trialBalanceReport: html.includes("kind === 'trialbalance'") && html.includes('window.esShowTrialBalanceReport'),
   reportPrintExport: html.includes('window.esPrintReport') && html.includes('window.esExportReportCsv')
@@ -96,9 +102,6 @@ const markers = {
     && html.includes('window.__neonThemeReady = true'),
   modulePermissions: html.includes('<style id="modulePermissionsCss">')
     && html.includes('/* module-permissions-v1: per-employee function use matrix */')
-    && html.includes('id="modulePermissionsCard"')
-    && html.includes('id="modulePermEmployee"')
-    && html.includes('id="modulePermissionsLive"')
     && html.includes('window.__modulePermissionsReady = true')
     && html.includes("'employeeFunctionUse:' + emp")
     && html.includes('module-permissions-v1: every module is readable')

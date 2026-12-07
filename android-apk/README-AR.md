@@ -5,15 +5,15 @@
 
 - **اسم التطبيق:** إدارة المشروع
 - **اسم الحزمة:** `com.salesapp.manager`
-- **الإصدار:** 1.0.0 (versionCode 1)
+- **الإصدار:** 1.33.40 (versionCode 196)
 - **أقل إصدار أندرويد:** 7.0 (API 24)
-- **الملف:** `dist/SalesManager-1.0.0.apk` (حوالي 0.6 ميجابايت)
+- **الملف:** `dist/SalesManager-1.33.40.apk`
 
 ---
 
 ## 1) التثبيت على الهاتف
 
-1. انقل ملف `SalesManager-1.0.0.apk` إلى الهاتف (كابل USB أو واتساب/تيليجرام/Drive).
+1. انقل ملف `SalesManager-1.33.40.apk` إلى الهاتف (كابل USB أو واتساب/تيليجرام/Drive).
 2. من الهاتف افتح الملف من مدير الملفات.
 3. إذا ظهر تحذير «التثبيت من مصادر غير معروفة» اختر **الإعدادات** ثم اسمح **تثبيت التطبيقات غير المعروفة** لهذا التطبيق (مدير الملفات أو المتصفح).
 4. اضغط **تثبيت**.
@@ -89,7 +89,7 @@ android-apk/
 │  ├─ prepare.js            بناء www/index.html من الملف الأصلي
 │  ├─ build.js              بناء APK كامل (aapt2 + javac + d8 + apksigner)
 │  └─ make-icons.ps1        توليد الأيقونات
-└─ dist/SalesManager-1.0.0.apk
+└─ dist/SalesManager-1.33.40.apk
 ```
 
 إعادة البناء (Windows + Java 17 + Android SDK Build-Tools):
@@ -99,9 +99,12 @@ cd android-apk
 node tools\build.js
 ```
 
-- بيانات التوقيع: `keystore/salesapp.jks` — alias `salesapp` — كلمة المرور `salesapp2026`.
-  احتفظ بهذا الملف؛ بدونه لا يمكن إصدار تحديث يُثبَّت فوق النسخة الحالية.
-- لتغيير رقم الإصدار: عدّل `versionName`/`versionCode` في `AndroidManifest.xml` (والاسم في `tools/build.js`).
+- بيانات التوقيع: `keystore/salesapp.jks` — alias `salesapp`.
+  **كلمة المرور ليست في المستودع:** صدِّرها قبل البناء كمتغير بيئة `KEYSTORE_PASS`
+  (واختياريًا `KEYSTORE_ALIAS`). في CI تُقرأ من الأسرار `KEYSTORE_PASS`
+  و`ANDROID_KEYSTORE_BASE64` (ملف المفتاح بترميز base64).
+  احتفظ بالملف وكلمة المرور؛ بدونهما لا يمكن إصدار تحديث يُثبَّت فوق النسخة الحالية.
+- لتغيير رقم الإصدار: عدّل `version.json` فقط (`version` و`versionCode`) ثم أعد البناء؛ يختم البناء Manifest والحزمة والـSW تلقائيًا.
 
 ---
 

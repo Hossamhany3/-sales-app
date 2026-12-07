@@ -11,8 +11,6 @@ tools/sdk-dl/
 android-apk/build/
 android-apk/dist/
 SalesManager-*.apk
-!SalesManager-v1.32.50.apk
-!SalesManager-v1.32.51.apk
 
 # لقطات الشاشة وملفات التشخيص المؤقتة في الجذر
 screenshots/
@@ -25,6 +23,7 @@ sync-server/data.db-wal
 
 # نسخ احتياطية ومخرجات تشخيص محلية (بيانات مستخدم / لقطات شاشة)
 backups/
+outputs/
 android-apk/tools/res/
 screen-*.png
 tools/*.png

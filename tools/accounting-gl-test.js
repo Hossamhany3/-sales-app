@@ -545,6 +545,27 @@ function expectThrow(label, promise, expected) {
   check('arabon conversion audit instead of invented entry', context.__auditRows()
     .some(function (a) { return a.action === 'journal_skipped' && /arabon_to_installment/.test(a.detail); }));
 
+  // Module-native GL (payroll, recurring expenses) can stay in the ledger after
+  // its local mirror row is deleted or reversed. It must be documented as
+  // posted, never reported as UNEXPECTED_GL_SOURCE (that flips the UI back to
+  // the legacy trial balance).
+  await A.post({
+    sourceType: 'salary_accrual', sourceId: 'emp-test|2030-01~dabc1234',
+    operationType: 'accrue', sourceKey: 'salary_accrual|emp-test|2030-01~dabc1234|accrue|salary_accrual',
+    lines: [{ accountCode: '521-EXP', debit: 100, credit: 0 },
+      { accountCode: '213-SAL', debit: 0, credit: 100 }]
+  });
+  await A.post({
+    sourceType: 'recurring_expense', sourceId: 'rec_test_2030-01-01~dabc1234',
+    operationType: 'create', sourceKey: 'recurring_expense|rec_test_2030-01-01~dabc1234|create|expense',
+    lines: [{ accountCode: '521-EXP', debit: 50, credit: 0 },
+      { accountCode: '213-SAL', debit: 0, credit: 50 }]
+  });
+  const reconModule = A.reconcileLegacy();
+  check('module-native GL sources are documented', !reconModule.issues.some(function (i) {
+    return i.code === 'UNEXPECTED_GL_SOURCE' && /salary_accrual|recurring_expense/.test(String(i.ref || ''));
+  }), JSON.stringify(reconModule.issues));
+
   check('bundle 1c direct hooks', html.indexOf('function wrapDirectMutationPaths') !== -1
     && html.indexOf("wrapMethod('sellToMerchant'") !== -1
     && html.indexOf("wrapMethod('voidOperation'") !== -1
@@ -558,7 +579,10 @@ function expectThrow(label, promise, expected) {
   check('migration source metadata present', A.stores().coa.every(function (a) { return !!a.source && !!a.code; }));
 
   check('bundle DB version 8', html.indexOf('const DB_VERSION = 8;') !== -1);
-  check('bundle mirrors new stores', html.indexOf("lsSet('glMeta', JSON.stringify(glMeta));") !== -1);
+  // glMeta is persisted either by the per-key writer or the bulk-save map.
+  check('bundle mirrors new stores', html.indexOf("lsSet('glMeta', JSON.stringify(glMeta));") !== -1
+    || html.indexOf('glMeta: JSON.stringify(glMeta),') !== -1
+    || html.indexOf('out.glMeta = JSON.stringify(glMeta);') !== -1);
   check('bundle sync append-only stores', html.indexOf('journalEntries: 1, journalLines: 1, generalLedger: 1, glMeta: 1') !== -1);
   check('bundle native backup hook', html.indexOf('__gl1aAutoWrapped') !== -1);
   check('app_fixed.html untouched by harness', !moduleCode.includes('app_fixed.html ='));

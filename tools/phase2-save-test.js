@@ -25,6 +25,8 @@ function run(idbResult) {
   const ctx = {
     console: { log() {}, warn() {}, error() {} },
     Error, JSON, String, Number, Array, Object, Boolean, undefined,
+    setTimeout: function() { return -1; }, // dummy - real setTimeout may be called by code
+    clearTimeout: function() {},
     saveAllToIDB: async function () {
       if (idbResult instanceof Error) throw idbResult;
       return idbResult;
@@ -45,7 +47,7 @@ function run(idbResult) {
     'stocktakeSessions=[],voidLog=[],expenseCategories=[],incomeCategories=[],settlementEvents=[],',
     'settlementLedger=[],chartOfAccounts=[],',
     'journalEntries=[],journalLines=[],generalLedger=[],glMeta=[],receiptSeq=0,openingCapital=0,',
-    'periodLockDate="";'
+    'periodLockDate="",fiscalClosings=[];'
   ].join('');
   vm.createContext(ctx);
   vm.runInContext(prelude + saveCode, ctx);
@@ -59,7 +61,7 @@ function run(idbResult) {
 
   const ok = run(true);
   await ok.promise;
-  check('success writes mirrors only after IDB true', ok.writes.length === 30, String(ok.writes.length));
+  check('success writes mirrors only after IDB true', ok.writes.length === 31, String(ok.writes.length));
   check('success does not show error toast', ok.toasts.length === 0);
 
   let rejected = null;

@@ -20824,15 +20824,70 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
     });
 
     // ====== النسخ الاحتياطي والاستيراد ======
+    function buildBackupPayload() {
+        return {
+            version: 3,
+            app: 'sales-manager',
+            date: new Date().toISOString(),
+            products, merchants, transactions, installments, msgTemplates,
+            merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, stocktakeSessions, voidLog,
+            receiptSeq,
+            periodLockDate: periodLockDate || null
+        };
+    }
+
+    function markManualBackup() {
+        const now = new Date().toISOString();
+        lsSet('lastManualBackupAt', now);
+        lsSet('lastBackupAt', now);
+        try { lsSet('autoBackup_last', JSON.stringify({ date: now, source: 'manual' })); } catch (e) { /* ignore */ }
+        updateAutoBackupInfo();
+        renderDiagnostics();
+    }
+
+    function getLastBackupInfo() {
+        let lastAt = null;
+        let source = '';
+        try {
+            const manual = localStorage.getItem('lastManualBackupAt');
+            if (manual) { lastAt = manual; source = 'يدوي'; }
+        } catch (e) { /* ignore */ }
+        try {
+            const raw = localStorage.getItem('autoBackup_last');
+            if (raw) {
+                const d = JSON.parse(raw);
+                if (d && d.date && (!lastAt || new Date(d.date).getTime() > new Date(lastAt).getTime())) {
+                    lastAt = d.date;
+                    source = (d.source === 'manual') ? 'يدوي' : 'تلقائي';
+                }
+            }
+        } catch (e) { /* ignore */ }
+        return { lastAt, source };
+    }
+
+    function maybeRemindBackup() {
+        try {
+            const hasData = (products.length + merchants.length + transactions.length + installments.length + merchantSales.length + merchantPurchases.length) > 0;
+            if (!hasData) return;
+            const info = getLastBackupInfo();
+            const now = Date.now();
+            const lastMs = info.lastAt ? new Date(info.lastAt).getTime() : 0;
+            const ageMs = lastMs ? (now - lastMs) : Infinity;
+            const THREE_DAYS = 3 * 24 * 60 * 60 * 1000;
+            if (ageMs < THREE_DAYS) return;
+            const dayKey = new Date().toISOString().slice(0, 10);
+            if (localStorage.getItem('backupReminderLastShown') === dayKey) return;
+            localStorage.setItem('backupReminderLastShown', dayKey);
+            const msg = lastMs
+                ? 'آخر نسخة احتياطية كانت منذ ' + Math.floor(ageMs / (24 * 60 * 60 * 1000)) + ' يوم. يُفضّل تصدير نسخة الآن.'
+                : 'لا توجد نسخة احتياطية محفوظة بعد. يُفضّل تصدير نسخة احتياطية الآن من الإعدادات.';
+            showToast(msg, 'error');
+        } catch (e) { console.warn('backupReminder', e); }
+    }
+
     document.getElementById('backupExportBtn').addEventListener('click', async () => {
         try {
-            const backup = {
-                version: 3,
-                date: new Date().toISOString(),
-                products, merchants, transactions, installments, msgTemplates,
-                merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, stocktakeSessions, voidLog,
-                receiptSeq
-            };
+            const backup = buildBackupPayload();
             await attachBackupIntegrity(backup);
             const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json;charset=utf-8;' });
             const link = document.createElement('a');
@@ -20841,10 +20896,7 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             link.click();
             URL.revokeObjectURL(link.href);
             // تسجيل وقت النسخة اليدوية حتى لا يعرض مركز الصحة "لم تُؤخذ نسخة احتياطية"
-            lsSet('autoBackup_last', JSON.stringify({ date: new Date().toISOString(), source: 'manual' }));
-            lsSet('lastManualBackupAt', new Date().toISOString());
-            updateAutoBackupInfo();
-            renderDiagnostics();
+            markManualBackup();
             showToast('تم تصدير النسخة الاحتياطية بنجاح');
         } catch (err) {
             showError('حدث خطأ أثناء التصدير', err.message);
@@ -20953,19 +21005,13 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
             const pass2 = await window.showSecretPromptModal('أعد إدخال كلمة المرور للتأكيد', '🔐 تأكيد كلمة المرور');
             if (pass2 === null) return;
             if (pass !== pass2) { showToast('كلمتا المرور غير متطابقتين', 'error'); return; }
-            const backup = {
-                version: 3,
-                date: new Date().toISOString(),
-                products, merchants, transactions, installments, msgTemplates,
-                merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, stocktakeSessions, voidLog
-            };
+            const backup = buildBackupPayload();
             await attachBackupIntegrity(backup);
             const envelope = await encryptBackupEnvelope(backup, pass);
             downloadJsonObject(envelope, 'نسخة_مشفرة_' + new Date().toISOString().split('T')[0] + '.json');
-            lsSet('lastManualBackupAt', new Date().toISOString());
-            logAudit('backup:encrypted', 'نسخة مشفّرة', '', 'تصدير نسخة مشفّرة بكلمة مرور');
-            renderDiagnostics();
-            showToast('✅ تم تصدير النسخة المشفّرة');
+            markManualBackup();
+            logAudit('backup:encrypted', 'نسخة مشفرة', '', 'تصدير نسخة مشفرة بكلمة مرور');
+            showToast('✅ تم تصدير نسخة مشفّرة');
         } catch (err) {
             showError('تعذّر تصدير النسخة المشفّرة', err.message || String(err));
         }
@@ -21080,17 +21126,14 @@ window.open('https://wa.me/' + waPhone + '?text=' + encodeURIComponent(msg), '_b
     document.getElementById('shareBackupBtn')?.addEventListener('click', async () => {
         try {
             if (!requireAdmin()) return;
-const backup = {
-                version: 3,
-                date: new Date().toISOString(),
-                products, merchants, transactions, installments, msgTemplates,
-                merchantSales, merchantPayments, merchantPurchases, merchantPaymentsOut, partners, accounts, stockMovements, arabonSales, openingCapital, employees, recurringExpenses, expenseCategories, incomeCategories, auditLog, stocktakeSessions, voidLog
-            };
+const backup = buildBackupPayload();
+            await attachBackupIntegrity(backup);
             const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
             if (navigator.share && navigator.canShare) {
                 const file = new File([blob], 'نسخة_احتياطية_' + new Date().toISOString().split('T')[0] + '.json', { type: 'application/json' });
                 if (navigator.canShare({ files: [file] })) {
                     await navigator.share({ files: [file], title: 'نسخة احتياطية', text: 'ملف النسخة الاحتياطية لنظام المبيعات' });
+                    markManualBackup();
                     showToast('✅ تمت المشاركة');
                     return;
                 }
@@ -21102,6 +21145,7 @@ const backup = {
             a.download = 'نسخة_احتياطية_' + new Date().toISOString().split('T')[0] + '.json';
             a.click();
             URL.revokeObjectURL(url);
+            markManualBackup();
             showToast('✅ تم تنزيل الملف — شاركه عبر أي تطبيق');
         } catch (err) {
             if (err.name !== 'AbortError') showError('فشل المشاركة', err.message);

@@ -1594,6 +1594,23 @@ public class MainActivity extends Activity {
         Log.d(TAG, msg);
     }
 
+    private String safeShareName(String name, String mime) {
+        String n = name == null ? "" : name.trim();
+        n = n.replaceAll("[\\\\/:*?\"<>|\r\n\t]", "_");
+        if (n.isEmpty()) n = "statement";
+        boolean hasExt = n.matches("(?i).+\\.(png|jpg|jpeg|webp|pdf)$");
+        if (!hasExt) {
+            String ext = "png";
+            if (mime != null) {
+                if (mime.toLowerCase().contains("jpeg")) ext = "jpg";
+                else if (mime.toLowerCase().contains("webp")) ext = "webp";
+                else if (mime.toLowerCase().contains("pdf")) ext = "pdf";
+            }
+            n = n + "." + ext;
+        }
+        return n;
+    }
+
     private void evaluateJs(String code) {
         if (webView == null) return;
         ui.post(new Runnable() {
@@ -1960,6 +1977,77 @@ public class MainActivity extends Activity {
             openExternalUrl(url.trim());
         }
 
+        /**
+         * يشارك ملفاً (صورة كشف حساب) مع واتساب كمرفق.
+         * الملصق base64 يُحفظ في cache/share ويُشارك عبر content:// ثم نفتح شات الرقم.
+         */
+        @JavascriptInterface
+        public boolean shareFileToWhatsApp(String base64Data, String fileName, String mime, String phone, String caption) {
+            try {
+                if (base64Data == null || base64Data.trim().isEmpty()) return false;
+                byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+                if (bytes == null || bytes.length == 0) return false;
+                String type = (mime == null || mime.trim().isEmpty()) ? "image/png" : mime.trim();
+                File dir = ShareProvider.shareDir(MainActivity.this);
+                if (!dir.exists() && !dir.mkdirs()) return false;
+                // تنظيف النسخ القديمة حتى لا يتضخم الكاش
+                File[] old = dir.listFiles();
+                if (old != null) {
+                    long now = System.currentTimeMillis();
+                    for (File f : old) {
+                        if (f.isFile() && now - f.lastModified() > 6L * 60 * 60 * 1000) f.delete();
+                    }
+                }
+                String name = safeShareName(fileName, type);
+                File out = new File(dir, name);
+                FileOutputStream fos = new FileOutputStream(out);
+                fos.write(bytes);
+                fos.close();
+                Uri uri = new Uri.Builder().scheme("content")
+                        .authority(ShareProvider.AUTHORITY).appendPath(name).build();
+
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType(type);
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                if (caption != null && !caption.trim().isEmpty()) {
+                    send.putExtra(Intent.EXTRA_TEXT, caption.trim());
+                }
+                String digits = phone == null ? "" : phone.replaceAll("[^0-9]", "");
+                if (!digits.isEmpty()) send.putExtra("jid", digits + "@s.whatsapp.net");
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+                PackageManager pm = getPackageManager();
+                Intent wa = new Intent(send);
+                wa.setPackage("com.whatsapp");
+                Intent business = new Intent(send);
+                business.setPackage("com.whatsapp.w4b");
+                final Intent target;
+                if (pm.resolveActivity(wa, 0) != null) {
+                    target = wa;
+                } else if (pm.resolveActivity(business, 0) != null) {
+                    target = business;
+                } else {
+                    target = Intent.createChooser(send, "مشاركة كشف الحساب");
+                }
+                target.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            startActivity(target);
+                        } catch (Throwable t) {
+                            Log.e(TAG, "share startActivity failed", t);
+                            toast("تعذر فتح واتساب لمشاركة الكشف");
+                        }
+                    }
+                });
+                return true;
+            } catch (Throwable t) {
+                Log.e(TAG, "shareFileToWhatsApp failed", t);
+                return false;
+            }
+        }
+
         @JavascriptInterface
         public void toast(String message) {
             if (message != null) MainActivity.this.toast(message);
@@ -2162,6 +2250,13 @@ public class MainActivity extends Activity {
             return storeDb == null
                     ? "{\"ok\":false,\"keyCount\":0,\"checksum\":0,\"error\":\"store_unavailable\"}"
                     : storeDb.setBatch(json);
+        }
+
+        @JavascriptInterface
+        public String dbSetMany(String json) {
+            return storeDb == null
+                    ? "{\"ok\":false,\"keyCount\":0,\"checksum\":0,\"error\":\"store_unavailable\"}"
+                    : storeDb.setMany(json);
         }
 
         @JavascriptInterface

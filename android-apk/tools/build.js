@@ -12,7 +12,20 @@ const apkDir = path.resolve(__dirname, '..');
 const build = path.join(apkDir, 'build');
 const dist = path.join(apkDir, 'dist');
 const pkg = 'com.salesapp.manager';
-const version = '1.33.19';
+const versionInfo = JSON.parse(fs.readFileSync(path.join(apkDir, 'version.json'), 'utf8'));
+const version = String(versionInfo.version || '').trim();
+const versionCode = Number(versionInfo.versionCode) || 0;
+if (!/^\d+\.\d+\.\d+$/.test(version) || !versionCode) {
+  throw new Error('invalid android-apk/version.json (version, versionCode)');
+}
+
+/* كل ظهورات الإصدار في الحزمة تُشتق من version.json وقت البناء. */
+function stampVersion(html) {
+  return String(html)
+    .replace(/let version = '[^']+';/g, "let version = '" + version + "';")
+    .replace(/var BUILD = '[^']+';/g, "var BUILD = '" + version + "';")
+    .replace(/(<span style="font-weight:700;">)v\d+\.\d+\.\d+(<\/span>)/g, '$1v' + version + '$2');
+}
 
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
   || path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk');
@@ -95,11 +108,19 @@ log('1/8  Prepare web bundle');
 const cachedBundle = path.join(__dirname, 'index-cached-source.html');
 if (fs.existsSync(cachedBundle)) {
   // The published bundle must be LF: several checks and regexes match '\n' only.
-  var bundleHtml = fs.readFileSync(cachedBundle, 'utf8').replace(/\r\n/g, '\n');
+  var bundleHtml = stampVersion(fs.readFileSync(cachedBundle, 'utf8').replace(/\r\n/g, '\n'));
   fs.writeFileSync(path.join(apkDir, 'www', 'index.html'), bundleHtml, 'utf8');
   console.log('bundle: copied tools/index-cached-source.html -> www/index.html (LF)');
 } else {
   run(process.execPath, [path.join(__dirname, 'prepare.js')]);
+}
+
+// اسم كاش الـSW مرتبط بالإصدار، فأي إصدار جديد يحذف كاش الأصول القديم.
+const swPath = path.join(apkDir, 'www', 'service-worker.js');
+if (fs.existsSync(swPath)) {
+  const sw = fs.readFileSync(swPath, 'utf8')
+    .replace(/var SW_VERSION = '[^']+';/, "var SW_VERSION = '" + version + "';");
+  fs.writeFileSync(swPath, sw, 'utf8');
 }
 
 log('2/8  Clean build folder');
@@ -109,6 +130,14 @@ fs.mkdirSync(path.join(build, 'gen'), { recursive: true });
 fs.mkdirSync(path.join(build, 'classes'), { recursive: true });
 fs.mkdirSync(path.join(build, 'dex'), { recursive: true });
 fs.mkdirSync(dist, { recursive: true });
+
+/* Manifest يُختم من version.json أيضًا، ويُحفظ في المستودع ليبقى مرئيًا. */
+const manifestPath = path.join(apkDir, 'AndroidManifest.xml');
+const manifest = fs.readFileSync(manifestPath, 'utf8')
+  .replace(/android:versionCode="\d+"/, 'android:versionCode="' + versionCode + '"')
+  .replace(/android:versionName="[^"]+"/, 'android:versionName="' + version + '"');
+fs.writeFileSync(manifestPath, manifest, 'utf8');
+fs.writeFileSync(path.join(build, 'AndroidManifest.xml'), manifest, 'utf8');
 copyDir(path.join(apkDir, 'www'), path.join(build, 'assets', 'assets', 'www'));
 
 log('3/8  Compile resources (aapt2)');
@@ -119,7 +148,7 @@ run(AAPT2, [
   'link',
   '-o', path.join(build, 'base.apk'),
   '-I', androidJar,
-  '--manifest', path.join(apkDir, 'AndroidManifest.xml'),
+  '--manifest', path.join(build, 'AndroidManifest.xml'),
   '-R', path.join(build, 'res.zip'),
   '--java', path.join(build, 'gen'),
   '--auto-add-overlay'
@@ -166,8 +195,12 @@ run(ZIPALIGN, ['-p', '-f', '4', path.join(build, 'base.apk'), path.join(build, '
 const keystoreDir = path.join(apkDir, 'keystore');
 fs.mkdirSync(keystoreDir, { recursive: true });
 const keystore = path.join(keystoreDir, 'salesapp.jks');
-const storePass = 'salesapp2026';
-const keyAlias = 'salesapp';
+// كلمة مرور التوقيع لا تُكتب في المستودع: تُقرأ من البيئة (أو من أسرار CI).
+const storePass = String(process.env.KEYSTORE_PASS || process.env.SALESAPP_KEYSTORE_PASS || '').trim();
+const keyAlias = String(process.env.KEYSTORE_ALIAS || 'salesapp').trim();
+if (!storePass) {
+  throw new Error('KEYSTORE_PASS is not set — export the signing password before building (CI: repository secret KEYSTORE_PASS)');
+}
 if (!fs.existsSync(keystore)) {
   log('     generating signing key (first run only)');
   run('keytool', [

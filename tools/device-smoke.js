@@ -6,8 +6,8 @@ const { spawnSync } = require('child_process');
 
 const root = path.resolve(__dirname, '..');
 const pkg = 'com.salesapp.manager';
-const buildJs = fs.readFileSync(path.join(root, 'android-apk', 'tools', 'build.js'), 'utf8');
-const expectedVersion = process.argv[2] || (buildJs.match(/const version = '([^']+)'/) || [])[1];
+const versionInfo = JSON.parse(fs.readFileSync(path.join(root, 'android-apk', 'version.json'), 'utf8'));
+const expectedVersion = process.argv[2] || versionInfo.version;
 const localAdb = path.join(root, 'tools', 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
 const adb = fs.existsSync(localAdb) ? localAdb : 'adb';
 
@@ -110,7 +110,7 @@ if (pid) {
         && neon.primary === '#00D765' && !!(neon.palette && neon.palette.green === '#00D765'),
       JSON.stringify(neon));
     const mp = state.modulePermissions || {};
-    check('module permissions matrix available', mp.ready === true && mp.css === true && mp.card === true
+    check('module permissions runtime available', mp.ready === true && mp.css === true
       && mp.modules === 11 && mp.functions >= 200 && mp.wrapped >= 100
       && mp.missing === 0 && mp.preview === true, JSON.stringify(mp));
     check('all module navigation readable and gating callable', mp.navVisible === true

@@ -218,6 +218,48 @@ final class StoreDb {
         }
     }
 
+    /**
+     * Writes only the given keys in one transaction. Unlike setBatch it never
+     * clears the table, so untouched keys stay intact. Returns the same
+     * {ok,keyCount,checksum,error} shape as setBatch (checksum is 0 because
+     * the caller does not need a full-table scan for a partial write).
+     */
+    String setMany(String json) {
+        synchronized (lock) {
+            if (!readyInternal()) return batchResult(false, 0, 0, initError);
+            SQLiteDatabase db = null;
+            boolean inTx = false;
+            try {
+                JSONObject payload = new JSONObject(json == null ? "{}" : json);
+                db = helper.getWritableDatabase();
+                db.beginTransaction();
+                inTx = true;
+                long now = System.currentTimeMillis();
+                Iterator<String> it = payload.keys();
+                int written = 0;
+                while (it.hasNext()) {
+                    String key = it.next();
+                    Object value = payload.get(key);
+                    if (key == null) throw new IllegalArgumentException("null key");
+                    if (value == null || value == JSONObject.NULL) {
+                        throw new IllegalArgumentException("null value for " + key);
+                    }
+                    putInternal(db, key, String.valueOf(value), now);
+                    written++;
+                }
+                db.setTransactionSuccessful();
+                return batchResult(true, written, 0, null);
+            } catch (Throwable t) {
+                Log.e(TAG, "StoreDb.setMany failed", t);
+                return batchResult(false, 0, 0, msg(t));
+            } finally {
+                if (db != null && inTx) {
+                    try { db.endTransaction(); } catch (Throwable ignored) { }
+                }
+            }
+        }
+    }
+
     String stats() {
         synchronized (lock) {
             JSONObject out = new JSONObject();

@@ -15,7 +15,7 @@
    ===================================================================== */
 'use strict';
 
-var SW_VERSION = '1.33.01';
+var SW_VERSION = '1.33.40';
 var CACHE_PREFIX = 'salesapp-static-';
 var CACHE_NAME = CACHE_PREFIX + SW_VERSION;
 
@@ -76,6 +76,25 @@ self.addEventListener('fetch', function (event) {
   }
 
   // الأصول الثابتة: الكاش أولاً ثم الشبكة
+  // جسر التطبيق: الشبكة أولاً حتى لا يبقى bridge.js قديمًا في الكاش.
+  if (url.pathname === '/bridge.js' || url.pathname.slice(-10) === '/bridge.js') {
+    event.respondWith((async function () {
+      try {
+        var fresh = await fetch(request);
+        if (fresh && fresh.ok) {
+          var bridgeCache = await caches.open(CACHE_NAME);
+          bridgeCache.put(request, fresh.clone()).catch(function () { });
+        }
+        return fresh;
+      } catch (err) {
+        var hit = await caches.match(request);
+        if (hit) return hit;
+        throw err;
+      }
+    })());
+    return;
+  }
+
   event.respondWith((async function () {
     var cached = await caches.match(request);
     if (cached) return cached;

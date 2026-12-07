@@ -11,10 +11,11 @@ const ROOT = path.join(__dirname, '..');
 // الفحوص التي تعمل محليًا بلا جهاز/شبكة (بقية السكربتات تحتاج الهاتف أو خادمًا).
 const SUITE = [
     ['بوابة البناء', 'tools/verify-build.js'],
+    ['وحدة الإصدار والتوثيق', 'tools/check-versions.js'],
     ['نحوية الخادم', 'sync-server/worker.js', ['syntax']],
     ['نحوية خادم محلي', 'sync-server/server.js', ['syntax']]
 ];
-for (const extra of ['tools/security-hardening-test.js', 'tools/accounting-gl-test.js']) {
+for (const extra of ['tools/security-hardening-test.js', 'tools/accounting-gl-test.js', 'tools/reports-plus-test.js', 'tools/cash-forecast-test.js', 'tools/payroll-module-test.js', 'tools/bridge-e2e-test.js', 'tools/startup-login-test.js']) {
     if (fs.existsSync(path.join(ROOT, extra))) SUITE.push([path.basename(extra), extra]);
 }
 

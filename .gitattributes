@@ -1,0 +1,3 @@
+# app_fixed.html is a frozen legacy reference compared byte-for-byte with HEAD.
+# Keep it LF in the working tree so core.autocrlf cannot create false drift.
+app_fixed.html -text

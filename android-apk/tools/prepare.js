@@ -10428,6 +10428,9 @@ try { html = injectModulePermissions(html); } catch (e) { console.log('injectMod
 // source checkout is CRLF or an injected block used CRLF literals.
 html = html.replace(/\r\n/g, '\n');
 
+/* تقرير توقّع التدفق النقدي — حقنة واحدة تعمل على LF وتتخطى نفسها إن طُبقت. */
+try { html = require('./patch-cash-forecast')(html); } catch (e) { throw new Error('critical patch failed: patchCashForecast — ' + e.message); }
+
 html = html.replace("products.push({ id: Date.now() + li, name: name, costPrice: cost, expenses: exp, sellPrice: sell, stock: stock, archived: false });", "products.push({ id: Date.now() + li, name: name, costPrice: cost, expenses: exp, sellPrice: sell, stock: stock, archived: false, category: 'عام' });");
 html = html.replace("{ key: 'merchant_create', label: '🏪 مبيعات ومشتريات التجار' }", "{ key: 'merchant_create', label: '🏪 مبيعات ومشتريات التجار' }, { key: 'view_dashboard', label: '📊 عرض لوحة التحكم (الأرقام)' }, { key: 'view_profits', label: '📈 عرض الأرباح والهوامش' }, { key: 'view_bank', label: '🏦 عرض الحسابات البنكية' }, { key: 'view_reports', label: '📑 عرض التقارير' }, { key: 'view_transactions', label: '🧾 عرض قائمة المعاملات' }, { key: 'view_employees', label: '🧑‍💼 عرض الموظفين والصلاحيات' }, { key: 'manage_payroll', label: '💼 إدارة المرتبات والعمولات' }");
 html = html.replace('<input type="text" id="prodName" required placeholder="مثال: iPhone 13 Pro">', '<input type="text" id="prodName" required placeholder="مثال: iPhone 13 Pro">' + String.fromCharCode(10) + '                    <div class="form-group" style="margin-top:8px;"><label>الصنف / الفئة (لعمولة الموظف)</label><select id="prodCategory" style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--border);font-size:0.9rem;box-sizing:border-box;background:var(--card-bg);color:var(--text-main);"><option value="عام">عام</option><option value="إكسسوارات">إكسسوارات</option></select></div>');

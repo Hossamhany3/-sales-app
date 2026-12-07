@@ -368,6 +368,12 @@
             return out;
         }
 
+        // مفاتيح الشرائح الكبيرة لا تُخزَّن في كاش الـ shim ولا في مرآة
+        // localStorage؛ القاعدة الأصلية هي المصدر، والذاكرة فيها المصفوفات.
+        function isChunkKey(k) {
+            return /(^|:)(__chunk:|__chunkmeta:)/.test(String(k || ''));
+        }
+
         function readNativeAll() {
             var out = {};
             var keys = [];
@@ -490,6 +496,7 @@
                 }
                 var all = {};
                 for (var q = 0; q < keyList.length; q++) {
+                    if (isChunkKey(keyList[q])) continue;
                     var stored = dbCall('dbGet', keyList[q]);
                     if (stored !== null && stored !== undefined) all[keyList[q]] = String(stored);
                 }
@@ -601,6 +608,69 @@
                     return Object.keys(cache).length;
                 }
             });
+
+            // حالة الجسر: false يعني أن التطبيق عاد لمسار localStorage/IDB.
+            window.__storeActive = function () { return !!state.active; };
+
+            // BATCH SAVE: writes many keys in one native transaction without
+            // clearing the table. Returns true on commit, false on a real
+            // failure, and null when the shim is not active (legacy path).
+            window.__storeSetMany = function (map) {
+                if (!state.active) return null;
+                if (!map || typeof map !== 'object') return null;
+                if (typeof A.dbSetMany !== 'function') return null;
+                var keys = Object.keys(map);
+                var payload = {};
+                for (var i = 0; i < keys.length; i++) {
+                    var k = String(keys[i]);
+                    if (k === MARKER || k === RECEIPT) return null;
+                    payload[k] = String(map[keys[i]]);
+                }
+                var res = null;
+                try {
+                    res = parseJson(dbCall('dbSetMany', JSON.stringify(payload)), null);
+                } catch (e) {
+                    return false;
+                }
+                if (!res || res.ok !== true) return false;
+                // Only touch the cache/mirror after the native commit, so a
+                // failed write never looks like a successful save. Chunk keys
+                // are DB-only: mirroring them would duplicate the whole history
+                // into localStorage and hit the WebView quota.
+                for (var j = 0; j < keys.length; j++) {
+                    var key = String(keys[j]);
+                    if (isChunkKey(key)) continue;
+                    cache[key] = payload[key];
+                    safeNativeSet(key, payload[key]);
+                }
+                state.keyCount = Object.keys(cache).length;
+                return true;
+            };
+
+            // BATCH REMOVE: حذف عدة مفاتيح فعلية من القاعدة والكاش والمرآة.
+            // يُستخدم لتنظيف شرائح قديمة أو مفتاح كامل بعد ترحيله للشرائح.
+            window.__storeRemoveMany = function (keys) {
+                if (!state.active) return null;
+                if (!keys || !keys.length) return true;
+                for (var i = 0; i < keys.length; i++) {
+                    var k = String(keys[i]);
+                    if (k === MARKER || k === RECEIPT) continue;
+                    try {
+                        if (dbCall('dbRemove', k) !== true) return false;
+                    } catch (e) {
+                        return false;
+                    }
+                    delete cache[k];
+                    if (!isChunkKey(k)) safeNativeRemove(k);
+                }
+                state.keyCount = Object.keys(cache).length;
+                return true;
+            };
+
+            // إزالة نسخة المرآة القديمة من localStorage فقط (تبقى القاعدة الأصلية).
+            window.__nativeMirrorRemove = function (k) {
+                safeNativeRemove(String(k));
+            };
 
             state.active = true;
             state.fallbackReason = '';
@@ -1850,28 +1920,9 @@
                 '.emp-act.accent{background:linear-gradient(135deg,var(--accent),#6D28D9);color:#fff;box-shadow:0 4px 14px rgba(139,92,246,.3);}',
                 '.emp-act.ghost{background:rgba(255,255,255,.04);border-color:var(--border-strong);color:var(--text-main);}',
                 '.emp-act.danger{background:rgba(255,82,82,.12);border-color:rgba(255,82,82,.35);color:var(--danger);}',
-                '.emp-toolbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;}',
-                '.emp-list{border:1px solid var(--border);border-radius:16px;overflow:hidden;background:rgba(255,255,255,.015);}',
-                '.emp-row{display:flex;flex-wrap:wrap;align-items:flex-start;gap:11px;row-gap:9px;padding:12px;border-bottom:1px solid var(--border);}',
-                '.emp-row:last-child{border-bottom:none;}',
-                '.emp-row:hover{background:rgba(255,255,255,.025);}',
                 '.emp-avatar{width:40px;height:40px;border-radius:13px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:.82rem;flex-shrink:0;color:#04141a;letter-spacing:.3px;}',
                 '.emp-avatar.admin{background:linear-gradient(135deg,#A78BFA,var(--primary));}',
                 '.emp-avatar.employee{background:linear-gradient(135deg,var(--primary),var(--success));}',
-                '.emp-main{flex:1 1 130px;min-width:0;overflow:hidden;}',
-                '.emp-name{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:.9rem;font-weight:800;}',
-                '.emp-chip{font-size:.63rem;font-weight:800;padding:2px 7px;border-radius:999px;white-space:nowrap;}',
-                '.emp-chip.admin{background:var(--accent-light);color:#C4B5FD;border:1px solid rgba(139,92,246,.35);}',
-                '.emp-chip.employee{background:var(--primary-light);color:var(--primary);border:1px solid rgba(0,229,255,.3);}',
-                '.emp-chip.pin{background:var(--success-light);color:var(--success);}',
-                '.emp-chip.bio{background:var(--primary-light);color:var(--primary);border:1px solid rgba(0,229,255,.35);}',
-                '.emp-chip.nopin{background:var(--danger-light);color:var(--danger);}',
-                '.emp-meta{font-size:.71rem;color:var(--text-muted);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
-                '.emp-progress{display:flex;align-items:center;gap:7px;margin-top:6px;}',
-                '.emp-track{flex:1;height:5px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden;max-width:150px;}',
-                '.emp-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--primary),var(--success));transition:width .3s ease;}',
-                '.emp-pct{font-size:.64rem;color:var(--text-muted);font-weight:700;white-space:nowrap;}',
-                '.emp-actions{display:flex;align-items:center;align-self:center;gap:5px;flex-shrink:0;flex-wrap:wrap;margin-inline-start:auto;}',
                 '.emp-icon-btn{height:31px;padding:0 9px;gap:4px;border-radius:10px;border:1px solid var(--border-strong);background:rgba(255,255,255,.035);color:var(--text-main);display:inline-flex;align-items:center;justify-content:center;font-size:.7rem;font-weight:700;cursor:pointer;transition:.15s;white-space:nowrap;flex-shrink:0;}',
                 '.emp-icon-btn.del{flex:0 0 34px;width:34px;padding:0;font-size:.9rem;color:var(--danger);border-color:rgba(255,82,82,.28);background:rgba(255,82,82,.08);}',
                 '.emp-icon-btn.del:hover{background:rgba(255,82,82,.16);border-color:rgba(255,82,82,.55);}',
@@ -1879,31 +1930,76 @@
                 '.emp-field>span{display:block;font-size:.74rem;font-weight:700;color:var(--text-muted);margin-bottom:5px;}',
                 '.emp-field input,.emp-field select{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:11px;border:1px solid var(--border-strong);background:rgba(255,255,255,.035);color:var(--text-main);font-size:.86rem;font-family:inherit;transition:.15s;}',
                 '.emp-field input:focus,.emp-field select:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-light);}',
-                '.emp-grid2{display:grid;grid-template-columns:1fr 1fr;gap:9px;}',
                 '.emp-err{display:none;font-size:.76rem;font-weight:700;color:var(--danger);background:var(--danger-light);border:1px solid rgba(255,82,82,.3);border-radius:10px;padding:8px 10px;margin:2px 0 8px;}',
                 '.emp-hint{font-size:.7rem;color:var(--text-muted);line-height:1.6;}',
-                '.emp-btn-lbl{display:inline;}',
-                '@media (max-width:430px){.emp-actions{flex:1 1 100%;width:100%;margin-inline-start:0;gap:6px;}.emp-actions .emp-icon-btn{flex:1 1 0;width:auto;height:36px;padding:0 4px;font-size:.72rem;gap:4px;}.emp-actions .emp-icon-btn.del{flex:0 0 38px;width:38px;padding:0;}.emp-grid2{grid-template-columns:1fr;}}',
                 '.emp-icon-btn:hover{background:var(--primary-light);border-color:rgba(0,229,255,.5);}',
                 '.emp-icon-btn.danger:hover{background:var(--danger-light);border-color:var(--danger);}',
-                '.emp-empty{padding:22px 14px;text-align:center;color:var(--text-muted);font-size:.82rem;}',
-                '.emp-note{font-size:.7rem;color:var(--text-muted);margin-top:10px;line-height:1.6;}',
                 '.emp-modal{max-width:470px;width:100%;max-height:92vh;animation:empModalIn .18s ease-out;display:flex;flex-direction:column;background:var(--card-bg-solid);border:1px solid var(--card-border);border-radius:20px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.65);}',
                 '.emp-modal-head{display:flex;align-items:center;gap:11px;padding:16px;background:linear-gradient(135deg,var(--primary-light),var(--accent-light));border-bottom:1px solid var(--border);}',
                 '.emp-modal-head .emp-icon-btn{flex:0 0 34px;width:34px;height:34px;padding:0;font-size:.9rem;}',
                 '.emp-modal-body{padding:14px 16px;overflow:auto;flex:1;}',
                 '.emp-modal-foot{padding:12px 16px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;background:rgba(0,0,0,.15);}',
-                '.emp-perm-tile{display:flex;align-items:center;gap:10px;padding:11px 12px;border:1px solid var(--border);border-radius:12px;cursor:pointer;background:rgba(255,255,255,.02);margin-bottom:7px;transition:.15s;user-select:none;}',
-                '.emp-perm-tile:hover{border-color:var(--border-strong);}',
-                '.emp-perm-tile.on{border-color:rgba(0,229,255,.45);background:rgba(0,229,255,.07);}',
-                '.emp-perm-ico{width:26px;text-align:center;font-size:.95rem;flex-shrink:0;}',
-                '.emp-perm-lbl{flex:1;font-size:.83rem;font-weight:600;}',
-                '.emp-perm-tile input{display:none;}',
-                '.emp-switch{width:36px;height:20px;border-radius:999px;background:rgba(255,255,255,.12);position:relative;flex-shrink:0;transition:.18s;}',
-                '.emp-switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#94A3B8;transition:.18s;}',
-                '.emp-perm-tile.on .emp-switch{background:rgba(0,229,255,.35);}',
-                '.emp-perm-tile.on .emp-switch::after{left:18px;background:var(--primary);}',
-                '.emp-mini{font-size:.7rem;font-weight:800;padding:5px 10px;border-radius:999px;border:1px solid var(--border-strong);background:rgba(255,255,255,.03);color:var(--text-main);cursor:pointer;}'
+                '#payrollCard{display:none;}',
+                /* ===== تبويب المرتبات — التصميم الجديد (بطاقات + مؤشرات) ===== */
+                '#empV2Payroll .pv3-top{display:flex;gap:8px;align-items:center;margin-bottom:10px;}',
+                '#empV2Payroll .pv3-month{position:relative;flex:1;display:flex;align-items:center;min-height:46px;padding:0 12px;background:rgba(255,255,255,.035);border:1px solid var(--border-strong,var(--border));border-radius:12px;}',
+                '#empV2Payroll .pv3-month select{appearance:none;-webkit-appearance:none;width:100%;background:transparent;border:0;outline:none;color:var(--text-main);font-family:inherit;font-size:.9rem;font-weight:800;direction:rtl;padding-left:16px;}',
+                '#empV2Payroll .pv3-month .car{position:absolute;left:12px;color:var(--text-muted);pointer-events:none;font-size:.8rem;}',
+                '#empV2Payroll .pv3-accrue{min-height:46px;padding:0 16px;border:0;border-radius:12px;background:linear-gradient(135deg,#a78bfa,#7c3aed);color:#fff;font-family:inherit;font-size:.82rem;font-weight:900;box-shadow:0 8px 20px rgba(124,58,237,.32);}',
+                '#empV2Payroll .pv3-accrue:active{transform:scale(.985);}',
+                '#empV2Payroll .pv3-banner{display:flex;flex-direction:column;gap:4px;width:100%;text-align:right;padding:13px 14px;border:0;border-radius:14px;margin-bottom:12px;background:linear-gradient(100deg,#67e8f9,#22d3ee 55%,#06b6d4);color:#04222b;font-family:inherit;cursor:pointer;}',
+                '#empV2Payroll .pv3-banner .t{font-size:.85rem;font-weight:900;}',
+                '#empV2Payroll .pv3-banner .t b{font-size:.98rem;}',
+                '#empV2Payroll .pv3-banner .s{font-size:.66rem;font-weight:700;opacity:.78;}',
+                '#empV2Payroll .pv3-kpis{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;}',
+                '#empV2Payroll .pv3-kpi{position:relative;display:flex;flex-direction:column;gap:6px;padding:11px 13px;border-radius:12px;background:rgba(255,255,255,.035);border:1px solid var(--border);overflow:hidden;}',
+                '#empV2Payroll .pv3-kpi::after{content:"";position:absolute;top:0;left:0;bottom:0;width:4px;}',
+                '#empV2Payroll .pv3-kpi .l{font-size:.68rem;color:var(--text-muted);font-weight:700;}',
+                '#empV2Payroll .pv3-kpi .v{font-size:1.02rem;font-weight:900;font-variant-numeric:tabular-nums;}',
+                '#empV2Payroll .k-base::after{background:#22d3ee;}',
+                '#empV2Payroll .k-allow::after{background:#34d399;}',
+                '#empV2Payroll .k-comm::after{background:#a78bfa;}',
+                '#empV2Payroll .k-net::after{background:#fbbf24;}',
+                '#empV2Payroll .pv3-sec{font-size:.74rem;color:var(--text-muted);font-weight:700;margin:2px 0 8px;}',
+                '#empV2Payroll .pv3-sec b{color:var(--text-main);}',
+                '#empV2Payroll .pv3-list{display:flex;flex-direction:column;gap:8px;}',
+                '#empV2Payroll .pv3-emp{border:1px solid var(--border);border-radius:14px;padding:11px 12px;background:rgba(255,255,255,.02);}',
+                '#empV2Payroll .pv3-emp .r1{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
+                '#empV2Payroll .pv3-emp .nm{font-size:.88rem;font-weight:800;}',
+                '#empV2Payroll .pv3-emp .net{font-size:.98rem;font-weight:900;color:#22d3ee;font-variant-numeric:tabular-nums;}',
+                '#empV2Payroll .pv3-emp .meta{font-size:.66rem;color:var(--text-muted);margin:7px 0 9px;line-height:1.9;}',
+                '#empV2Payroll .pv3-emp .acts{display:flex;gap:8px;}',
+                '#empV2Payroll .pv3-btn{min-height:38px;padding:0 16px;border-radius:11px;border:1px solid var(--border-strong,var(--border));background:rgba(255,255,255,.04);color:var(--text-main);font-family:inherit;font-size:.78rem;font-weight:800;cursor:pointer;}',
+                '#empV2Payroll .pv3-btn.primary{border-color:transparent;background:linear-gradient(135deg,#22d3ee,#06b6d4);color:#04222b;}',
+                /* ===== نافذة الصلاحيات بالتصميم الجديد ===== */
+                '#empPermOverlay .pf-sum{font-size:.7rem;font-weight:700;color:var(--text-muted);text-align:left;margin:0 0 10px;}',
+                '#empPermOverlay .pf-sum b{color:#67e8f9;font-size:.86rem;}',
+                '#empPermOverlay .pf-mod{border:1px solid var(--border);border-radius:16px;margin-bottom:10px;overflow:hidden;background:rgba(255,255,255,.02);}',
+                '#empPermOverlay .pf-mod-h{display:flex;align-items:center;gap:9px;padding:11px 12px;}',
+                '#empPermOverlay .pf-icon{width:26px;height:26px;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;border-radius:9px;font-size:.8rem;background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.28);}',
+                '#empPermOverlay .pf-mod-t{flex:1;min-width:0;font-size:.84rem;font-weight:800;color:var(--text);}',
+                '#empPermOverlay .pf-sw{flex:0 0 auto;width:46px;min-width:46px;min-height:44px !important;max-height:44px !important;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;background:transparent;cursor:pointer;}',
+                '#empPermOverlay .pf-track{position:relative;display:block;width:46px;height:26px;border-radius:999px;border:1px solid var(--border);background:rgba(148,163,184,.18);transition:background .18s,border-color .18s;}',
+                '#empPermOverlay .pf-sw.on .pf-track{background:linear-gradient(135deg,#0891b2,#22d3ee);border-color:#22d3ee;}',
+                '#empPermOverlay .pf-sw .knob{position:absolute;top:2px;right:2px;width:20px;height:20px;border-radius:50%;background:#94a3b8;transition:transform .18s,background .18s;}',
+                '#empPermOverlay .pf-sw.on .knob{transform:translateX(-20px);background:#e6feff;}',
+                '#empPermOverlay .pf-bar{display:flex;align-items:center;gap:8px;width:100%;min-height:40px !important;max-height:40px !important;padding:0 12px;background:rgba(255,255,255,.015);border:0;border-top:1px solid var(--border);color:var(--text-muted);font-size:.73rem;font-weight:700;cursor:pointer;}',
+                '#empPermOverlay .pf-bar-t{flex:1;text-align:right;}',
+                '#empPermOverlay .pf-chev{font-size:.7rem;transition:transform .18s;display:inline-block;}',
+                '#empPermOverlay .pf-chev.open{transform:rotate(180deg);}',
+                '#empPermOverlay .pf-body{padding:9px 12px 11px;}',
+                '#empPermOverlay .pf-tools{display:flex;align-items:center;gap:8px;margin-bottom:2px;}',
+                '#empPermOverlay .pf-tools-l{display:flex;gap:7px;}',
+                '#empPermOverlay .pf-chip{padding:5px 13px;min-height:34px !important;max-height:34px !important;border-radius:11px;border:1px solid var(--border);background:rgba(255,255,255,.03);color:var(--text);font-size:.72rem;font-weight:800;cursor:pointer;}',
+                '#empPermOverlay .pf-chip:active{background:rgba(34,211,238,.16);}',
+                '#empPermOverlay .pf-note{margin-inline-start:auto;font-size:.69rem;color:var(--text-muted);font-weight:700;}',
+                '#empPermOverlay .pf-row{position:relative;display:flex;align-items:center;gap:9px;padding:9px 2px;border-top:1px dashed rgba(148,163,184,.28);cursor:pointer;}',
+                '#empPermOverlay .pf-row input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none;}',
+                '#empPermOverlay .pf-fake{width:22px;height:22px;flex:0 0 auto;border-radius:6px;border:2px solid #94a3b8;background:transparent;display:inline-flex;align-items:center;justify-content:center;font-size:.78rem;color:#04222b;font-weight:900;}',
+                '#empPermOverlay .pf-row input:checked ~ .pf-fake{background:#22d3ee;border-color:#22d3ee;}',
+                '#empPermOverlay .pf-row input:checked ~ .pf-fake::after{content:"✓";}',
+                '#empPermOverlay .pf-lbl{flex:1;min-width:0;font-size:.79rem;font-weight:600;color:var(--text);}',
+                '#empPermOverlay .pf-badge{flex:0 0 auto;font-size:.63rem;font-weight:800;padding:2px 9px;border-radius:999px;color:#fbbf24;border:1px solid rgba(251,191,36,.5);background:rgba(251,191,36,.08);white-space:nowrap;}'
             ].join('');
             document.head.appendChild(st);
         }
@@ -1954,66 +2050,608 @@
             '</div>';
         }
 
-        function employeeRow(emp) {
-            var isAdmin = (emp.role === 'admin');
-            var perms = isAdmin ? CATALOG.map(function (c) { return c.key; }) : permsFor(emp.id);
-            var pct = Math.round((perms.length / CATALOG.length) * 100);
-            var comm = emp.commissionType === 'percent' ? money(emp.commissionValue) + '% مبيعات'
-                : emp.commissionType === 'fixed' ? money(emp.commissionValue) + ' ج/عملية'
-                : 'بدون عمولة';
-            var meta = [];
-            if (emp.phone) meta.push(escHtml(emp.phone));
-            meta.push(escHtml(comm));
-            return '<div class="emp-row">' +
-                '<div class="emp-avatar ' + (isAdmin ? 'admin' : 'employee') + '">' + escHtml(initials(emp.name)) + '</div>' +
-                '<div class="emp-main">' +
-                    '<div class="emp-name">' + escHtml(emp.name) +
-                        ' <span class="emp-chip ' + (isAdmin ? 'admin' : 'employee') + '">' + (isAdmin ? '👑 مدير' : '🧑‍💼 موظف') + '</span>' +
-                        (emp.pinHash ? '<span class="emp-chip pin">🔑 PIN</span>' : '<span class="emp-chip nopin">بدون PIN</span>') +
-                        (hasBio(emp.id) ? '<span class="emp-chip bio">🔒 بصمة</span>' : '') +
-                    '</div>' +
-                    '<div class="emp-meta">' + meta.join(' · ') + '</div>' +
-                    '<div class="emp-progress">' +
-                        '<div class="emp-track"><div class="emp-fill" style="width:' + pct + '%"></div></div>' +
-                        '<span class="emp-pct">' + escHtml(String(perms.length)) + '/' + CATALOG.length + '</span>' +
-                    '</div>' +
-                '</div>' +
-                '<div class="emp-actions">' +
-                    '<button type="button" class="emp-icon-btn" title="الصلاحيات" onclick="empModulePerms(\'' + escHtml(emp.id) + '\')">🔐 <span class="emp-btn-lbl">صلاحيات</span></button>' +
-                    '<button type="button" class="emp-icon-btn" title="تعديل" onclick="empModuleEdit(\'' + escHtml(emp.id) + '\')">✏️ <span class="emp-btn-lbl">تعديل</span></button>' +
-                    (emp.pinHash ? '<button type="button" class="emp-icon-btn" title="دخول" onclick="empModuleLogin(\'' + escHtml(emp.id) + '\')">🚪 <span class="emp-btn-lbl">دخول</span></button>' : '') +
-                    '<button type="button" class="emp-icon-btn" title="تسجيل البصمة" onclick="empModuleBio(\'' + escHtml(emp.id) + '\')">🔒 <span class="emp-btn-lbl">بصمة</span></button>' +
-                    '<button type="button" class="emp-icon-btn" title="صرف مرتب" onclick="window.esPayrollPayOne(\'' + escHtml(emp.id) + '\')">💸 <span class="emp-btn-lbl">صرف</span></button>' +
-                    '<button type="button" class="emp-icon-btn del" title="حذف الموظف" onclick="empModuleDelete(\'' + escHtml(emp.id) + '\')">🗑️</button>' +
-                '</div>' +
-            '</div>';
+        /* ================= v2 UI: shared helpers ================= */
+        var STATUS_LABELS = { active: 'نشط', probation: 'تجربة', suspended: 'موقوف', terminated: 'منتهي' };
+        var ROLE_LABELS = { collector: 'محصّل', viewer: 'مشاهد', employee: 'موظف', admin: 'مدير' };
+
+        function injectV2Styles() {
+            if (document.getElementById('empV2Styles')) return;
+            var st = document.createElement('style');
+            st.id = 'empV2Styles';
+            st.textContent = [
+                '#empModuleCard{padding:12px;}',
+                '.ev2-head{display:flex;align-items:flex-start;gap:10px;margin-bottom:12px;}',
+                '.ev2-head h3{margin:0;font-size:1.05rem;font-weight:800;}',
+                '.ev2-head .sub{font-size:.72rem;color:var(--text-muted);}',
+                '.ev2-head .grow{flex:1;min-width:0;}',
+                '.ev2-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--border-strong,var(--border));background:rgba(255,255,255,.04);color:var(--text-main);font-family:inherit;font-size:.85rem;font-weight:700;cursor:pointer;}',
+                '.ev2-btn:active{transform:scale(.98);}',
+                '.ev2-btn.primary{background:linear-gradient(135deg,var(--primary),#00a8bd);color:#04121a;border-color:transparent;}',
+                '.ev2-btn.ghost{background:transparent;}',
+                '.ev2-btn.danger{background:rgba(255,82,82,.14);border-color:rgba(255,82,82,.4);color:#ff8b8b;}',
+                '.ev2-btn.sm{min-height:38px;padding:0 10px;font-size:.76rem;border-radius:10px;}',
+                '.ev2-kpis{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:12px;}',
+                '.ev2-kpi{background:rgba(17,24,39,.6);border:1px solid var(--border);border-radius:14px;padding:8px 10px;position:relative;overflow:hidden;}',
+                '.ev2-kpi::after{content:"";position:absolute;inset-block:0;inset-inline-start:0;width:3px;background:var(--primary);opacity:.75;}',
+                '.ev2-kpi.k2::after{background:var(--success);}',
+                '.ev2-kpi.k3::after{background:var(--accent);}',
+                '.ev2-kpi.k4::after{background:var(--warning);}',
+                '.ev2-kpi .l{display:block;font-size:.68rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+                '.ev2-kpi .v{font-size:1.02rem;font-weight:800;white-space:nowrap;}',
+                '.ev2-tabs{display:flex;gap:8px;margin-bottom:12px;}',
+                '.ev2-tab{flex:1;min-height:46px;border-radius:12px;border:1px solid var(--border);background:rgba(255,255,255,.03);color:var(--text-muted);font-family:inherit;font-weight:800;font-size:.86rem;cursor:pointer;transition:.15s;}',
+                '.ev2-tab.on{background:linear-gradient(135deg,rgba(34,211,238,.22),rgba(6,182,212,.12));border-color:rgba(34,211,238,.65);color:#67e8f9;box-shadow:0 0 0 1px rgba(34,211,238,.18) inset,0 6px 18px rgba(6,182,212,.18);}',
+                '.ev2-toolbar{display:flex;gap:8px;margin-bottom:8px;}',
+                '.ev2-search{position:relative;flex:1;min-width:0;}',
+                '.ev2-search input{width:100%;min-height:44px;border-radius:12px;padding:0 12px;background:rgba(17,24,39,.6);border:1px solid var(--border);color:var(--text-main);font-family:inherit;font-size:.85rem;outline:none;}',
+                '.ev2-search input:focus{border-color:var(--primary);}',
+                '.ev2-sort{min-height:44px;border-radius:12px;padding:0 8px;max-width:42%;background:rgba(17,24,39,.6);border:1px solid var(--border);color:var(--text-main);font-family:inherit;font-size:.8rem;}',
+                '.ev2-chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px;margin-bottom:8px;scrollbar-width:none;}',
+                '.ev2-chips::-webkit-scrollbar{display:none;}',
+                '.ev2-chip{flex:0 0 auto;min-height:40px;padding:0 12px;border-radius:999px;border:1px solid var(--border);background:rgba(255,255,255,.03);color:#b6c2d2;font-family:inherit;font-size:.76rem;cursor:pointer;white-space:nowrap;}',
+                '.ev2-chip.on{background:rgba(0,229,255,.14);border-color:rgba(0,229,255,.5);color:var(--primary);font-weight:700;}',
+                '.ev2-chip .c{opacity:.65;font-size:.7rem;margin-inline-start:4px;}',
+                '.ev2-list{display:flex;flex-direction:column;gap:8px;}',
+                '.ev2-card{position:relative;background:rgba(17,24,39,.62);border:1px solid var(--border);border-radius:16px;padding:10px 12px;}',
+                '.ev2-card.st-suspended{opacity:.85;}',
+                '.ev2-card.st-terminated{opacity:.6;}',
+                '.ev2-top{display:flex;align-items:center;gap:9px;min-width:0;}',
+                '.ev2-av{flex:0 0 auto;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:1rem;color:#04121a;background:linear-gradient(135deg,var(--primary),#0098ab);}',
+                '.ev2-card.st-probation .ev2-av{background:linear-gradient(135deg,var(--warning),#e6a700);color:#2a1e00;}',
+                '.ev2-card.st-suspended .ev2-av{background:linear-gradient(135deg,#7b8798,#4a5566);color:#fff;}',
+                '.ev2-card.st-terminated .ev2-av{background:linear-gradient(135deg,#5b6577,#2e3745);color:#c9d4e3;}',
+                '.ev2-info{flex:1;min-width:0;}',
+                '.ev2-name-row{display:flex;align-items:center;gap:6px;min-width:0;}',
+                '.ev2-name{font-weight:800;font-size:.9rem;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+                '.ev2-badge{flex:0 0 auto;font-size:.62rem;font-weight:700;padding:1px 7px;border-radius:999px;border:1px solid currentColor;white-space:nowrap;}',
+                '.st-active .ev2-badge{color:var(--success);}',
+                '.st-probation .ev2-badge{color:var(--warning);}',
+                '.st-suspended .ev2-badge{color:#9aa7b8;}',
+                '.st-terminated .ev2-badge{color:#7b8798;}',
+                '.ev2-meta{font-size:.72rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
+                '.ev2-net{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:8px 0 7px;padding-top:7px;border-top:1px dashed var(--border);}',
+                '.ev2-net .l{font-size:.7rem;color:var(--text-muted);}',
+                '.ev2-net .v{font-weight:800;color:var(--primary);font-size:.95rem;}',
+                '.ev2-actions{display:grid;grid-template-columns:1fr 1fr 44px;gap:7px;}',
+                '.ev2-actions .ev2-btn{min-height:42px;font-size:.8rem;}',
+                '.ev2-dots{min-height:42px;border-radius:11px;border:1px solid var(--border-strong,var(--border));background:rgba(255,255,255,.04);color:var(--text-main);font-size:1.05rem;cursor:pointer;}',
+                '.ev2-menu{position:absolute;top:58px;inset-inline-end:10px;z-index:30;min-width:200px;padding:6px;border-radius:12px;background:#101827;border:1px solid var(--border-strong,var(--border));box-shadow:0 18px 40px -12px rgba(0,0,0,.9);}',
+                '.ev2-menu[hidden]{display:none;}',
+                '.ev2-menu button{display:flex;align-items:center;gap:8px;width:100%;min-height:42px;padding:0 10px;border:none;border-radius:9px;background:none;color:var(--text-main);font-family:inherit;font-size:.83rem;text-align:start;cursor:pointer;}',
+                '.ev2-menu button:hover{background:rgba(255,255,255,.06);}',
+                '.ev2-menu button.danger{color:#ff8b8b;}',
+                '.ev2-menu .sep{height:1px;background:var(--border);margin:4px 2px;}',
+                '.ev2-empty{text-align:center;padding:30px 16px;border:1px dashed var(--border-strong,var(--border));border-radius:16px;color:var(--text-muted);font-size:.84rem;}',
+                '.ev2-empty .ico{font-size:2rem;margin-bottom:6px;}',
+                '.ev2-sheet{width:100%;max-width:560px;max-height:92vh;overflow:auto;background:#0b1220;border:1px solid var(--border-strong,var(--border));border-radius:20px 20px 0 0;padding:14px;}',
+                '.ev2-overlay{position:fixed;inset:0;z-index:99998;display:flex;align-items:flex-end;justify-content:center;background:rgba(2,6,12,.72);}',
+                '.ev2-overlay[hidden]{display:none;}',
+                '@media (min-width:640px){.ev2-overlay{align-items:center;}.ev2-sheet{border-radius:18px;}}',
+                '.ev2-sec{border:1px solid var(--border);border-radius:14px;margin:0 0 10px;padding:10px 12px 12px;background:rgba(255,255,255,.015);}',
+                '.ev2-sec > .t{font-size:.76rem;font-weight:800;color:var(--primary);margin-bottom:8px;}',
+                '.ev2-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;}',
+                '.ev2-grid .full{grid-column:1/-1;}',
+                '.ev2-field{display:flex;flex-direction:column;gap:3px;min-width:0;}',
+                '.ev2-field > span{font-size:.7rem;color:#9fb0c4;font-weight:600;}',
+                '.ev2-field input,.ev2-field select{min-height:44px;border-radius:10px;padding:0 10px;background:rgba(7,11,20,.7);border:1px solid var(--border-strong,var(--border));color:var(--text-main);font-family:inherit;font-size:.85rem;width:100%;outline:none;}',
+                '.ev2-field input:focus,.ev2-field select:focus{border-color:var(--primary);}',
+                '.ev2-field.err input,.ev2-field.err select{border-color:var(--danger);}',
+                '.ev2-field .hint{font-size:.63rem;color:var(--text-muted);}',
+                '.ev2-netprev{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;padding:9px 10px;border-radius:11px;background:linear-gradient(135deg,rgba(0,229,255,.1),rgba(139,92,246,.1));border:1px solid rgba(0,229,255,.22);}',
+                '.ev2-netprev .l{font-size:.72rem;color:#a9bccd;}',
+                '.ev2-netprev .v{font-size:1.02rem;font-weight:800;color:var(--primary);}',
+                '.ev2-rates{display:flex;flex-direction:column;gap:6px;margin-top:6px;}',
+                '.ev2-rate{display:grid;grid-template-columns:1.2fr .9fr .8fr 40px;gap:5px;align-items:center;}',
+                '.ev2-rate select,.ev2-rate input{min-height:40px;border-radius:9px;padding:0 7px;background:rgba(7,11,20,.7);border:1px solid var(--border);color:var(--text-main);font-family:inherit;font-size:.78rem;width:100%;}',
+                '.ev2-rate .del{width:40px;height:40px;border-radius:9px;border:1px solid rgba(255,82,82,.3);background:rgba(255,82,82,.1);color:#ff8b8b;cursor:pointer;}',
+                '.ev2-bio{margin-top:8px;padding:9px;border:1px dashed var(--border-strong,var(--border));border-radius:12px;background:rgba(0,229,255,.04);}',
+                '.ev2-bio .st{font-size:.76rem;font-weight:700;color:var(--text-muted);}',
+                '.ev2-bio .st.on{color:var(--success);}',
+                '.ev2-bio .acts{display:flex;flex-wrap:wrap;gap:7px;margin-top:7px;}',
+                '.ev2-det-head{display:flex;align-items:center;gap:9px;margin-bottom:10px;}',
+                '.ev2-det-head .ev2-av{width:50px;height:50px;font-size:1.1rem;}',
+                '.ev2-stats{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:10px;}',
+                '.ev2-stat{background:rgba(255,255,255,.03);border:1px solid var(--border);border-radius:11px;padding:7px 9px;}',
+                '.ev2-stat span{display:block;font-size:.66rem;color:var(--text-muted);}',
+                '.ev2-stat strong{font-size:.88rem;}',
+                '.ev2-mrow{display:flex;justify-content:space-between;gap:8px;font-size:.78rem;padding:7px 9px;border-radius:9px;background:rgba(255,255,255,.025);border:1px solid var(--border);margin-bottom:5px;}',
+                '.ev2-mrow .r{font-size:.68rem;color:var(--text-muted);}',
+                '.ev2-mrow .amt{font-weight:700;white-space:nowrap;}',
+                '.ev2-sub{font-size:.78rem;font-weight:800;color:#9fb0c4;margin:10px 0 5px;}',
+                '.ev2-perm-group{font-size:.72rem;font-weight:800;color:var(--text-muted);margin:10px 0 4px;}'
+            ].join('\n');
+            document.head.appendChild(st);
         }
+
+        function payrollStats() {
+            try {
+                if (typeof window.esPayrollStats === 'function') return window.esPayrollStats();
+            } catch (e) { }
+            return { month: '', list: [] };
+        }
+
+        function statsById(stats) {
+            var map = {};
+            (stats.list || []).forEach(function (s) { map[String(s.id)] = s; });
+            return map;
+        }
+
+        function empNet(emp, byId) {
+            var s = byId[String(emp.id)];
+            if (s) return Number(s.net) || 0;
+            return (Number(emp.baseSalary) || 0) + (Number(emp.allowance) || 0) - (Number(emp.deduction) || 0);
+        }
+
+        function empStatus(emp) {
+            var st = emp.status || 'active';
+            if (STATUS_LABELS[st] === undefined) st = 'active';
+            return st;
+        }
+
+        function normAr(s) {
+            return String(s == null ? '' : s).toLowerCase()
+                .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+                .replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+                .replace(/\s+/g, ' ').trim();
+        }
+
+        function monthTitle(month) {
+            var m = String(month || '');
+            var names = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+            var parts = m.split('-');
+            var idx = parseInt(parts[1], 10) - 1;
+            return (names[idx] || m) + ' ' + (parts[0] || '');
+        }
+
+        /* ============== v2 state ============== */
+        var v2 = { tab: 'employees', q: '', status: 'all', sort: 'name', openMenu: null, payMonth: '' };
+
+        window.empV2Tab = function (tab) {
+            v2.tab = tab === 'payroll' ? 'payroll' : 'employees';
+            renderModule();
+        };
+        window.empV2Search = function (val) { v2.q = String(val || ''); renderModule(); };
+        window.empV2Sort = function (val) { v2.sort = String(val || 'name'); renderModule(); };
+        window.empV2Status = function (val) { v2.status = String(val || 'all'); renderModule(); };
+        window.empV2Menu = function (ev, id) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            var same = String(v2.openMenu) === String(id);
+            v2.openMenu = same ? null : id;
+            renderModule();
+            if (!same) {
+                var el = document.querySelector('.ev2-list .ev2-menu:not([hidden])');
+                if (el && el.scrollIntoView) { try { el.scrollIntoView({ block: 'nearest' }); } catch (e) { } }
+            }
+        };
+        window.empV2MenuAction = function (act, id) {
+            v2.openMenu = null;
+            if (act === 'edit') { openForm(id); return; }
+            if (act === 'pin') { openForm(id, 'pin'); return; }
+            if (act === 'bio') { openBioModal(id); return; }
+            if (act === 'perms') { openPermModal(id); return; }
+            if (act === 'advance') { try { window.esPayrollAdvance(id); } catch (e) { notify('⚠️ تعذر فتح السلفة'); } return; }
+            if (act === 'commission') {
+                try {
+                    if (typeof window.addCommissionAdjustment === 'function') window.addCommissionAdjustment();
+                    else notify('ℹ️ عمولات الموظفين تُسجَّل من شاشة المبيعات');
+                } catch (e) { notify('⚠️ تعذر فتح العمولة'); }
+                return;
+            }
+            if (act === 'payslip') { try { window.sendPayslipWhatsApp(id); } catch (e) { } return; }
+            if (act === 'salary') { try { window.viewSalaryHistory(id); } catch (e) { } return; }
+            if (act === 'pay') { try { window.esPayrollPayOne(id); } catch (e) { notify('⚠️ تعذر الصرف'); } return; }
+            if (act === 'remove') { window.empModuleDelete(id); return; }
+        };
+
+        function filteredEmps(byId) {
+            var list = employeesList().slice();
+            var q = normAr(v2.q);
+            if (v2.status !== 'all') list = list.filter(function (e) { return empStatus(e) === v2.status; });
+            if (q) {
+                list = list.filter(function (e) {
+                    return normAr(e.name).indexOf(q) !== -1
+                        || String(e.phone || '').indexOf(v2.q.trim()) !== -1
+                        || normAr(ROLE_LABELS[e.role] || '').indexOf(q) !== -1;
+                });
+            }
+            if (v2.sort === 'net') list.sort(function (a, b) { return empNet(b, byId) - empNet(a, byId); });
+            else if (v2.sort === 'hire') list.sort(function (a, b) { return String(b.hireDate || '').localeCompare(String(a.hireDate || '')); });
+            else list.sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || ''), 'ar'); });
+            return list;
+        }
+
+        function cardHtml(emp, byId, stats) {
+            var st = empStatus(emp);
+            var s = byId[String(emp.id)] || {};
+            var net = empNet(emp, byId);
+            var comm = emp.commissionType === 'percent' ? 'عمولة ' + (emp.commissionValue || 0) + '%'
+                : emp.commissionType === 'fixed' ? 'عمولة ' + money(emp.commissionValue || 0) + '/عملية' : 'بدون عمولة';
+            var paid = Number(s.paid) > 0;
+            var open = String(v2.openMenu) === String(emp.id);
+            return '<article class="ev2-card st-' + st + '" data-id="' + escHtml(String(emp.id)) + '">'
+                + '<div class="ev2-top">'
+                    + '<div class="ev2-av">' + escHtml(initials(emp.name)) + '</div>'
+                    + '<div class="ev2-info">'
+                        + '<div class="ev2-name-row"><span class="ev2-name" title="' + escHtml(emp.name) + '">' + escHtml(emp.name || '') + '</span>'
+                        + '<span class="ev2-badge">' + (STATUS_LABELS[st] || st) + '</span></div>'
+                        + '<div class="ev2-meta">' + escHtml(ROLE_LABELS[emp.role] || 'موظف') + (emp.phone ? ' · ' + escHtml(emp.phone) : '') + '</div>'
+                        + '<div class="ev2-meta">' + comm
+                        + (emp.pinHash ? ' · 🔐 PIN' : '') + (hasBio(emp.id) ? ' · 🔒 بصمة' : '') + '</div>'
+                    + '</div>'
+                + '</div>'
+                + '<div class="ev2-net"><span class="l">صافي ' + monthTitle(stats.month) + (paid ? ' · مدفوع' : '') + '</span>'
+                    + '<span class="v">' + money(net) + '</span></div>'
+                + '<div class="ev2-actions">'
+                    + '<button type="button" class="ev2-btn" onclick="window.empV2Details(\'' + escHtml(String(emp.id)) + '\')">تفاصيل</button>'
+                    + '<button type="button" class="ev2-btn ' + (paid || st === 'terminated' ? '' : 'primary') + '" '
+                        + (paid || st === 'terminated' ? 'disabled' : '') + ' onclick="window.empV2MenuAction(\'pay\',\'' + escHtml(String(emp.id)) + '\')">'
+                        + (paid ? '✅ مدفوع' : 'صرف') + '</button>'
+                    + '<button type="button" class="ev2-dots" aria-label="المزيد" onclick="window.empV2Menu(event,\'' + escHtml(String(emp.id)) + '\')">⋯</button>'
+                + '</div>'
+                + '<div class="ev2-menu" ' + (open ? '' : 'hidden') + '>'
+                    + '<button type="button" onclick="window.empV2MenuAction(\'edit\',\'' + escHtml(String(emp.id)) + '\')">✏️ تعديل البيانات</button>'
+                    + '<button type="button" onclick="window.empV2MenuAction(\'pin\',\'' + escHtml(String(emp.id)) + '\')">🔐 كود الدخول / PIN</button>'
+                    + '<button type="button" onclick="window.empV2MenuAction(\'bio\',\'' + escHtml(String(emp.id)) + '\')">🔒 ' + (hasBio(emp.id) ? 'إدارة البصمة' : 'تسجيل البصمة') + '</button>'
+                    + '<button type="button" onclick="window.empV2MenuAction(\'perms\',\'' + escHtml(String(emp.id)) + '\')">🛡️ الصلاحيات</button>'
+                    + '<div class="sep"></div>'
+                    + '<button type="button" onclick="window.empV2MenuAction(\'advance\',\'' + escHtml(String(emp.id)) + '\')">💳 تسجيل سلفة</button>'
+                    + '<button type="button" onclick="window.empV2MenuAction(\'commission\',\'' + escHtml(String(emp.id)) + '\')">➕ تسجيل عمولة</button>'
+                    + '<button type="button" onclick="window.empV2MenuAction(\'payslip\',\'' + escHtml(String(emp.id)) + '\')">💬 كشف الراتب واتساب</button>'
+                    + '<button type="button" onclick="window.empV2MenuAction(\'salary\',\'' + escHtml(String(emp.id)) + '\')">📄 تاريخ الراتب</button>'
+                    + '<div class="sep"></div>'
+                    + '<button type="button" class="danger" onclick="window.empV2MenuAction(\'remove\',\'' + escHtml(String(emp.id)) + '\')">🗑️ حذف الموظف</button>'
+                + '</div>'
+            + '</article>';
+        }
+
+        function kpiHtml(emps, byId, stats) {
+            var active = emps.filter(function (e) { return empStatus(e) === 'active'; }).length;
+            var total = 0, comm = 0, adv = 0;
+            emps.forEach(function (e) {
+                if (empStatus(e) === 'terminated') return;
+                var s = byId[String(e.id)] || {};
+                total += empNet(e, byId);
+                comm += Number(s.commission) || 0;
+                adv += Number(s.advance) || 0;
+            });
+            return '<div class="ev2-kpi k1"><span class="l">موظفون نشطون</span><div class="v">' + active + '</div></div>'
+                + '<div class="ev2-kpi k2"><span class="l">صافي مرتبات ' + monthTitle(stats.month) + '</span><div class="v">' + money(total) + '</div></div>'
+                + '<div class="ev2-kpi k3"><span class="l">عمولات الشهر</span><div class="v">' + money(comm) + '</div></div>'
+                + '<div class="ev2-kpi k4"><span class="l">أقساط سلف هذا الشهر</span><div class="v">' + money(adv) + '</div></div>';
+        }
+
+        function chipsHtml(emps) {
+            var c = { all: emps.length, active: 0, probation: 0, suspended: 0, terminated: 0 };
+            emps.forEach(function (e) { var s = empStatus(e); if (c[s] !== undefined) c[s] += 1; });
+            var items = [['all', 'الكل'], ['active', 'نشط'], ['probation', 'تجربة'], ['suspended', 'موقوف'], ['terminated', 'منتهي']];
+            return items.map(function (it) {
+                return '<button type="button" class="ev2-chip ' + (v2.status === it[0] ? 'on' : '') + '" onclick="window.empV2Status(\'' + it[0] + '\')">'
+                    + it[1] + '<span class="c">' + (c[it[0]] || 0) + '</span></button>';
+            }).join('');
+        }
+
+        /* ============== details modal ============== */
+        function ensureDetailsModal() {
+            if (document.getElementById('empV2Details')) return;
+            injectV2Styles();
+            var ov = document.createElement('div');
+            ov.id = 'empV2Details';
+            ov.className = 'ev2-overlay';
+            ov.hidden = true;
+            ov.innerHTML = '<div class="ev2-sheet" role="dialog" aria-modal="true">'
+                + '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">'
+                    + '<strong style="flex:1;font-size:1rem;">تفاصيل الموظف</strong>'
+                    + '<button type="button" class="ev2-btn sm ghost" onclick="window.empV2CloseDetails()">✕</button>'
+                + '</div><div id="empV2DetailsBody"></div></div>';
+            document.body.appendChild(ov);
+            ov.addEventListener('click', function (e) { if (e.target === ov) window.empV2CloseDetails(); });
+        }
+
+        window.empV2CloseDetails = function () {
+            var ov = document.getElementById('empV2Details');
+            if (ov) ov.hidden = true;
+        };
+
+        window.empV2Details = function (id) {
+            var emp = null;
+            employeesList().forEach(function (e) { if (String(e.id) === String(id)) emp = e; });
+            if (!emp) return;
+            ensureDetailsModal();
+            var stats = payrollStats();
+            var byId = statsById(stats);
+            var s = byId[String(emp.id)] || {};
+            var st = empStatus(emp);
+            var hist = Array.isArray(emp.salaryHistory) ? emp.salaryHistory.slice().sort(function (a, b) { return new Date(b.from) - new Date(a.from); }).slice(0, 4) : [];
+            var advRows = (Array.isArray(emp.advances) ? emp.advances : []).slice(-4).reverse().map(function (a) {
+                return '<div class="ev2-mrow"><span>' + escHtml(a.note || 'سلفة') + '<div class="r">' + escHtml(String(a.date || '').slice(0, 10)) + '</div></span><span class="amt" style="color:#ff8b8b;">−' + money(a.amount || 0) + '</span></div>';
+            }).join('');
+            var histRows = hist.map(function (h) {
+                return '<div class="ev2-mrow"><span>' + escHtml(String(h.from || '').slice(0, 10)) + '</span><span class="amt">' + money(h.baseSalary || 0) + '</span></div>';
+            }).join('');
+            document.getElementById('empV2DetailsBody').innerHTML =
+                '<div class="ev2-det-head">'
+                    + '<div class="ev2-av">' + escHtml(initials(emp.name)) + '</div>'
+                    + '<div style="min-width:0;">'
+                        + '<div style="font-weight:800;">' + escHtml(emp.name || '') + '</div>'
+                        + '<div class="ev2-meta">' + (ROLE_LABELS[emp.role] || 'موظف') + ' · ' + (STATUS_LABELS[st] || st) + (emp.phone ? ' · ' + escHtml(emp.phone) : '') + '</div>'
+                        + '<div class="ev2-meta">' + (emp.pinHash ? '🔐 PIN' : 'بلا PIN') + (hasBio(emp.id) ? ' · 🔒 بصمة' : ' · بلا بصمة') + '</div>'
+                    + '</div>'
+                + '</div>'
+                + '<div class="ev2-stats">'
+                    + '<div class="ev2-stat"><span>الأساسي</span><strong>' + money(s.base != null ? s.base : emp.baseSalary || 0) + '</strong></div>'
+                    + '<div class="ev2-stat"><span>البدل</span><strong>' + money(s.allowance != null ? s.allowance : emp.allowance || 0) + '</strong></div>'
+                    + '<div class="ev2-stat"><span>الخصم</span><strong>' + money(s.deduction != null ? s.deduction : emp.deduction || 0) + '</strong></div>'
+                    + '<div class="ev2-stat"><span>صافي ' + monthTitle(stats.month) + '</span><strong style="color:var(--primary);">' + money(empNet(emp, byId)) + '</strong></div>'
+                + '</div>'
+                + '<div class="ev2-sub">📅 حركة ' + monthTitle(stats.month) + '</div>'
+                + '<div class="ev2-mrow"><span>عمولة الشهر</span><span class="amt" style="color:var(--success);">+' + money(s.commission || 0) + '</span></div>'
+                + '<div class="ev2-mrow"><span>قسط سلفة الشهر</span><span class="amt" style="color:#ff8b8b;">−' + money(s.advance || 0) + '</span></div>'
+                + '<div class="ev2-mrow"><span>المستحق / المصروف</span><span class="amt">' + money(s.accrued || 0) + ' / ' + money(s.paid || 0) + '</span></div>'
+                + '<div class="ev2-sub">🧾 آخر السلف</div>'
+                + (advRows || '<div class="ev2-mrow"><span>لا توجد سلف مسجّلة</span></div>')
+                + '<div class="ev2-sub">📄 تاريخ الراتب</div>'
+                + (histRows || '<div class="ev2-mrow"><span>لا يوجد سجل تغييرات</span></div>')
+                + '<div style="display:flex;gap:8px;margin-top:12px;">'
+                    + '<button type="button" class="ev2-btn primary" style="flex:1;" onclick="window.empV2CloseDetails();window.empV2MenuAction(\'pay\',\'' + escHtml(String(emp.id)) + '\')">💵 صرف</button>'
+                    + '<button type="button" class="ev2-btn" style="flex:1;" onclick="window.empV2CloseDetails();window.empV2MenuAction(\'edit\',\'' + escHtml(String(emp.id)) + '\')">✏️ تعديل</button>'
+                + '</div>';
+            document.getElementById('empV2Details').hidden = false;
+        };
+
+        document.addEventListener('click', function () {
+            if (v2.openMenu !== null) { v2.openMenu = null; renderModule(); }
+        });
+        function injectCard() {
+            var page = document.getElementById('admin');
+            if (!page) return;
+            injectV2Styles();
+            var card = document.getElementById('empModuleCard');
+            if (!card) {
+                card = document.createElement('div');
+                card.className = 'card';
+                card.id = 'empModuleCard';
+                card.innerHTML =
+                    '<div class="ev2-head">' +
+                        '<div style="flex:1;min-width:0;">' +
+                            '<h3>🧑‍💼 الموظفون والعمولات</h3>' +
+                            '<div class="sub" id="empV2HeadSub">—</div>' +
+                        '</div>' +
+                        '<span class="emp-count" id="empCount"></span>' +
+                        '<button type="button" class="ev2-btn primary" onclick="window.empModuleAdd()">+ موظف جديد</button>' +
+                    '</div>' +
+                    '<div id="empSessionBar"></div>' +
+                    '<div class="ev2-kpis" id="empV2Kpis"></div>' +
+                    '<div class="ev2-tabs">' +
+                        '<button type="button" class="ev2-tab on" id="empV2TabEmp" onclick="window.empV2Tab(\'employees\')">الموظفون</button>' +
+                        '<button type="button" class="ev2-tab" id="empV2TabPay" onclick="window.empV2Tab(\'payroll\')">المرتبات</button>' +
+                    '</div>' +
+                    '<div id="empV2Employees">' +
+                        '<div class="ev2-toolbar">' +
+                            '<div class="ev2-search"><input type="search" id="empV2Search" placeholder="ابحث بالاسم أو الهاتف…" oninput="window.empV2Search(this.value)"></div>' +
+                            '<select class="ev2-sort" id="empV2Sort" onchange="window.empV2Sort(this.value)" aria-label="ترتيب">' +
+                                '<option value="name">الاسم (أ-ي)</option>' +
+                                '<option value="net">الأعلى صافيًا</option>' +
+                                '<option value="hire">الأحدث تعيينًا</option>' +
+                            '</select>' +
+                        '</div>' +
+                        '<div class="ev2-chips" id="empV2Chips"></div>' +
+                        '<div class="ev2-list" id="empV2List"></div>' +
+                    '</div>' +
+                    '<div id="empV2Payroll" hidden><div id="empPayView"></div></div>' +
+                    '<div id="empModuleList" style="display:none;"></div>';
+                var h2 = page.querySelector('h2');
+                if (h2 && h2.nextSibling) page.insertBefore(card, h2.nextSibling);
+                else page.insertBefore(card, page.firstChild);
+            }
+            return card;
+        }
+
+        var payRenderTimer = null;
+        function schedulePayrollRender() {
+            if (payRenderTimer) clearTimeout(payRenderTimer);
+            payRenderTimer = setTimeout(function () {
+                payRenderTimer = null;
+                if (v2.tab !== 'payroll') return;
+                try { window.esPayrollRender(); } catch (e) { }
+            }, 80);
+        }
+
+        /* ================= تبويب المرتبات — التصميم الجديد ================= */
+        function currentMonthKey() { return new Date().toISOString().slice(0, 7); }
+
+        function payMonthOptions(sel) {
+            var now = new Date();
+            var out = [];
+            for (var i = 11; i >= -1; i--) {
+                var d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+                var key = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2);
+                out.push('<option value="' + key + '"' + (key === sel ? ' selected' : '') + '>' + monthTitle(key) + '</option>');
+            }
+            return out.join('');
+        }
+
+        /* وحدة المرتبات تقرأ الشهر من #payrollMonth، فنُزامن حالتنا معه */
+        function ensurePayMonth() {
+            var inp = document.getElementById('payrollMonth');
+            if (!inp && typeof window.esPayrollRender === 'function') {
+                try { window.esPayrollRender(); } catch (e) { }
+                inp = document.getElementById('payrollMonth');
+            }
+            if (!v2.payMonth) v2.payMonth = (inp && inp.value) || currentMonthKey();
+            if (inp && inp.value !== v2.payMonth) inp.value = v2.payMonth;
+            return v2.payMonth;
+        }
+
+        function payData() {
+            var month = ensurePayMonth();
+            var stats = payrollStats();
+            var byId = {};
+            (stats.list || []).forEach(function (s) { byId[String(s.id)] = s; });
+            var start = month + '-01', end = month + '-31';
+            var tot = { base: 0, allow: 0, ded: 0, comm: 0, adv: 0, net: 0, paid: 0, due: 0, paidCount: 0 };
+            var rows = [];
+            employeesList().forEach(function (emp) {
+                var st = empStatus(emp);
+                if (st === 'terminated') return;
+                var h = String(emp.hireDate || '').slice(0, 10);
+                var e = String(emp.endDate || '').slice(0, 10);
+                if (h && h > end) return;
+                if (e && e < start) return;
+                var s = byId[String(emp.id)] || {};
+                var r = {
+                    emp: emp,
+                    base: Number(s.base || 0), allow: Number(s.allowance || 0), ded: Number(s.deduction || 0),
+                    comm: Number(s.commission || 0), adv: Number(s.advance || 0), net: Number(s.net || 0),
+                    paid: Number(s.paid || 0)
+                };
+                tot.base += r.base; tot.allow += r.allow; tot.ded += r.ded; tot.comm += r.comm;
+                tot.adv += r.adv; tot.net += r.net; tot.paid += r.paid;
+                if (r.paid > 0.001) tot.paidCount++;
+                rows.push(r);
+            });
+            tot.due = Math.max(Math.round((tot.net - tot.paid) * 100) / 100, 0);
+            return { month: month, rows: rows, tot: tot };
+        }
+
+        function payKpi(label, value, cls) {
+            return '<div class="pv3-kpi ' + cls + '"><span class="l">' + label + '</span><span class="v">' + money(value) + ' ج</span></div>';
+        }
+
+        function payEmpCard(r) {
+            var id = escHtml(String(r.emp.id));
+            return '<article class="pv3-emp">'
+                + '<div class="r1"><span class="nm">' + escHtml(r.emp.name || '') + '</span><span class="net">' + money(r.net) + ' ج</span></div>'
+                + '<div class="meta">اساسي ' + money(r.base) + ' ج · بدل ' + money(r.allow) + ' ج · خصم ' + money(r.ded)
+                + ' ج · عمولة ' + money(r.comm) + ' ج · سلف ' + money(r.adv) + ' ج</div>'
+                + '<div class="acts">'
+                + '<button type="button" class="pv3-btn primary" onclick="window.empV2PayOne(\'' + id + '\')">💵 صرف</button>'
+                + '<button type="button" class="pv3-btn" onclick="window.empV2Details(\'' + id + '\')">تفاصيل</button>'
+                + '</div></article>';
+        }
+
+        function renderPayView() {
+            var host = document.getElementById('empPayView');
+            if (!host) return;
+            var d = payData(), t = d.tot;
+            var html = '<div class="pv3-top">'
+                + '<label class="pv3-month"><select id="empPayMonth" onchange="window.empV2PayMonth(this.value)">' + payMonthOptions(d.month) + '</select><span class="car">▾</span></label>'
+                + '<button type="button" class="pv3-accrue" onclick="window.empV2PayAccrue()">✨ احتساب</button>'
+                + '</div>'
+                + '<button type="button" class="pv3-banner" onclick="window.empV2PayAll()">'
+                + '<span class="t">💼 صرف المرتبات والعمولات — مستحق <b>' + money(t.due) + ' ج</b></span>'
+                + '<span class="s">صرف الصافي لكل موظف: الأساسي + البدل - الخصم + العمولات - السلف</span>'
+                + '</button>'
+                + '<div class="pv3-kpis">'
+                + payKpi('الأساسي', t.base, 'k-base')
+                + payKpi('البدلات', t.allow, 'k-allow')
+                + payKpi('العمولات', t.comm, 'k-comm')
+                + payKpi('صافي المستحق', t.net, 'k-net')
+                + '</div>'
+                + '<div class="pv3-sec">كشف <b>' + monthTitle(d.month) + '</b> — ' + d.rows.length + ' موظف • ' + t.paidCount + ' مدفوع</div>';
+            if (!d.rows.length) {
+                html += '<div class="ev2-empty"><div class="ico">💼</div>'
+                    + '<div style="font-weight:700;color:var(--text-main);margin-bottom:4px;">لا يوجد موظفون في هذه الفترة</div>'
+                    + '<div>أضف موظفًا أو اختر شهرًا آخر.</div></div>';
+            } else {
+                html += '<div class="pv3-list">' + d.rows.map(payEmpCard).join('') + '</div>';
+            }
+            host.innerHTML = html;
+        }
+
+        function afterPayrollAction(p) {
+            Promise.resolve(p).then(function () {
+                setTimeout(function () { if (v2.tab === 'payroll') renderPayView(); }, 350);
+            }).catch(function () { });
+        }
+        window.empV2PayMonth = function (val) {
+            v2.payMonth = String(val || '');
+            ensurePayMonth();
+            renderModule();
+        };
+        window.empV2PayAccrue = function () {
+            ensurePayMonth();
+            var p = null;
+            try { p = window.esPayrollAccrueAll && window.esPayrollAccrueAll(); } catch (e) { }
+            afterPayrollAction(p);
+        };
+        window.empV2PayAll = function () {
+            ensurePayMonth();
+            var p = null;
+            try { p = window.esPayrollPayAll && window.esPayrollPayAll(); } catch (e) { }
+            afterPayrollAction(p);
+        };
+        window.empV2PayOne = function (id) {
+            ensurePayMonth();
+            var p = null;
+            try { p = window.esPayrollPayOne && window.esPayrollPayOne(id); } catch (e) { }
+            afterPayrollAction(p);
+        };
 
         function renderModule() {
             injectCard();
-            var bar = document.getElementById('empSessionBar');
             var listEl = document.getElementById('empModuleList');
-            var countEl = document.getElementById('empCount');
-            if (!bar || !listEl) return;
-
+            if (!listEl) return;
             var emps = employeesList();
-            if (countEl) countEl.textContent = countLabel(emps.length);
-            bar.innerHTML = sessionBanner(currentSession());
+            var stats = payrollStats();
+            var byId = statsById(stats);
 
-            var html = '<div class="emp-toolbar">' +
-                '<button type="button" class="emp-act primary" onclick="empModuleAdd()">➕ إضافة موظف</button>' +
-                '<button type="button" class="emp-act ghost" onclick="empModuleRefresh()">🔄 تحديث</button>' +
-            '</div>';
+            var bar = document.getElementById('empSessionBar');
+            if (bar) bar.innerHTML = sessionBanner(currentSession());
 
-            if (!emps.length) {
-                html += '<div class="emp-list"><div class="emp-empty">👤 لا يوجد موظفون بعد<br><span style="font-size:.72rem;">اضغط «إضافة موظف» للبدء</span></div></div>';
-            } else {
-                html += '<div class="emp-list">' + emps.map(employeeRow).join('') + '</div>';
+            var countEl = document.getElementById('empCount');
+            if (countEl) countEl.textContent = emps.length ? (emps.length + ' موظف') : 'لا موظفين';
+
+            var sub = document.getElementById('empV2HeadSub');
+            if (sub) {
+                var activeCount = emps.filter(function (e) { return empStatus(e) === 'active'; }).length;
+                sub.textContent = emps.length
+                    ? (emps.length + ' موظف · ' + activeCount + ' نشط · مرتبات ' + monthTitle(stats.month))
+                    : 'لا يوجد موظفون مسجلون';
             }
-            html += '<div class="emp-note">الصلاحيات تُطبَّق عند تسجيل دخول الموظف • حساب «مدير» يملك كل الصلاحيات تلقائياً.</div>';
-            listEl.innerHTML = html;
+
+            var kp = document.getElementById('empV2Kpis');
+            if (kp) kp.innerHTML = kpiHtml(emps, byId, stats);
+            var ch = document.getElementById('empV2Chips');
+            if (ch) ch.innerHTML = chipsHtml(emps);
+
+            var listHost = document.getElementById('empV2List');
+            if (listHost) {
+                if (!emps.length) {
+                    listHost.innerHTML = '<div class="ev2-empty"><div class="ico">🧑‍💼</div><div style="font-weight:700;color:var(--text-main);margin-bottom:4px;">لا يوجد موظفون بعد</div>'
+                        + '<div>ابدأ بإضافة أول موظف وسجّل راتبه وعمولاته.</div>'
+                        + '<div style="margin-top:10px;"><button type="button" class="ev2-btn primary" onclick="window.empModuleAdd()">+ إضافة موظف</button></div></div>';
+                } else {
+                    var filtered = filteredEmps(byId);
+                    if (!filtered.length) {
+                        listHost.innerHTML = '<div class="ev2-empty"><div class="ico">🔍</div><div style="font-weight:700;color:var(--text-main);margin-bottom:4px;">لا توجد نتائج مطابقة</div>'
+                            + '<div>جرّب كلمة بحث أخرى أو أزل الفلتر.</div>'
+                            + '<div style="margin-top:10px;"><button type="button" class="ev2-btn" onclick="window.empV2ResetFilters()">إزالة الفلاتر</button></div></div>';
+                    } else {
+                        listHost.innerHTML = filtered.map(function (emp) { return cardHtml(emp, byId, stats); }).join('');
+                    }
+                }
+            }
+
+            var tabEmp = document.getElementById('empV2TabEmp');
+            var tabPay = document.getElementById('empV2TabPay');
+            var viewEmp = document.getElementById('empV2Employees');
+            var viewPay = document.getElementById('empV2Payroll');
+            if (tabEmp) tabEmp.className = 'ev2-tab' + (v2.tab === 'employees' ? ' on' : '');
+            if (tabPay) tabPay.className = 'ev2-tab' + (v2.tab === 'payroll' ? ' on' : '');
+            if (viewEmp) viewEmp.hidden = v2.tab !== 'employees';
+            if (viewPay) viewPay.hidden = v2.tab !== 'payroll';
+
+            /* بطاقة وحدة المرتبات مخفية بـ CSS لأنها تحمل حقل الشهر
+               الذي تقرأه دوال الاحتساب/الصرف، والعرض أصبح من تصميمنا. */
+            if (v2.tab === 'payroll') renderPayView();
         }
 
+        window.empV2ResetFilters = function () {
+            v2.q = ''; v2.status = 'all';
+            var inp = document.getElementById('empV2Search');
+            if (inp) inp.value = '';
+            renderModule();
+        };
         function ensurePermModal() {
             if (document.getElementById('empPermOverlay')) return;
             injectStyles();
@@ -2031,10 +2669,6 @@
                         '</div>' +
                     '</div>' +
                     '<div class="emp-modal-body">' +
-                        '<div style="display:flex;gap:7px;margin-bottom:11px;">' +
-                            '<button type="button" class="emp-mini" onclick="empPermSetAll(true)">تحديد الكل</button>' +
-                            '<button type="button" class="emp-mini" onclick="empPermSetAll(false)">مسح الكل</button>' +
-                        '</div>' +
                         '<div id="empPermList"></div>' +
                     '</div>' +
                     '<div class="emp-modal-foot">' +
@@ -2044,113 +2678,194 @@
                 '</div>';
             document.body.appendChild(ov);
             document.getElementById('empPermCancel').onclick = closePermModal;
-            document.getElementById('empPermSave').onclick = function () {
-                if (editingId === null) { closePermModal(); return; }
-                var picked = [];
-                CATALOG.forEach(function (c) {
-                    var cb = document.getElementById('empPerm_' + c.key);
-                    if (cb && cb.checked) picked.push(c.key);
-                });
-                var map = permsMap();
-                map[String(editingId)] = picked;
-                savePermsMap(map);
-                try { if (window.saveData) window.saveData(); } catch (e) { }
-                try { if (window.showToast) window.showToast('✅ تم حفظ الصلاحيات (' + picked.length + ' من ' + CATALOG.length + ')'); } catch (e) { }
-                closePermModal();
-                renderModule();
-            };
+            document.getElementById('empPermSave').onclick = savePermModal;
             ov.addEventListener('click', function (e) { if (e.target === ov) closePermModal(); });
+        }
+
+        /* ================= الصلاحيات — التصميم الجديد (شاشات × وظائف) ================= */
+        var permEmpId = null;
+        var permDraft = null;      // كائن id → true
+        var permOriginal = [];     // ما هو محفوظ الآن (لحفظ وظائف القراءة فقط كما هي)
+        var permOpen = {};         // الشاشات المفتوحة
+
+        function permData() {
+            var pm = window.__modulePerms || {};
+            var mods = Array.isArray(pm.catalog) ? pm.catalog : [];
+            var funcs = Array.isArray(pm.funcs) ? pm.funcs : [];
+            // وظائف القراءة فقط (r) مسموحة دائمًا ولا تُعرض
+            funcs = funcs.filter(function (f) { return String(f.flags || "").indexOf("r") === -1; });
+            return { mods: mods, funcs: funcs, ok: !!(mods.length && funcs.length) };
+        }
+
+        function permFuncsOf(modKey) {
+            return permData().funcs.filter(function (f) { return f.module === modKey; });
+        }
+
+        function permAllowedCount(list) {
+            var n = 0;
+            list.forEach(function (f) { if (permDraft[f.id]) n++; });
+            return n;
         }
 
         function openPermModal(id) {
             ensurePermModal();
-            editingId = id;
+            permEmpId = id;
             var emp = null;
             employeesList().forEach(function (e) { if (String(e.id) === String(id)) emp = e; });
-            var who = document.getElementById('empPermWho');
-            var av = document.getElementById('empPermAvatar');
+            var who = document.getElementById("empPermWho");
+            var av = document.getElementById("empPermAvatar");
             if (emp) {
-                who.innerHTML = '🧑‍💼 <strong>' + escHtml(emp.name) + '</strong>' + (emp.role === 'admin' ? ' — 👑 مدير' : '');
-                if (av) { av.textContent = initials(emp.name); av.className = 'emp-avatar ' + (emp.role === 'admin' ? 'admin' : 'employee'); }
-            } else { who.textContent = ''; if (av) av.textContent = '🔐'; }
-            var perms = permsFor(id);
-            document.getElementById('empPermList').innerHTML = CATALOG.map(function (c) {
-                var on = perms.indexOf(c.key) !== -1 || (emp && emp.role === 'admin');
-                return '<label class="emp-perm-tile' + (on ? ' on' : '') + '">' +
-                    '<span class="emp-perm-ico">' + c.icon + '</span>' +
-                    '<span class="emp-perm-lbl">' + c.label + '</span>' +
-                    '<input type="checkbox" id="empPerm_' + c.key + '" data-perm="' + c.key + '" ' + (on ? 'checked' : '') +
-                        ' onchange="this.closest(\'.emp-perm-tile\').classList.toggle(\'on\', this.checked)">' +
-                    '<span class="emp-switch"></span>' +
-                '</label>';
-            }).join('');
-            document.getElementById('empPermOverlay').style.display = 'flex';
-        }
-        function closePermModal() {
-            var ov = document.getElementById('empPermOverlay');
-            if (ov) ov.style.display = 'none';
-            editingId = null;
+                who.innerHTML = "🧑‍💼 <strong>" + escHtml(emp.name) + "</strong>" + (emp.role === "admin" ? " — 👑 مدير" : "");
+                if (av) { av.textContent = initials(emp.name); av.className = "emp-avatar " + (emp.role === "admin" ? "admin" : "employee"); }
+            } else { who.textContent = ""; if (av) av.textContent = "🔐"; }
+            var pm = window.__modulePerms || {};
+            permOriginal = [];
+            permDraft = {};
+            if (typeof pm.loadUse === "function") {
+                try { permOriginal = pm.loadUse(String(id)) || []; } catch (e) { permOriginal = []; }
+            }
+            permOriginal.forEach(function (fid) { permDraft[String(fid)] = true; });
+            permOpen = {};
+            var d = permData();
+            var firstOpen = "";
+            d.mods.forEach(function (m) {
+                var list = permFuncsOf(m.key);
+                if (!list.length) return;
+                if (!firstOpen && permAllowedCount(list) > 0) firstOpen = m.key;
+            });
+            if (firstOpen) permOpen[firstOpen] = true;
+            else {
+                var first = d.mods.filter(function (m) { return permFuncsOf(m.key).length; })[0];
+                if (first) permOpen[first.key] = true;
+            }
+            renderPermList();
+            document.getElementById("empPermOverlay").style.display = "flex";
         }
 
-        window.empPermSetAll = function (on) {
-            CATALOG.forEach(function (c) {
-                var cb = document.getElementById('empPerm_' + c.key);
-                if (cb) {
-                    cb.checked = !!on;
-                    var tile = cb.closest('.emp-perm-tile');
-                    if (tile) tile.classList.toggle('on', !!on);
-                }
+        function renderPermList() {
+            var host = document.getElementById("empPermList");
+            if (!host) return;
+            var d = permData();
+            if (!d.ok) {
+                host.innerHTML = '<div class="ev2-empty"><div class="ico">🔒</div><div>كتالوج الصلاحيات غير متاح في هذا الإصدار</div></div>';
+                return;
+            }
+            var total = d.funcs.length, allowedTotal = 0;
+            d.funcs.forEach(function (f) { if (permDraft[f.id]) allowedTotal++; });
+            var html = '<div class="pf-sum">مسموح <b>' + allowedTotal + '</b> من ' + total + ' وظيفة</div>';
+            d.mods.forEach(function (m) {
+                var list = permFuncsOf(m.key);
+                if (!list.length) return;
+                var allowed = permAllowedCount(list);
+                var allOn = allowed === list.length;
+                var isOpen = !!permOpen[m.key];
+                html += '<section class="pf-mod" data-mod="' + m.key + '">'
+                    + '<div class="pf-mod-h">'
+                    + '<span class="pf-icon">🔐</span>'
+                    + '<span class="pf-mod-t">' + m.label + '</span>'
+                    + '<button type="button" class="pf-sw' + (allOn ? " on" : "") + '" onclick="empPermToggleAll(\'' + m.key + '\')" aria-label="كل وظائف الشاشة"><span class="pf-track"><span class="knob"></span></span></button>'
+                    + '</div>'
+                    + '<button type="button" class="pf-bar" onclick="empPermToggleMod(\'' + m.key + '\')">'
+                    + '<span class="pf-bar-t">⚙️ ' + list.length + ' وظيفة</span>'
+                    + '<span class="pf-chev' + (isOpen ? " open" : "") + '">▾</span>'
+                    + '</button>'
+                    + '<div class="pf-body"' + (isOpen ? "" : " hidden") + '>'
+                    + '<div class="pf-tools">'
+                    + '<div class="pf-tools-l">'
+                    + '<button type="button" class="pf-chip" onclick="empPermModuleAll(\'' + m.key + '\',true)">الكل</button>'
+                    + '<button type="button" class="pf-chip" onclick="empPermModuleAll(\'' + m.key + '\',false)">لا شيء</button>'
+                    + '</div>'
+                    + '<span class="pf-note" data-note="' + m.key + '">مسموح ' + allowed + ' من ' + list.length + '</span>'
+                    + '</div>'
+                    + list.map(function (f) {
+                        var adminOnly = String(f.flags || "").indexOf("a") !== -1;
+                        return '<label class="pf-row">'
+                            + '<input type="checkbox" data-fid="' + f.id + '"' + (permDraft[f.id] ? " checked" : "") + ' onchange="empPermCheck(this)">'
+                            + '<span class="pf-fake"></span>'
+                            + '<span class="pf-lbl">' + f.label + '</span>'
+                            + (adminOnly ? '<span class="pf-badge">مدير فقط</span>' : '')
+                            + '</label>';
+                    }).join('')
+                    + '</div></section>';
             });
+            host.innerHTML = html;
+        }
+
+        function permRefreshModule(modKey) {
+            var list = permFuncsOf(modKey);
+            var allowed = permAllowedCount(list);
+            var sec = document.querySelector('#empPermList .pf-mod[data-mod="' + modKey + '"]');
+            if (!sec) return;
+            var sw = sec.querySelector(".pf-sw");
+            if (sw) sw.className = "pf-sw" + (allowed === list.length && list.length ? " on" : "");
+            var note = sec.querySelector("[data-note]");
+            if (note) note.textContent = "مسموح " + allowed + " من " + list.length;
+            var d = permData();
+            var total = permAllowedCount(d.funcs);
+            var sum = document.querySelector("#empPermList .pf-sum");
+            if (sum) sum.innerHTML = "مسموح <b>" + total + "</b> من " + d.funcs.length + " وظيفة";
+        }
+
+        window.empPermCheck = function (el) {
+            var fid = el.getAttribute("data-fid");
+            if (el.checked) permDraft[fid] = true; else delete permDraft[fid];
+            var mod = String(fid).split(".")[0];
+            permRefreshModule(mod);
         };
+
+        window.empPermToggleMod = function (modKey) {
+            permOpen[modKey] = !permOpen[modKey];
+            var sec = document.querySelector('#empPermList .pf-mod[data-mod="' + modKey + '"]');
+            if (!sec) return;
+            var body = sec.querySelector(".pf-body");
+            var chev = sec.querySelector(".pf-chev");
+            if (body) body.hidden = !permOpen[modKey];
+            if (chev) chev.className = "pf-chev" + (permOpen[modKey] ? " open" : "");
+        };
+
+        window.empPermToggleAll = function (modKey) {
+            var list = permFuncsOf(modKey);
+            window.empPermModuleAll(modKey, permAllowedCount(list) !== list.length);
+        };
+
+        window.empPermModuleAll = function (modKey, on) {
+            permFuncsOf(modKey).forEach(function (f) {
+                if (on) permDraft[f.id] = true; else delete permDraft[f.id];
+                var cb = document.querySelector('#empPermList input[data-fid="' + f.id + '"]');
+                if (cb) cb.checked = !!on;
+            });
+            permRefreshModule(modKey);
+        };
+
+        function closePermModal() {
+            var ov = document.getElementById("empPermOverlay");
+            if (ov) ov.style.display = "none";
+            permEmpId = null;
+        }
+
+        function savePermModal() {
+            if (permEmpId === null) { closePermModal(); return; }
+            var d = permData();
+            var ids = [];
+            // نحافظ على وظائف القراءة فقط المحفوظة سابقًا حتى لا تنكسر
+            var visible = {};
+            d.funcs.forEach(function (f) { visible[f.id] = true; });
+            permOriginal.forEach(function (fid) {
+                if (!visible[String(fid)]) ids.push(String(fid));
+            });
+            d.funcs.forEach(function (f) { if (permDraft[f.id]) ids.push(f.id); });
+            var pm = window.__modulePerms || {};
+            var ok = false;
+            try { ok = !!(pm.saveUse && pm.saveUse(String(permEmpId), ids)); } catch (e) { ok = false; }
+            if (!ok) { notify("⚠️ تعذر حفظ الصلاحيات"); return; }
+            try { if (window.saveData) window.saveData(); } catch (e) { }
+            var shown = d.funcs.filter(function (f) { return ids.indexOf(f.id) !== -1; }).length;
+            notify("✅ تم حفظ الصلاحيات (" + shown + " من " + d.funcs.length + ")");
+            closePermModal();
+            renderModule();
+        }
         /* ---------------- add / edit modal ---------------- */
         var formEditingId = null;
-
-        function ensureFormModal() {
-            if (document.getElementById('empFormOverlay')) return;
-            injectStyles();
-            var ov = document.createElement('div');
-            ov.id = 'empFormOverlay';
-            ov.className = 'emp-overlay';
-            ov.style.cssText = 'position:fixed;inset:0;background:rgba(3,7,15,0.78);display:none;align-items:center;justify-content:center;padding:14px;z-index:99999;';
-            ov.innerHTML =
-                '<div class="emp-modal">' +
-                    '<div class="emp-modal-head">' +
-                        '<div class="emp-head-icon" id="empFormAvatar" style="width:38px;height:38px;border-radius:12px;font-size:1rem;">🧑‍💼</div>' +
-                        '<div style="flex:1;min-width:0;">' +
-                            '<div style="font-size:.95rem;font-weight:800;" id="empFormTitle">إضافة موظف</div>' +
-                            '<div style="font-size:.72rem;color:var(--text-muted);margin-top:2px;">بيانات الموظف وحساب الدخول</div>' +
-                        '</div>' +
-                        '<button type="button" class="emp-icon-btn" onclick="empModuleCloseForm()" title="إغلاق">✕</button>' +
-                    '</div>' +
-                    '<div class="emp-modal-body">' +
-                        '<label class="emp-field"><span>اسم الموظف</span><input type="text" id="empFormName" placeholder="مثال: أحمد محمود"></label>' +
-                        '<label class="emp-field"><span>رقم الهاتف (واتساب)</span><input type="tel" id="empFormPhone" inputmode="tel" placeholder="01xxxxxxxxx"></label>' +
-                        '<div class="emp-grid2">' +
-                            '<label class="emp-field"><span>الدور</span><select id="empFormRole"><option value="employee">🧑‍💼 موظف</option><option value="admin">👑 مدير</option></select></label>' +
-                            '<label class="emp-field"><span>رمز الدخول PIN</span><input type="password" id="empFormPin" maxlength="6" inputmode="numeric" placeholder="4-6 أرقام"></label>' +
-                        '</div>' +
-                        '<div class="emp-grid2">' +
-                            '<label class="emp-field"><span>نوع العمولة</span><select id="empFormCommType"><option value="none">بدون عمولة</option><option value="percent">نسبة % من المبيعات</option><option value="fixed">مبلغ ثابت لكل عملية</option></select></label>' +
-                            '<label class="emp-field"><span>قيمة العمولة</span><input type="number" step="any" id="empFormCommValue" inputmode="decimal" placeholder="0"></label>' +
-                        '</div>' +
-                        '<div class="emp-err" id="empFormErr"></div>' +
-                        '<div class="emp-hint">🔑 عند التعديل: اترك الـ PIN فارغًا للإبقاء على الرمز الحالي.</div>' +
-                    '</div>' +
-                    '<div class="emp-modal-foot">' +
-                        '<button type="button" id="empFormSave" class="emp-act primary" style="flex:1;justify-content:center;">💾 حفظ</button>' +
-                        '<button type="button" id="empFormBio" class="emp-act ghost" style="display:none;">🔒 بصمة</button>' +
-                        '<button type="button" class="emp-act ghost" onclick="empModuleCloseForm()" style="flex:1;justify-content:center;">إلغاء</button>' +
-                    '</div>' +
-                '</div>';
-            document.body.appendChild(ov);
-            document.getElementById('empFormSave').onclick = saveForm;
-            document.getElementById('empFormBio').onclick = function () {
-                var id = formEditingId;
-                closeForm();
-                if (id !== null && id !== undefined) openBioModal(id);
-            };
-            ov.addEventListener('click', function (e) { if (e.target === ov) closeForm(); });
-        }
 
         /* ---------------- بصمة الموظف ---------------- */
         function ensureBioModal() {
@@ -2241,27 +2956,255 @@
             notify('✅ تم إلغاء بصمة الموظف');
         }
 
+
+        var formRates = [];
+        var formClearPin = false;
+
+        function ensureFormModal() {
+            if (document.getElementById('empFormOverlay')) return;
+            injectV2Styles();
+            var ov = document.createElement('div');
+            ov.id = 'empFormOverlay';
+            ov.className = 'ev2-overlay';
+            ov.hidden = true;
+            ov.innerHTML =
+                '<div class="ev2-sheet" role="dialog" aria-modal="true">' +
+                    '<div style="display:flex;align-items:center;gap:9px;margin-bottom:10px;">' +
+                        '<div class="ev2-av" id="empFormAvatar" style="width:38px;height:38px;font-size:.95rem;">🧑‍💼</div>' +
+                        '<div style="flex:1;min-width:0;">' +
+                            '<div style="font-size:.95rem;font-weight:800;" id="empFormTitle">موظف جديد</div>' +
+                            '<div class="ev2-meta">البيانات • الراتب • العمولات • الدخول</div>' +
+                        '</div>' +
+                        '<button type="button" class="ev2-btn sm ghost" onclick="window.empModuleCloseForm()">✕</button>' +
+                    '</div>' +
+
+                    '<div class="ev2-sec">' +
+                        '<div class="t">👤 البيانات الأساسية</div>' +
+                        '<div class="ev2-grid">' +
+                            '<label class="ev2-field full" id="empFFName"><span>اسم الموظف *</span><input type="text" id="empFormName" autocomplete="off" placeholder="مثال: أحمد محمود"></label>' +
+                            '<label class="ev2-field" id="empFFPhone"><span>رقم الهاتف (واتساب)</span><input type="tel" id="empFormPhone" inputmode="tel" placeholder="01xxxxxxxxx"><em class="hint">يُستخدم لكشف الراتب</em></label>' +
+                            '<label class="ev2-field"><span>الدور</span><select id="empFormRole">' +
+                                '<option value="collector">💰 محصّل</option>' +
+                                '<option value="viewer">👁️ مشاهد</option>' +
+                                '<option value="employee">🧑‍💼 موظف</option>' +
+                                '<option value="admin">👑 مدير</option>' +
+                            '</select></label>' +
+                            '<label class="ev2-field"><span>الحالة</span><select id="empFormStatus">' +
+                                '<option value="active">نشط</option>' +
+                                '<option value="probation">فترة تجربة</option>' +
+                                '<option value="suspended">موقوف</option>' +
+                                '<option value="terminated">منتهي الخدمة</option>' +
+                            '</select></label>' +
+                            '<label class="ev2-field"><span>تاريخ التعيين</span><input type="date" id="empFormHire"></label>' +
+                            '<label class="ev2-field"><span>تاريخ انتهاء العقد</span><input type="date" id="empFormEnd"><em class="hint">اختياري</em></label>' +
+                        '</div>' +
+                    '</div>' +
+
+                    '<div class="ev2-sec">' +
+                        '<div class="t">💰 الراتب والبدلات (شهري)</div>' +
+                        '<div class="ev2-grid">' +
+                            '<label class="ev2-field"><span>الراتب الأساسي (ج)</span><input type="number" min="0" step="0.01" id="empFormBase" inputmode="decimal" placeholder="0"></label>' +
+                            '<label class="ev2-field"><span>بدل شهري ثابت (ج)</span><input type="number" min="0" step="0.01" id="empFormAllow" inputmode="decimal" placeholder="0"></label>' +
+                            '<label class="ev2-field"><span>خصم شهري ثابت (ج)</span><input type="number" min="0" step="0.01" id="empFormDeduct" inputmode="decimal" placeholder="0"></label>' +
+                            '<label class="ev2-field"><span>يوم صرف الراتب (1-28)</span><input type="number" min="1" max="28" step="1" id="empFormPayDay" placeholder="1"></label>' +
+                        '</div>' +
+                        '<div class="ev2-netprev"><span class="l">الصافي الشهري (بدون عمولات)</span><span class="v" id="empFormNetPrev">0 ج</span></div>' +
+                    '</div>' +
+
+                    '<div class="ev2-sec">' +
+                        '<div class="t">📊 العمولات</div>' +
+                        '<div class="ev2-grid">' +
+                            '<label class="ev2-field"><span>نوع العمولة</span><select id="empFormCommType" onchange="window.empFormCommTypeChanged()">' +
+                                '<option value="none">بدون عمولة</option>' +
+                                '<option value="percent">نسبة % من المبيعات</option>' +
+                                '<option value="fixed">مبلغ ثابت لكل عملية</option>' +
+                            '</select></label>' +
+                            '<label class="ev2-field"><span>قيمة العمولة</span><input type="number" min="0" step="0.01" id="empFormCommValue" inputmode="decimal" placeholder="0"></label>' +
+                            '<label class="ev2-field"><span>حد أدنى للمبيعات (ج)</span><input type="number" min="0" step="0.01" id="empFormThresh" inputmode="decimal" placeholder="0"></label>' +
+                            '<label class="ev2-field"><span>سقف العمولة الشهري (ج)</span><input type="number" min="0" step="0.01" id="empFormCap" inputmode="decimal" placeholder="0"><em class="hint">0 = بدون سقف</em></label>' +
+                        '</div>' +
+                        '<div style="font-size:.72rem;font-weight:700;color:var(--text-muted);margin:9px 0 4px;">🎚️ شرائح عمولة حسب التصنيف</div>' +
+                        '<div class="ev2-rates" id="empFormRates"></div>' +
+                        '<textarea id="empFormRatesJson" style="display:none;"></textarea>' +
+                        '<button type="button" class="ev2-btn sm ghost" style="margin-top:6px;" onclick="window.empFormAddRate()">+ إضافة شريحة</button>' +
+                    '</div>' +
+
+                    '<div class="ev2-sec">' +
+                        '<div class="t">🔐 الدخول</div>' +
+                        '<div class="ev2-grid">' +
+                            '<label class="ev2-field full" id="empFFPin"><span>رمز الدخول PIN</span><input type="password" id="empFormPin" maxlength="6" inputmode="numeric" autocomplete="off" placeholder="4-6 أرقام"><em class="hint" id="empFormPinHint">اتركه فارغًا لعدم وضع كود</em></label>' +
+                        '</div>' +
+                        '<div style="display:flex;gap:7px;margin-top:7px;">' +
+                            '<button type="button" class="ev2-btn sm danger" id="empFormPinClear" onclick="window.empFormClearPin()" hidden>إزالة PIN</button>' +
+                        '</div>' +
+                        '<div class="ev2-bio">' +
+                            '<div class="st" id="empFormBioState">البصمة: تُسجّل بعد حفظ الموظف</div>' +
+                            '<div class="acts">' +
+                                '<button type="button" class="ev2-btn sm ghost" id="empFormBio" onclick="window.empModuleBioFromForm()">🔒 تسجيل البصمة</button>' +
+                                '<button type="button" class="ev2-btn sm danger" id="empFormBioClear" onclick="window.empModuleBioClearFromForm()" hidden>إلغاء البصمة</button>' +
+                            '</div>' +
+                            '<div class="hint" style="font-size:.63rem;color:var(--text-muted);margin-top:6px;">يعمل داخل تطبيق الأندرويد فقط (بصمة مسجّلة على الجهاز).</div>' +
+                        '</div>' +
+                    '</div>' +
+
+                    '<div class="emp-err" id="empFormErr"></div>' +
+                    '<div style="display:flex;gap:8px;margin-top:6px;">' +
+                        '<button type="button" id="empFormSave" class="ev2-btn primary" style="flex:1;">💾 حفظ الموظف</button>' +
+                        '<button type="button" class="ev2-btn ghost" onclick="window.empModuleCloseForm()">إلغاء</button>' +
+                    '</div>' +
+                '</div>';
+            document.body.appendChild(ov);
+            ov.addEventListener('click', function (e) { if (e.target === ov) closeForm(); });
+            document.getElementById('empFormSave').onclick = saveForm;
+            ['empFormBase', 'empFormAllow', 'empFormDeduct'].forEach(function (id) {
+                var el = document.getElementById(id);
+                if (el) el.addEventListener('input', updateFormNet);
+            });
+            document.getElementById('empFormPin').addEventListener('input', updateFormBioState);
+        }
+
+        function updateFormNet() {
+            var el = document.getElementById('empFormNetPrev');
+            if (!el) return;
+            var v = (Number(document.getElementById('empFormBase').value) || 0)
+                + (Number(document.getElementById('empFormAllow').value) || 0)
+                - (Number(document.getElementById('empFormDeduct').value) || 0);
+            el.textContent = v.toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' ج';
+        }
+
+        window.empFormCommTypeChanged = function () {
+            var t = document.getElementById('empFormCommType').value;
+            var val = document.getElementById('empFormCommValue');
+            if (val) val.disabled = (t === 'none');
+        };
+
+        function renderFormRates() {
+            var host = document.getElementById('empFormRates');
+            if (!host) return;
+            if (!formRates.length) {
+                host.innerHTML = '<div style="font-size:.74rem;color:var(--text-muted);">لا توجد شرائح — العمولة من القيمة أعلاه.</div>';
+            } else {
+                var cats = { accessories: 'إكسسوارات', phones: 'هواتف', devices: 'أجهزة', contracts: 'عقود', other: 'أخرى' };
+                host.innerHTML = formRates.map(function (r, i) {
+                    var opts = Object.keys(cats).map(function (k) {
+                        return '<option value="' + k + '" ' + (r.category === k ? 'selected' : '') + '>' + cats[k] + '</option>';
+                    }).join('');
+                    return '<div class="ev2-rate">'
+                        + '<select onchange="window.empFormRate(' + i + ',\'category\',this.value)">' + opts + '</select>'
+                        + '<select onchange="window.empFormRate(' + i + ',\'type\',this.value)">'
+                            + '<option value="percent" ' + (r.type === 'percent' ? 'selected' : '') + '>نسبة %</option>'
+                            + '<option value="fixed" ' + (r.type === 'fixed' ? 'selected' : '') + '>ثابت ج</option>'
+                        + '</select>'
+                        + '<input type="number" min="0" step="0.01" value="' + (Number(r.value) || 0) + '" onchange="window.empFormRate(' + i + ',\'value\',this.value)">'
+                        + '<button type="button" class="del" onclick="window.empFormDelRate(' + i + ')" aria-label="حذف">✕</button>'
+                        + '</div>';
+                }).join('');
+            }
+            var json = document.getElementById('empFormRatesJson');
+            if (json) json.value = JSON.stringify(formRates);
+        }
+
+        window.empFormAddRate = function () {
+            formRates.push({ category: 'accessories', type: 'percent', value: 5 });
+            renderFormRates();
+        };
+        window.empFormRate = function (i, field, value) {
+            if (!formRates[i]) return;
+            formRates[i][field] = field === 'value' ? (Number(value) || 0) : value;
+            renderFormRates();
+        };
+        window.empFormDelRate = function (i) {
+            formRates.splice(i, 1);
+            renderFormRates();
+        };
+
+        window.empFormClearPin = function () {
+            formClearPin = true;
+            var p = document.getElementById('empFormPin');
+            if (p) p.value = '';
+            var b = document.getElementById('empFormPinClear');
+            if (b) { b.hidden = true; }
+            var h = document.getElementById('empFormPinHint');
+            if (h) h.textContent = 'سيُزال رمز الدخول عند الحفظ (والبصمة معه)';
+        };
+
+        function updateFormBioState() {
+            var el = document.getElementById('empFormBioState');
+            if (!el) return;
+            var clearBtn = document.getElementById('empFormBioClear');
+            var id = formEditingId;
+            if (id === null || id === undefined) {
+                el.className = 'st';
+                el.textContent = 'البصمة: تُسجّل بعد حفظ الموظف';
+                if (clearBtn) clearBtn.hidden = true;
+                return;
+            }
+            if (hasBio(id)) {
+                el.className = 'st on';
+                el.textContent = 'البصمة: مسجّلة ✅';
+                if (clearBtn) clearBtn.hidden = false;
+            } else {
+                el.className = 'st';
+                el.textContent = 'البصمة: غير مسجّلة';
+                if (clearBtn) clearBtn.hidden = true;
+            }
+        }
+
+        window.empModuleBioFromForm = function () {
+            if (formEditingId === null || formEditingId === undefined) { notify('ℹ️ احفظ الموظف أولًا ثم سجّل بصمته'); return; }
+            openBioModal(formEditingId);
+        };
+        window.empModuleBioClearFromForm = function () {
+            if (formEditingId === null || formEditingId === undefined) return;
+            try {
+                var bb = bioBridge();
+                if (bb && typeof bb.deleteBiometric === 'function') bb.deleteBiometric(String(formEditingId));
+            } catch (e) { }
+            removeBioRecord(formEditingId);
+            updateFormBioState();
+            renderModule();
+            notify('تم إلغاء بصمة الموظف');
+        };
+
         function fillForm(emp) {
-            document.getElementById('empFormTitle').textContent = emp ? 'تعديل بيانات الموظف' : 'إضافة موظف';
-            document.getElementById('empFormAvatar').textContent = emp ? initials(emp.name) : '🧑‍💼';
-            document.getElementById('empFormName').value = emp ? (emp.name || '') : '';
-            document.getElementById('empFormPhone').value = emp ? (emp.phone || '') : '';
-            document.getElementById('empFormRole').value = emp ? (emp.role || 'employee') : 'employee';
-            document.getElementById('empFormCommType').value = emp ? (emp.commissionType || 'none') : 'none';
-            document.getElementById('empFormCommValue').value = emp ? (emp.commissionValue || '') : '';
-            document.getElementById('empFormPin').value = '';
-            document.getElementById('empFormPin').placeholder = (emp && emp.pinHash) ? 'محفوظ — اتركه فارغًا' : '4-6 أرقام';
-            var bioBtn = document.getElementById('empFormBio');
-            if (bioBtn) bioBtn.style.display = emp ? '' : 'none';
+            var g = function (id) { return document.getElementById(id); };
+            g('empFormTitle').textContent = emp ? 'تعديل موظف' : 'موظف جديد';
+            g('empFormAvatar').textContent = emp ? initials(emp.name || '') : '🧑‍💼';
+            g('empFormName').value = emp ? (emp.name || '') : '';
+            g('empFormPhone').value = emp ? (emp.phone || '') : '';
+            g('empFormRole').value = emp ? (emp.role || 'employee') : 'collector';
+            g('empFormStatus').value = emp ? (emp.status || 'active') : 'active';
+            g('empFormHire').value = emp && emp.hireDate ? String(emp.hireDate).slice(0, 10) : '';
+            g('empFormEnd').value = emp && emp.endDate ? String(emp.endDate).slice(0, 10) : '';
+            g('empFormBase').value = emp && emp.baseSalary != null ? emp.baseSalary : '';
+            g('empFormAllow').value = emp && emp.allowance != null ? emp.allowance : '';
+            g('empFormDeduct').value = emp && emp.deduction != null ? emp.deduction : '';
+            g('empFormPayDay').value = emp && emp.payDay ? emp.payDay : 1;
+            g('empFormCommType').value = emp ? (emp.commissionType || 'none') : 'none';
+            g('empFormCommValue').value = emp && emp.commissionValue ? emp.commissionValue : '';
+            g('empFormThresh').value = emp && emp.commissionThreshold ? emp.commissionThreshold : '';
+            g('empFormCap').value = emp && emp.commissionCap ? emp.commissionCap : '';
+            g('empFormPin').value = '';
+            g('empFormPin').placeholder = (emp && emp.pinHash) ? 'محفوظ — اتركه فارغًا' : '4-6 أرقام';
+            g('empFormPinHint').textContent = (emp && emp.pinHash) ? 'اتركه فارغًا للإبقاء على الرمز الحالي' : 'اتركه فارغًا لعدم وضع كود';
+            formClearPin = false;
+            var pc = g('empFormPinClear');
+            if (pc) pc.hidden = !(emp && emp.pinHash);
+            formRates = (emp && Array.isArray(emp.commissionRates)) ? emp.commissionRates.map(function (r) { return { category: r.category, type: r.type, value: r.value }; }) : [];
+            renderFormRates();
+            window.empFormCommTypeChanged();
+            updateFormNet();
+            updateFormBioState();
             setFormErr('');
         }
+
         function setFormErr(msg) {
             var el = document.getElementById('empFormErr');
             if (!el) return;
             el.textContent = msg || '';
             el.style.display = msg ? 'block' : 'none';
         }
-        function openForm(id) {
+        function openForm(id, focus) {
             ensureFormModal();
             var emp = null;
             if (id !== null && id !== undefined) {
@@ -2269,34 +3212,36 @@
             }
             formEditingId = emp ? emp.id : null;
             fillForm(emp);
-            document.getElementById('empFormOverlay').style.display = 'flex';
+            var ov = document.getElementById('empFormOverlay');
+            if (ov) { ov.hidden = false; ov.style.display = 'flex'; }
+            document.body.style.overflow = 'hidden';
             setTimeout(function () {
-                var n = document.getElementById('empFormName');
+                var n = (focus === 'pin') ? document.getElementById('empFormPin') : document.getElementById('empFormName');
                 if (n) n.focus();
             }, 90);
         }
         function closeForm() {
             var ov = document.getElementById('empFormOverlay');
-            if (ov) ov.style.display = 'none';
+            if (ov) { ov.style.display = 'none'; ov.hidden = true; }
+            document.body.style.overflow = '';
             formEditingId = null;
         }
         function saveForm() {
-            var name = String(document.getElementById('empFormName').value || '').trim();
-            var phone = String(document.getElementById('empFormPhone').value || '').trim();
-            var role = document.getElementById('empFormRole').value || 'employee';
-            var pin = String(document.getElementById('empFormPin').value || '').trim();
-            var ctype = document.getElementById('empFormCommType').value || 'none';
-            var cval = document.getElementById('empFormCommValue').value || '0';
-            if (!name) { setFormErr('⚠️ أدخل اسم الموظف'); return; }
-            if (pin && (pin.length < 4 || pin.length > 6 || !/^\d+$/.test(pin))) {
-                setFormErr('⚠️ رمز PIN يجب أن يكون 4-6 أرقام');
-                return;
-            }
-            var form = document.getElementById('employeeForm');
-            if (!form || !document.getElementById('empName')) {
-                setFormErr('⚠️ تعذر الوصول إلى نموذج الحفظ');
-                return;
-            }
+            var g = function (id) { return document.getElementById(id); };
+            var name = String(g('empFormName').value || '').trim();
+            var phone = String(g('empFormPhone').value || '').trim();
+            var pin = String(g('empFormPin').value || '').trim();
+            var ctype = g('empFormCommType').value || 'none';
+            var cval = Number(g('empFormCommValue').value) || 0;
+            var hire = g('empFormHire').value || '';
+            var end = g('empFormEnd').value || '';
+            document.querySelectorAll('#empFormOverlay .ev2-field').forEach(function (f) { f.classList.remove('err'); });
+            if (!name) { setFormErr('⚠️ أدخل اسم الموظف'); g('empFFName').classList.add('err'); return; }
+            if (phone && !/^\+?\d{8,15}$/.test(phone.replace(/[\s-]/g, ''))) { setFormErr('⚠️ رقم الهاتف غير صحيح (8-15 رقم)'); g('empFFPhone').classList.add('err'); return; }
+            if (pin && (pin.length < 4 || pin.length > 6 || !/^\d+$/.test(pin))) { setFormErr('⚠️ رمز PIN يجب أن يكون 4-6 أرقام'); g('empFFPin').classList.add('err'); return; }
+            if (hire && end && end < hire) { setFormErr('⚠️ تاريخ انتهاء العقد يسبق تاريخ التعيين'); return; }
+            if (ctype !== 'none' && !(cval > 0)) { setFormErr('⚠️ أدخل قيمة العمولة'); return; }
+
             var editId = (formEditingId !== null && formEditingId !== undefined) ? String(formEditingId) : '';
             var wasEdit = !!editId;
             if (wasEdit && pin && hasBio(editId)) {
@@ -2305,32 +3250,47 @@
                     if (bb && typeof bb.deleteBiometric === 'function') bb.deleteBiometric(editId);
                 } catch (e) { }
                 removeBioRecord(editId);
-                notify('ℹ️ تغيّر PIN — أعد تسجيل البصمة للموظف');
+                notify('ℹ️ تغيّر PIN — أعد تسجيل البصمة');
             }
-            document.getElementById('empId').value = editId;
-            document.getElementById('empName').value = name;
-            document.getElementById('empPhone').value = phone;
-            document.getElementById('empCommissionType').value = ctype;
-            document.getElementById('empCommissionValue').value = cval;
-            document.getElementById('empRole').value = role;
-            document.getElementById('empPin').value = pin;
-            closeForm();
-            try {
-                form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-            } catch (e) {
-                try { form.dispatchEvent(new Event('submit')); } catch (e2) { }
-            }
-            setTimeout(function () {
+            var clr = formClearPin && wasEdit;
+            if (typeof window.esSaveEmployee !== 'function') { setFormErr('⚠️ تعذر الوصول إلى محرك حفظ الموظفين'); return; }
+            var payload = {
+                id: editId,
+                name: name,
+                phone: phone,
+                pin: pin,
+                clearPin: clr,
+                commissionType: ctype,
+                commissionValue: cval,
+                baseSalary: Number(g('empFormBase').value) || 0,
+                allowance: Number(g('empFormAllow').value) || 0,
+                deduction: Number(g('empFormDeduct').value) || 0,
+                payDay: Number(g('empFormPayDay').value) || 1,
+                commissionThreshold: Number(g('empFormThresh').value) || 0,
+                commissionCap: Number(g('empFormCap').value) || 0,
+                hireDate: hire,
+                endDate: end,
+                role: g('empFormRole').value || 'employee',
+                status: g('empFormStatus').value || 'active',
+                commissionRates: formRates
+            };
+            var saveBtn = g('empFormSave');
+            if (saveBtn) saveBtn.disabled = true;
+            Promise.resolve(window.esSaveEmployee(payload)).then(function (res) {
+                if (saveBtn) saveBtn.disabled = false;
+                if (!res || res.ok !== true) {
+                    setFormErr('⚠️ ' + ((res && res.error) || 'تعذر حفظ الموظف'));
+                    return;
+                }
+                if (clr) notify('ℹ️ أُزيل رمز الدخول — أعد تسجيل البصمة إن لزم');
+                closeForm();
                 hydrate();
                 renderModule();
-                if (!wasEdit) {
-                    var rows = document.querySelectorAll('.emp-row');
-                    var last = rows[rows.length - 1];
-                    if (last) last.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-                }
-            }, 450);
+            }).catch(function (err) {
+                if (saveBtn) saveBtn.disabled = false;
+                setFormErr('⚠️ ' + ((err && err.message) || 'تعذر حفظ الموظف'));
+            });
         }
-
         window.empModuleCloseForm = closeForm;
         window.empModuleAdd = function () { openForm(null); };
         window.empModuleRefresh = function () {
@@ -2344,8 +3304,14 @@
             try {
                 if (window.deleteEmployee) window.deleteEmployee(id);
             } catch (e) { }
-            setTimeout(function () {
+            /* الحذف يمرّ بنافذة تأكيد، فقد يتأخر عن أي مؤقت ثابت؛ ننتظر اختفاء الموظف فعليًا. */
+            var tries = 0;
+            var timer = setInterval(function () {
+                tries++;
                 var after = employeesList().map(function (e) { return String(e && e.id); });
+                var gone = String(id) && after.indexOf(String(id)) === -1;
+                if (!gone && after.length >= before.length && tries < 30) return;
+                clearInterval(timer);
                 before.forEach(function (oldId) {
                     if (after.indexOf(oldId) === -1 && hasBio(oldId)) {
                         try {
@@ -2355,9 +3321,10 @@
                         removeBioRecord(oldId);
                     }
                 });
+                if (gone) { v2.openMenu = null; }
                 renderModule();
                 updateStartupBioButton();
-            }, 520);
+            }, 400);
         };
         window.empModulePerms = function (id) { openPermModal(id); };
         window.empModuleBio = function (id) { openBioModal(id); };
@@ -2614,7 +3581,7 @@
                         var left = Math.max(0, PIN_MAX_ATTEMPTS - failures);
                         err.textContent = failures >= PIN_MAX_ATTEMPTS
                             ? '⛔ تم قفل الدخول 15 دقيقة بعد 5 محاولات فاشلة'
-                            : '⚠️ رمز PIN غير صحيح — تبقّى ' + left + ' محاولات';
+                            : '⚠️ رمز PIN غير صحيح — المحاولات المتبقية: ' + left;
                         err.style.display = 'block';
                     }
                     var pinEl = document.getElementById('empStartupPin');

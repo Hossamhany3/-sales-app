@@ -6,9 +6,10 @@ const { spawnSync } = require('child_process');
 
 const root = path.resolve(__dirname, '..');
 const checksOnly = process.argv.indexOf('--checks-only') !== -1;
-const buildJsPath = path.join(root, 'android-apk', 'tools', 'build.js');
-const version = (fs.readFileSync(buildJsPath, 'utf8').match(/const version = '([^']+)'/) || [])[1];
-if (!version) throw new Error('version not found in android-apk/tools/build.js');
+const versionFile = path.join(root, 'android-apk', 'version.json');
+const versionInfo = JSON.parse(fs.readFileSync(versionFile, 'utf8'));
+const version = versionInfo.version;
+if (!version) throw new Error('version not found in android-apk/version.json');
 
 const env = Object.assign({}, process.env);
 if (!env.ANDROID_HOME && !env.ANDROID_SDK_ROOT) {
@@ -27,13 +28,33 @@ function run(label, cmd, args, opts) {
   }
 }
 function n(script) { return run(script, process.execPath, [script]); }
+// The published bundle is the working bundle (index-cached-source.html): it
+// already contains every patch and every added module (payroll, permissions).
+// prepare.js is legacy and would drop modules that live only in the cached
+// source, so it is only a fallback when the working bundle is missing.
+function syncWorkingBundle() {
+  // Run the legacy generator first so its strict internal checks still guard
+  // the pipeline, then overlay the working bundle (the shipped one).
+  n('android-apk/tools/prepare.js');
+  const cached = path.join(root, 'android-apk', 'tools', 'index-cached-source.html');
+  const target = path.join(root, 'android-apk', 'www', 'index.html');
+  if (!fs.existsSync(cached)) return;
+  const html = fs.readFileSync(cached, 'utf8').replace(/\r\n/g, '\n')
+    .replace(/let version = '[^']+';/g, "let version = '" + version + "';")
+    .replace(/var BUILD = '[^']+';/g, "var BUILD = '" + version + "';")
+    .replace(/(<span style="font-weight:700;">)v\d+\.\d+\.\d+(<\/span>)/g, '$1v' + version + '$2');
+  fs.writeFileSync(target, html, 'utf8');
+  console.log('bundle: synced tools/index-cached-source.html -> www/index.html (LF)');
+  steps.push({ label: 'sync working bundle', ok: true });
+}
 
 console.log('\n===== 1/2 الحزمة والفحوص =====');
-n('android-apk/tools/prepare.js');
+syncWorkingBundle();
 n('tools/check-bundle.js');
 n('tools/check-source-scripts.js');
 n('tools/phase1-test.js');
 n('tools/security-hardening-test.js');
+n('tools/token-vault-test.js');
 n('tools/sync-prune-test.js');
 n('tools/phase2-save-test.js');
 n('tools/phase2-savegate-test.js');
