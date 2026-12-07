@@ -5459,23 +5459,36 @@ function patchAccountingStores(input) {
     '        glMeta = Array.isArray(s.glMeta) ? s.glMeta : [];',
     'gl1a restoreAllSnap');
 
-  // 8) all backup builders (4 long tails, plain export, auto backup, drive builder)
-  s = repCountSoft(s,
-    'expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, stocktakeSessions, voidLog',
-    'expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, ' + ADD + ', stocktakeSessions, voidLog',
+  // 8) مسارات النسخ الاحتياطي في app_fixed.html — الصيغ الفعلية بعد حقنة التسويات.
+  //    كلها تحمل البادئة: expenseCategories, incomeCategories, auditLog,
+  //    settlementEvents, settlementLedger ... ثم تختلف النهاية:
+  //      ×3  buildBackupPayload / نافذة الرفع اليدوي / preRestoreBackup -> stocktakeSessions, voidLog
+  //      ×1  نسخة autoBackup_last (كل 5 دقائق)                          -> };
+  //      ×1  buildDriveBackup                                           -> سطر جديد ثم };
+  //    المرساة القديمة «plain backup» (بلا auditLog) لم تعد لها صيغة في المصدر،
+  //    فكانت تتخطّى بصمت وتترك مسارًا بلا حقول GL. استُبدلت بثلاث مطابقات
+  //    صارمة (تفشل البناء عند انزياح أي صيغة) + بوابة عدّ في نهاية القسم.
+  const backupHead = 'expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger';
+  s = repCount(s,
+    backupHead + ', stocktakeSessions, voidLog',
+    backupHead + ', ' + ADD + ', stocktakeSessions, voidLog',
     3, 'gl1a backup tails x3');
-  s = repSoft(s,
-    'expenseCategories, incomeCategories, stocktakeSessions, voidLog,',
-    'expenseCategories, incomeCategories, ' + ADD + ', stocktakeSessions, voidLog,',
-    'gl1a plain backup');
-  s = repSoft(s,
-    'expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger };',
-    'expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, ' + ADD + ' };',
-    'gl1a auto backup');
-  s = repSoft(s,
-    'expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger\n        };',
-    'expenseCategories, incomeCategories, auditLog, settlementEvents, settlementLedger, ' + ADD + '\n        };',
-    'gl1a drive backup');
+  s = repCount(s,
+    backupHead + ' };',
+    backupHead + ', ' + ADD + ' };',
+    1, 'gl1a auto backup');
+  s = repCount(s,
+    backupHead + '\n        };',
+    backupHead + ', ' + ADD + '\n        };',
+    1, 'gl1a drive backup');
+
+  // بوابة: عدد مسارات النسخ الاحتياطي في المصدر = عدد ما وصلت إليه حقول GL.
+  const backupHeadGl = backupHead + ', chartOfAccounts, journalEntries, journalLines, generalLedger, glMeta';
+  const nBackupTails = s.split(backupHead).length - 1;
+  const nBackupTailsGl = s.split(backupHeadGl).length - 1;
+  if (nBackupTails !== 5 || nBackupTailsGl !== 5) {
+    throw new Error('gl1a backup coverage ' + nBackupTailsGl + '/' + nBackupTails + ' != 5 — مسار نسخ احتياطي بلا حقول GL');
+  }
 
   // 9) import validation + assignment
   s = repOnce(s,

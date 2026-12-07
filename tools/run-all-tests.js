@@ -15,7 +15,7 @@ const SUITE = [
     ['نحوية الخادم', 'sync-server/worker.js', ['syntax']],
     ['نحوية خادم محلي', 'sync-server/server.js', ['syntax']]
 ];
-for (const extra of ['tools/security-hardening-test.js', 'tools/accounting-gl-test.js', 'tools/reports-plus-test.js', 'tools/cash-forecast-test.js', 'tools/payroll-module-test.js', 'tools/bridge-e2e-test.js', 'tools/startup-login-test.js']) {
+for (const extra of ['tools/security-hardening-test.js', 'tools/accounting-gl-test.js', 'tools/reports-plus-test.js', 'tools/cash-forecast-test.js', 'tools/backup-coverage-test.js', 'tools/payroll-module-test.js', 'tools/bridge-e2e-test.js', 'tools/startup-login-test.js']) {
     if (fs.existsSync(path.join(ROOT, extra))) SUITE.push([path.basename(extra), extra]);
 }
 
