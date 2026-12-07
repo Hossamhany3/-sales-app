@@ -88,6 +88,10 @@ try {
         ['installmentInterestEarnedAt', /installmentInterestEarnedAt/],
         ['DEFAULT_URL syssc74-preview', /sales-manager-sync-yssc74-preview\.freebuff\.site/],
         ['schemaVersion', /schemaVersion/],
+        // بطاقة الملخص اليومي التلقائي تُبنى لكنها تُحقن في الإعدادات بهذين السطرين؛
+        // حذفهما يجعل الإرسال اليومي على واتساب يختفي من التطبيق بلا خطأ.
+        ['daily summary card attached', /var anchor = document\.getElementById\('settingsCollapseBtn'\);/],
+        ['daily summary card in settings', /page\.insertBefore\(box, page\.firstChild\);/],
     ];
     for (const [label, re] of markers) record('marker ' + label, re.test(src), '');
 } catch (e) {

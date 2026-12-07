@@ -26879,6 +26879,9 @@ const backup = {
         box.id = 'dailySummaryCard';
         box.innerHTML = cardHtml();
         // نضع البطاقة في أعلى الإعدادات (بعد زر الطي) لتكون سهلة الوصول دائماً.
+        var anchor = document.getElementById('settingsCollapseBtn');
+        if (anchor && anchor.parentNode === page) page.insertBefore(box, anchor.nextSibling);
+        else page.insertBefore(box, page.firstChild);
         loadForm();
         wire();
       }
