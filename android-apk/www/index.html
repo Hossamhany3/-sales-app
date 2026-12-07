@@ -14076,7 +14076,8 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
             const sched = (typeof getInstSchedule === "function") ? getInstSchedule(inst) : (inst.schedule || []);
             (sched || []).forEach(s => {
                 if (!s || s.isPaid || s.cancelled) return;
-                const amt = Math.max(0, (Number(s.amountDue) || 0) - (Number(s.paidAmount) || 0));
+                                    const base = (s.amountDue != null ? Number(s.amountDue) : (Number(inst.monthlyAmount) || 0));
+                    const amt = Math.max(0, base - (Number(s.paidAmount) || 0));
                 if (!amt) return;
                 const due = s.dueDate ? String(s.dueDate).slice(0, 10) : "";
                 if (!due) return;
@@ -14149,12 +14150,12 @@ input[type="date"],input[type="number"],input[type="tel"],input[type="email"],in
         html += "<div class=\"stat-card-modern\" style=\"flex:1;min-width:110px;\"><div class=\"stat-label\">صافي متوقع</div><div class=\"stat-value\" style=\"font-size:0.9rem;color:" + (totalIn - totalOut >= 0 ? "var(--success)" : "var(--danger)") + ";\">" + money(totalIn - totalOut) + "</div></div>";
         html += "</div>";
 
-        html += "<div class=\"card\" style=\"padding:10px;overflow-x:auto;\"><table style=\"width:100%;border-collapse:collapse;min-width:640px;\">" +
+        html += "<div class=\"card\" style=\"padding:10px;overflow-x:auto;\"><table style=\"width:100%;border-collapse:collapse;min-width:0;\">" +
             "<thead><tr style=\"border-bottom:2px solid var(--border);\">" +
             "<th style=\"padding:6px;text-align:right;font-size:0.74rem;color:var(--text-muted);\">الشهر</th>" +
             "<th style=\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\">أقساط</th>" +
             "<th style=\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\">عربون</th>" +
-            "<th style=\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\">مصروفات متكررة</th>" +
+            "<th style=\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\">مصروفات</th>" +
             "<th style=\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\">صافي الشهر</th>" +
             "<th style=\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\">تراكمي</th>" +
             "</tr></thead><tbody>" + rows + "</tbody></table></div>";

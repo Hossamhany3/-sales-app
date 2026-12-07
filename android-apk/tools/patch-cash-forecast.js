@@ -17,7 +17,12 @@ const MARKER = '/* cash-forecast-report-v1:';
 const NAV_ANCHOR = '                    <div class="rs-item" data-tab="tabCashFlow" onclick="openReportDetail(\'tabCashFlow\')"><span>💸</span> التدفق النقدي</div>';
 const NAV_INSERT = '\n                    <div class="rs-item" data-tab="tabCashForecast" onclick="openReportDetail(\'tabCashForecast\')"><span>🔮</span> توقّع التدفق النقدي</div>';
 
-const TAB_ANCHOR = '                <div id="tabMonthly" class="report-tab" style="display:none;">';
+// المصدر المشحون يضم تبويب التقرير الشهري؛ app_fixed.html الأقدم لا يضمه.
+const TAB_ANCHORS = [
+    '                <div id="tabMonthly" class="report-tab" style="display:none;">',
+    '                <div id="tabAgeing" class="report-tab" style="display:none;">',
+    '                <!-- أزرار التصدير -->'
+];
 
 const TAB_BLOCK = [
     '                <div id="tabCashForecast" class="report-tab" style="display:none;">',
@@ -40,8 +45,8 @@ const TAB_BLOCK = [
 const HOOK_ANCHOR = "        if (tabId === 'tabCashFlow') { setTimeout(() => renderCashFlow(), 50); }";
 const HOOK_INSERT = "\n        if (tabId === 'tabCashForecast') { setTimeout(() => renderCashForecast(), 50); }";
 
-const TITLE_ANCHOR = "        tabMonthly: '🗓️ التقرير الشهري الشامل'";
-const TITLE_INSERT = ",\n        tabCashForecast: '🔮 توقّع التدفق النقدي'";
+const TITLES_OBJECT = 'const REPORT_TITLES = {';
+const TITLE_INSERT = "\n        tabCashForecast: '🔮 توقّع التدفق النقدي',";
 
 const FN_ANCHOR = '    window.renderAgeingReport = function () {';
 
@@ -87,7 +92,7 @@ const RUNTIME = [
     '            const sched = (typeof getInstSchedule === "function") ? getInstSchedule(inst) : (inst.schedule || []);',
     '            (sched || []).forEach(s => {',
     '                if (!s || s.isPaid || s.cancelled) return;',
-    '                const amt = Math.max(0, (Number(s.amountDue) || 0) - (Number(s.paidAmount) || 0));',
+    '                const base = (s.amountDue != null ? Number(s.amountDue) : (Number(inst.monthlyAmount) || 0));\n                const amt = Math.max(0, base - (Number(s.paidAmount) || 0));',
     '                if (!amt) return;',
     '                const due = s.dueDate ? String(s.dueDate).slice(0, 10) : "";',
     '                if (!due) return;',
@@ -160,12 +165,12 @@ const RUNTIME = [
     '        html += "<div class=\\"stat-card-modern\\" style=\\"flex:1;min-width:110px;\\"><div class=\\"stat-label\\">صافي متوقع</div><div class=\\"stat-value\\" style=\\"font-size:0.9rem;color:" + (totalIn - totalOut >= 0 ? "var(--success)" : "var(--danger)") + ";\\">" + money(totalIn - totalOut) + "</div></div>";',
     '        html += "</div>";',
     '',
-    '        html += "<div class=\\"card\\" style=\\"padding:10px;overflow-x:auto;\\"><table style=\\"width:100%;border-collapse:collapse;min-width:640px;\\">" +',
+    '        html += "<div class=\\"card\\" style=\\"padding:10px;overflow-x:auto;\\"><table style=\\"width:100%;border-collapse:collapse;min-width:0;\\">" +',
     '            "<thead><tr style=\\"border-bottom:2px solid var(--border);\\">" +',
     '            "<th style=\\"padding:6px;text-align:right;font-size:0.74rem;color:var(--text-muted);\\">الشهر</th>" +',
     '            "<th style=\\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\\">أقساط</th>" +',
     '            "<th style=\\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\\">عربون</th>" +',
-    '            "<th style=\\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\\">مصروفات متكررة</th>" +',
+    '            "<th style=\\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\\">مصروفات</th>" +',
     '            "<th style=\\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\\">صافي الشهر</th>" +',
     '            "<th style=\\"padding:6px;text-align:left;font-size:0.74rem;color:var(--text-muted);\\">تراكمي</th>" +',
     '            "</tr></thead><tbody>" + rows + "</tbody></table></div>";',
@@ -207,11 +212,24 @@ function apply(input) {
     }
 
     once(NAV_ANCHOR, NAV_ANCHOR + NAV_INSERT, 'reports list item');
-    once(TAB_ANCHOR, TAB_BLOCK + TAB_ANCHOR, 'tab container');
+
+    const tabAnchor = TAB_ANCHORS.find(a => html.indexOf(a) !== -1);
+    if (!tabAnchor) throw new Error('cash-forecast anchor missing: tab container');
+    once(tabAnchor, TAB_BLOCK + tabAnchor, 'tab container');
+
     once(HOOK_ANCHOR, HOOK_ANCHOR + HOOK_INSERT, 'renderReportTab hook');
-    once(TITLE_ANCHOR, TITLE_ANCHOR + TITLE_INSERT, 'REPORT_TITLES entry');
+
+    const titlesAt = html.indexOf(TITLES_OBJECT);
+    if (titlesAt < 0) throw new Error('cash-forecast anchor missing: REPORT_TITLES');
+    const titlesOpen = html.indexOf('{', titlesAt) + 1;
+    html = html.slice(0, titlesOpen) + TITLE_INSERT + html.slice(titlesOpen);
+
     once(FN_ANCHOR, RUNTIME + '\n' + FN_ANCHOR, 'renderer function');
-    once(PERM_ANCHOR, PERM_ANCHOR + PERM_INSERT, 'module permission entry');
+
+    // سجل صلاحيات الموديول يُبنى في الحزمة المشحونة فقط؛ غيابه في المصدر الأصلي مقبول.
+    if (html.indexOf(PERM_ANCHOR) !== -1) {
+        once(PERM_ANCHOR, PERM_ANCHOR + PERM_INSERT, 'module permission entry');
+    }
     once(REFRESH_ANCHOR, REFRESH_REPLACEMENT, 'refreshAllViews list');
 
     if (html.indexOf('window.renderCashForecast') < 0 || html.indexOf('id="cashForecastContent"') < 0) {
